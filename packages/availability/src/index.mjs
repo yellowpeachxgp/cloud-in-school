@@ -62,6 +62,151 @@ function pollOptionInvalid(message) {
   return new ContractError("POLL_OPTION_INVALID", message);
 }
 
+const POLL_LIST_STATUSES = new Set(["OPEN", "CLOSED", "CONFIRMED"]);
+const POLL_LIST_ORDERING = "created_at_desc,poll_id_desc";
+const POLL_LIST_CURSOR_PREFIX = "gpl1";
+const POLL_LIST_CURSOR_VERSION = 1;
+const POLL_LIST_CURSOR_MAX_TOKEN_LENGTH = 1024;
+const POLL_LIST_CURSOR_MAX_PLAINTEXT_BYTES = 768;
+
+function cursorBadRequest(message = "cursor is malformed or does not match this poll list") {
+  return badRequest(message);
+}
+
+function querySingleValue(query, name) {
+  let values = [];
+  if (query && typeof query.getAll === "function") {
+    values = query.getAll(name);
+  } else if (query && typeof query.get === "function") {
+    const value = query.get(name);
+    values = value === null || value === undefined ? [] : [value];
+  }
+  if (values.length > 1) throw badRequest(name + " must not be repeated");
+  return values.length === 0 ? null : values[0];
+}
+
+function parsePollListLimit(raw) {
+  if (raw == null || raw === "") return 20;
+  if (!/^\d+$/.test(String(raw))) throw badRequest("limit must be an integer");
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    throw badRequest("limit must be between 1 and 100");
+  }
+  return value;
+}
+
+function parsePollListStatus(raw) {
+  if (raw == null) return null;
+  if (!POLL_LIST_STATUSES.has(raw)) {
+    throw badRequest("status must be exactly one of OPEN, CLOSED, or CONFIRMED");
+  }
+  return raw;
+}
+
+function comparePollsDescending(a, b) {
+  const at = Date.parse(a.created_at || 0);
+  const bt = Date.parse(b.created_at || 0);
+  if (at !== bt) return bt - at;
+  if (a.id === b.id) return 0;
+  return String(a.id) < String(b.id) ? 1 : -1;
+}
+
+function pollSortsAfterCursor(poll, cursor) {
+  const createdMs = Date.parse(poll.created_at || 0);
+  if (createdMs !== cursor.createdAtMs) return createdMs < cursor.createdAtMs;
+  return String(poll.id) < String(cursor.pollId);
+}
+
+function encodePollListCursor(key, payload) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  const plaintext = Buffer.from(JSON.stringify(payload), "utf8");
+  if (plaintext.length > POLL_LIST_CURSOR_MAX_PLAINTEXT_BYTES) {
+    throw new Error("poll list cursor payload exceeds the bounded token size");
+  }
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  return [
+    POLL_LIST_CURSOR_PREFIX,
+    iv.toString("base64url"),
+    cipher.getAuthTag().toString("base64url"),
+    ciphertext.toString("base64url")
+  ].join(".");
+}
+
+function decodeBase64UrlSegment(segment, label) {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) throw cursorBadRequest();
+  const decoded = Buffer.from(segment, "base64url");
+  if (decoded.length === 0) throw cursorBadRequest(label + " must not be empty");
+  return decoded;
+}
+
+function decodePollListCursor(key, token) {
+  if (
+    typeof token !== "string" ||
+    token.length === 0 ||
+    token.length > POLL_LIST_CURSOR_MAX_TOKEN_LENGTH
+  ) {
+    throw cursorBadRequest();
+  }
+  const parts = token.split(".");
+  if (parts.length !== 4 || parts[0] !== POLL_LIST_CURSOR_PREFIX) throw cursorBadRequest();
+  const iv = decodeBase64UrlSegment(parts[1], "cursor iv");
+  const tag = decodeBase64UrlSegment(parts[2], "cursor authentication tag");
+  const ciphertext = decodeBase64UrlSegment(parts[3], "cursor payload");
+  if (iv.length !== 12 || tag.length !== 16 || ciphertext.length > POLL_LIST_CURSOR_MAX_PLAINTEXT_BYTES) {
+    throw cursorBadRequest();
+  }
+  let plaintext;
+  try {
+    const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    throw cursorBadRequest();
+  }
+  if (plaintext.length === 0 || plaintext.length > POLL_LIST_CURSOR_MAX_PLAINTEXT_BYTES) {
+    throw cursorBadRequest();
+  }
+  let payload;
+  try {
+    payload = JSON.parse(plaintext.toString("utf8"));
+  } catch {
+    throw cursorBadRequest();
+  }
+  if (!isPlainObject(payload)) throw cursorBadRequest();
+  const expectedKeys = ["v", "group_id", "school_id", "cloud_user_id", "status", "ordering", "created_at", "poll_id"];
+  if (
+    Object.keys(payload).length !== expectedKeys.length ||
+    expectedKeys.some((key) => !Object.hasOwn(payload, key))
+  ) {
+    throw cursorBadRequest();
+  }
+  if (payload.v !== POLL_LIST_CURSOR_VERSION || payload.ordering !== POLL_LIST_ORDERING) {
+    throw cursorBadRequest();
+  }
+  if (payload.status !== null && !POLL_LIST_STATUSES.has(payload.status)) throw cursorBadRequest();
+  if (
+    typeof payload.group_id !== "string" ||
+    typeof payload.school_id !== "string" ||
+    typeof payload.cloud_user_id !== "string" ||
+    typeof payload.created_at !== "string" ||
+    typeof payload.poll_id !== "string"
+  ) {
+    throw cursorBadRequest();
+  }
+  const createdAtMs = parseDateTimeMs(payload.created_at, "cursor.created_at");
+  if (!UUID_RE.test(payload.poll_id)) throw cursorBadRequest();
+  return {
+    groupId: payload.group_id,
+    schoolId: payload.school_id,
+    cloudUserId: payload.cloud_user_id,
+    status: payload.status,
+    ordering: payload.ordering,
+    createdAtMs,
+    pollId: payload.poll_id
+  };
+}
+
 function requireString(value, field, { min = 1, max = Infinity, trim = true } = {}) {
   if (typeof value !== "string") throw badRequest(field + " must be a string");
   const clean = trim ? value.trim() : value;
@@ -382,8 +527,20 @@ function pseudonymizeUserIdRefs(value, cloudUserId, tombstone, counter) {
 }
 
 export class AvailabilityService {
-  constructor(store) {
+  constructor(store, options = {}) {
     this.store = store;
+    const keyInput = options.pollListCursorKey ?? options.pollListCursorSecret ?? null;
+    if (keyInput === null || keyInput === undefined || keyInput === "") {
+      // Process-local fail-closed default: clients can restart a scan after a service
+      // restart, but a cursor can never be constructed or inspected as plaintext.
+      this.pollListCursorKey = crypto.randomBytes(32);
+    } else if (Buffer.isBuffer(keyInput) && keyInput.length === 32) {
+      this.pollListCursorKey = Buffer.from(keyInput);
+    } else if (Buffer.isBuffer(keyInput) || typeof keyInput === "string") {
+      this.pollListCursorKey = crypto.createHash("sha256").update(keyInput).digest();
+    } else {
+      throw new Error("pollListCursorKey must be a 32-byte Buffer or secret string");
+    }
     ensureAvailabilityCollections(this.store);
   }
 
@@ -933,6 +1090,65 @@ export class AvailabilityService {
         }
       };
     }, idem.receipt, nowMs);
+  }
+
+  listGroupPolls(auth, params, query, nowMs = Date.now()) {
+    const group = this._requireActiveGroup(params.groupId);
+    this._requireSchoolBinding(auth, group.school_id);
+    const member = this._activeMembership(group.id, auth.cloudUserId);
+    if (!member) {
+      throw new ContractError(
+        "GROUP_PERMISSION_DENIED",
+        "Caller is not an active member of the poll group"
+      );
+    }
+    const statusFilter = parsePollListStatus(querySingleValue(query, "status"));
+    const limit = parsePollListLimit(querySingleValue(query, "limit"));
+    const rawCursor = querySingleValue(query, "cursor");
+    let cursor = null;
+    if (rawCursor !== null) {
+      const decoded = decodePollListCursor(this.pollListCursorKey, rawCursor);
+      if (
+        decoded.groupId !== group.id ||
+        decoded.schoolId !== group.school_id ||
+        decoded.cloudUserId !== auth.cloudUserId ||
+        decoded.status !== statusFilter ||
+        decoded.ordering !== POLL_LIST_ORDERING
+      ) {
+        throw cursorBadRequest("cursor does not match this group, school scope, caller, status filter, or ordering");
+      }
+      cursor = decoded;
+    }
+
+    const sorted = Array.from(this.store.meetingPolls.values())
+      .filter((poll) => poll.group_id === group.id && poll.school_id === group.school_id)
+      .filter((poll) => statusFilter === null || this._effectivePollStatus(poll, nowMs) === statusFilter)
+      .sort(comparePollsDescending);
+    const continuationRows = cursor
+      ? sorted.filter((poll) => pollSortsAfterCursor(poll, cursor))
+      : sorted;
+    const pageRows = continuationRows.slice(0, limit);
+    const hasMore = continuationRows.length > limit;
+    const last = pageRows[pageRows.length - 1];
+    const nextCursor = hasMore && last
+      ? encodePollListCursor(this.pollListCursorKey, {
+          v: POLL_LIST_CURSOR_VERSION,
+          group_id: group.id,
+          school_id: group.school_id,
+          cloud_user_id: auth.cloudUserId,
+          status: statusFilter,
+          ordering: POLL_LIST_ORDERING,
+          created_at: last.created_at,
+          poll_id: last.id
+        })
+      : null;
+
+    return {
+      status: 200,
+      code: "GROUP_POLLS_LISTED",
+      data: pageRows.map((poll) => this._pollView(poll, member.id, nowMs)),
+      nextCursor
+    };
   }
 
   createGroupPoll(auth, params, body, headers, nowMs = Date.now()) {

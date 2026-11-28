@@ -575,7 +575,7 @@ endpoints:
     operationId: listGroupPolls
     auth: bearer
     owner: availability
-    status: planned
+    status: active
     contract_card: CT-02
   - method: POST
     path: /api/v1/groups/{groupId}/polls

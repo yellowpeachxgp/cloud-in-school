@@ -220,7 +220,7 @@ Idempotency-Key: poll_create_demo_0001
   ]
 }
 
-### 23A. CT-02 List Group Polls With Optional Status Filter (planned)
+### 23A. CT-02 List Group Polls With Optional Status Filter (active)
 GET http://127.0.0.1:4100/api/v1/groups/55555555-5555-4555-8555-555555555555/polls?status=OPEN&limit=20
 Authorization: Bearer <cloud_access_token>
 Accept: application/json

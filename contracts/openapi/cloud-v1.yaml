@@ -1481,9 +1481,9 @@ paths:
   /api/v1/groups/{groupId}/polls:
     get:
       operationId: listGroupPolls
-      x-dis-status: planned
+      x-dis-status: active
       x-dis-api-version: v1
-      x-dis-compatibility: Additive v1 contract closing the W4-07 poll-discovery gap; planned because the CT-02 runtime does not yet register this collection route. The implementation PR must atomically wire the runtime route and flip this operation to active.
+      x-dis-compatibility: Additive v1 contract closing the W4-07 poll-discovery gap; active because the W4-07 runtime registers this collection route. The implementation atomically wires the route and this active contract status under AUTO-029.
       x-dis-permissions: [group.poll.read]
       x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CAMPUS_BINDING_REQUIRED, SCHOOL_SCOPE_MISMATCH, GROUP_NOT_FOUND, GROUP_PERMISSION_DENIED]
       tags: [polls]
