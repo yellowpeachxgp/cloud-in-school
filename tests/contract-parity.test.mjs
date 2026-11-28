@@ -972,9 +972,12 @@ const EXPECTED_CT07_PLANNED_ROUTES = Object.freeze([
   { method: "GET", path: "/api/v1/sync/changes", operationId: "listSyncChanges", auth: "bearer" }
 ]);
 
-const EXPECTED_CT_PLANNED_ROUTE_COUNT = 0;
+const EXPECTED_CT02_CONTRACT_ONLY_ROUTES = Object.freeze([
+  { method: "GET", path: "/api/v1/groups/{groupId}/polls", operationId: "listGroupPolls", auth: "bearer" }
+]);
+const EXPECTED_CT_PLANNED_ROUTE_COUNT = EXPECTED_CT02_CONTRACT_ONLY_ROUTES.length;
 
-test("Contract Parity: CT-01/CT-02/CT-03/CT-04/CT-07 contracts are active in runtime, CT-05 stays reserved, and CT-06 is active in runtime", () => {
+test("Contract Parity: CT contracts are active in runtime except the explicit CT-02 poll-list contract-only gap", () => {
   const app = createCampusCloudApp({ requireAdminAccess: false });
   const coreRegistered = app.getRegisteredCoreRoutes();
   const reservedRegistered = app.getRegisteredReservedRoutes();
@@ -987,8 +990,8 @@ test("Contract Parity: CT-01/CT-02/CT-03/CT-04/CT-07 contracts are active in run
   const plannedOpenApi = openApiPartitions.planned;
   const reservedInventory = inventoryPartitions.reserved;
   const reservedOpenApi = openApiPartitions.reserved;
-  assert.equal(plannedInventory.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "endpoint-inventory.yaml must declare no leftover planned operations after CT-06 activation");
-  assert.equal(plannedOpenApi.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "OpenAPI must declare no leftover planned operations after CT-06 activation");
+  assert.equal(plannedInventory.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "endpoint-inventory.yaml must declare exactly the approved CT-02 poll-list contract-only planned operation");
+  assert.equal(plannedOpenApi.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "OpenAPI must declare exactly the approved CT-02 poll-list contract-only planned operation");
   assertUniqueOperationIds(coreRegistered, "active core runtime");
   assertUniqueOperationIds(inventoryPartitions.active, "active endpoint inventory");
   assertUniqueOperationIds(openApiPartitions.active, "active OpenAPI");
@@ -1009,7 +1012,11 @@ test("Contract Parity: CT-01/CT-02/CT-03/CT-04/CT-07 contracts are active in run
   assert.equal(ct01Leftover.length, 0, "W4-01 leaves no CT-01 planned inventory entries behind");
 
   const ct02Leftover = plannedInventory.filter((entry) => entry.contractCard === "CT-02");
-  assert.equal(ct02Leftover.length, 0, "W4-02 leaves no CT-02 planned inventory entries behind");
+  assert.deepEqual(
+    ct02Leftover.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
+    EXPECTED_CT02_CONTRACT_ONLY_ROUTES,
+    "W4-02 leaves exactly the approved poll-list discovery contract gap as planned; every other CT-02 route is active"
+  );
 
   const ct03Inventory = inventoryPartitions.active.filter((entry) => entry.contractCard === "CT-03");
   assert.equal(ct03Inventory.length, EXPECTED_CT03_PLANNED_ROUTES.length, "CT-03 active inventory entries must be explicitly countable");
