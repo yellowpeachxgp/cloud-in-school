@@ -83,10 +83,10 @@ test("Contract Parity: active core runtime, endpoint inventory, and OpenAPI oper
   const inventory = partitionByStatus(loadInventoryOperations()).active;
   const openApiOperations = partitionByStatus(parseOpenApiOperations(loadOpenApiText())).active;
 
-  assert.equal(inventory.length, 168, "endpoint-inventory.yaml must declare exactly 168 active core operations");
-  assert.equal(openApiOperations.length, 168, "OpenAPI must declare exactly 168 active core operations");
-  assert.equal(coreRegistered.length, 168, "CampusCloudApp must expose exactly 168 active core operations");
-  assert.equal(allRegistered.length, 192, "CampusCloudApp must expose 168 active core + 12 explicit extension + 12 reserved operations");
+  assert.equal(inventory.length, 169, "endpoint-inventory.yaml must declare exactly 169 active core operations");
+  assert.equal(openApiOperations.length, 169, "OpenAPI must declare exactly 169 active core operations");
+  assert.equal(coreRegistered.length, 169, "CampusCloudApp must expose exactly 169 active core operations");
+  assert.equal(allRegistered.length, 193, "CampusCloudApp must expose 169 active core + 12 explicit extension + 12 reserved operations");
 
   const coreByKey = byRouteKey(coreRegistered);
   const inventoryByKey = byRouteKey(inventory);
