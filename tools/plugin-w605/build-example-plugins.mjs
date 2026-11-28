@@ -21,8 +21,8 @@ export const W605_PLUGIN_SPEC = Object.freeze({
     slotId: "campus.services",
     cardId: "repair-club.booking.card",
     componentId: "repair-club-booking-card",
-    commandName: "openSignup",
-    dataCommandName: "showServiceData",
+    commandName: "open-signup",
+    dataCommandName: "show-service-data",
     url: "https://repair-club.example.cn/appointment",
     origin: "https://repair-club.example.cn"
   }),
@@ -33,8 +33,8 @@ export const W605_PLUGIN_SPEC = Object.freeze({
     slotId: "campus.services",
     cardId: "thirdparty.study.room.card",
     componentId: "thirdparty-study-room-card",
-    commandName: "openSignup",
-    dataCommandName: "showServiceData",
+    commandName: "open-signup",
+    dataCommandName: "show-service-data",
     url: "https://thirdparty.example.cn/study-room",
     origin: "https://thirdparty.example.cn"
   })

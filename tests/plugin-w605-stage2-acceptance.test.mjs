@@ -67,14 +67,14 @@ test("W6-05 AC-34 cloud: official repair-club example completes load -> slot ren
   assert.ok(renderedV1.some((slot) => slot.plugin_id === pluginId && slot.title === "计算机服务社维修预约"));
   assert.equal(renderedV1.find((slot) => slot.plugin_id === pluginId)?.plugin_version, "1.0.0");
 
-  const openUrl = await invokeCommand(app, headers, pluginId, "openSignup", {
+  const openUrl = await invokeCommand(app, headers, pluginId, "open-signup", {
     payload: { note: "user-controlled input is never echoed" }
   });
   assert.equal(openUrl.status, 200, JSON.stringify(openUrl.body));
   assert.equal(openUrl.body.data.output.type, "open_url");
   assert.equal(openUrl.body.data.output.url, "https://repair-club.example.cn/appointment");
 
-  const showData = await invokeCommand(app, headers, pluginId, "showServiceData");
+  const showData = await invokeCommand(app, headers, pluginId, "show-service-data");
   assert.equal(showData.status, 200, JSON.stringify(showData.body));
   assert.equal(showData.body.data.output.type, "show_data");
   assert.match(showData.body.data.output.data_text, /计算机服务社维修预约/);
@@ -130,7 +130,7 @@ test("W6-05 AC-35 cloud: second-publisher unofficial example completes lifecycle
   assert.ok(app.pluginBroker.getResolvedUiSlotDescriptors(user.id, "campus.services", { schoolId: "haut" })
     .some((slot) => slot.plugin_id === pluginId && slot.plugin_version === "1.0.0"));
 
-  const invoke = await invokeCommand(app, headers, pluginId, "openSignup");
+  const invoke = await invokeCommand(app, headers, pluginId, "open-signup");
   assert.equal(invoke.status, 200, JSON.stringify(invoke.body));
   assert.equal(invoke.body.data.output.type, "open_url");
 
@@ -173,7 +173,7 @@ test("W6-05 AC-36 cloud: plugin errors, cross-account access, signature substitu
     const undeclared = await invokeCommand(app, headers, unofficial.plugin_id, "notDeclared", {});
     assert.equal(undeclared.status, 400);
     assert.equal(undeclared.body.error.code, "BAD_REQUEST");
-    const safeInvoke = await invokeCommand(app, headers, unofficial.plugin_id, "openSignup", {
+    const safeInvoke = await invokeCommand(app, headers, unofficial.plugin_id, "open-signup", {
       payload: { attack: "MALICIOUS_PAYLOAD_NEVER_ECHO", script: "process.exit(1)" }
     });
     assert.equal(safeInvoke.status, 200);
@@ -190,12 +190,12 @@ test("W6-05 AC-36 cloud: plugin errors, cross-account access, signature substitu
       permission: "network.request"
     });
     assert.equal(revoke.status, 200);
-    const denied = await invokeCommand(app, headers, official.plugin_id, "openSignup", {
+    const denied = await invokeCommand(app, headers, official.plugin_id, "open-signup", {
       requested_origin: "https://repair-club.example.cn"
     });
     assert.equal(denied.status, 403);
     assert.equal(denied.body.error.code, "PLUGIN_PERMISSION_DENIED");
-    const stillAllowed = await invokeCommand(app, headers, official.plugin_id, "showServiceData");
+    const stillAllowed = await invokeCommand(app, headers, official.plugin_id, "show-service-data");
     assert.equal(stillAllowed.status, 200);
   }
 
@@ -205,7 +205,7 @@ test("W6-05 AC-36 cloud: plugin errors, cross-account access, signature substitu
     const userA = createPluginUser(app, "w605_scope_user_a");
     const userB = createPluginUser(app, "w605_scope_user_b");
     assert.equal((await installGenerated(app, userA.headers, official, "1.0.0")).status, 201);
-    const crossUser = await invokeCommand(app, userB.headers, official.plugin_id, "openSignup");
+    const crossUser = await invokeCommand(app, userB.headers, official.plugin_id, "open-signup");
     assert.equal(crossUser.status, 403);
     assert.equal(crossUser.body.error.code, "PLUGIN_PERMISSION_DENIED");
     assert.equal(app.pluginBroker.getResolvedUiSlotDescriptors(userB.user.id, "campus.services", { schoolId: "haut" }).length, 0);
@@ -248,7 +248,7 @@ test("W6-05 AC-36 cloud: plugin errors, cross-account access, signature substitu
     assert.equal((await installGenerated(app, headers, unofficial, "1.0.0")).status, 201);
     const activePkg = app.pluginBroker.packages.get(official.plugin_id + "@1.0.0");
     activePkg.artifactMap["assets/service-data.json"] = Buffer.from("host storage corruption", "utf8").toString("base64");
-    const denied = await invokeCommand(app, headers, official.plugin_id, "showServiceData");
+    const denied = await invokeCommand(app, headers, official.plugin_id, "show-service-data");
     assert.equal(denied.status, 400);
     assert.equal(denied.body.error.code, "PLUGIN_SIGNATURE_INVALID");
     const slots = app.pluginBroker.getResolvedUiSlotDescriptors(user.id, "campus.services", { schoolId: "haut" });
