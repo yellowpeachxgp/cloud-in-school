@@ -13,6 +13,9 @@ export function createAvailabilityRoutes(ctx) {
     route("POST", "/api/v1/groups/{groupId}/availability/query", "queryGroupAvailability", "bearer", async ({ auth, params, body, headers, nowMs }) =>
       availability.queryGroupAvailability(auth, params, body, headers, nowMs)
     ),
+    route("GET", "/api/v1/groups/{groupId}/polls", "listGroupPolls", "bearer", async ({ auth, params, query, nowMs }) =>
+      availability.listGroupPolls(auth, params, query, nowMs)
+    ),
     route("POST", "/api/v1/groups/{groupId}/polls", "createGroupPoll", "bearer", async ({ auth, params, body, headers, nowMs }) =>
       availability.createGroupPoll(auth, params, body, headers, nowMs)
     ),

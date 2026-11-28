@@ -131,6 +131,15 @@ async function createPoll(app, user, groupId, body, { nowMs = BASE_NOW, key = ne
   });
 }
 
+async function listPolls(app, user, groupId, queryString = "", { nowMs = BASE_NOW } = {}) {
+  return app.inject({
+    method: "GET",
+    url: "/api/v1/groups/" + groupId + "/polls" + queryString,
+    headers: user.auth,
+    nowMs
+  });
+}
+
 function pollBodies(startMs) {
   return {
     title: "期末复习碰面",
@@ -555,6 +564,243 @@ test("W4-02 polls: create/vote/confirm lifecycle, terminal idempotency, permissi
   assert.equal(closedDetail.body.data.status, "CLOSED");
   assert.equal(closedDetail.body.data.my_vote_option_id, null);
   assert.ok(memberRowInGroup.id);
+});
+
+test("W4-07 list polls pagination: opaque keyset ordering, tie-breaks, insertion safety, and cursor binding", async () => {
+  const app = createTestApp();
+  const owner = setupUser(app, "w407_owner_page");
+  const member = setupUser(app, "w407_member_page");
+  const group = await createStudyGroup(app, owner);
+  const invite = await createInvite(app, owner, group.group_id, { maxUses: 1 });
+  await acceptInvite(app, member, invite.code);
+
+  const created = [];
+  for (const [index, offsetMs] of [0, 0, 1000, 2000, 3000].entries()) {
+    const response = await createPoll(app, owner, group.group_id, pollBodies(BASE_NOW + 8 * HOUR), {
+      nowMs: BASE_NOW + offsetMs,
+      key: nextKey("w407-page-create-" + index)
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+    created.push(response.body.data);
+  }
+  const expectedIds = [...created]
+    .sort((a, b) => {
+      const timeDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
+      if (timeDiff !== 0) return timeDiff;
+      return a.poll_id < b.poll_id ? 1 : -1;
+    })
+    .map((poll) => poll.poll_id);
+  const readNow = BASE_NOW + 4000;
+
+  const all = await listPolls(app, owner, group.group_id, "?limit=100", { nowMs: readNow });
+  assert.equal(all.status, 200, JSON.stringify(all.body));
+  assert.equal(all.body.code, "GROUP_POLLS_LISTED");
+  assert.deepEqual(all.body.data.map((poll) => poll.poll_id), expectedIds);
+  assert.ok(Object.hasOwn(all.body.meta, "next_cursor"), "terminal pages must still carry the next_cursor field");
+  assert.equal(all.body.meta.next_cursor, null);
+  const detail = await app.inject({
+    method: "GET",
+    url: "/api/v1/polls/" + expectedIds[0],
+    headers: owner.auth,
+    nowMs: readNow
+  });
+  assert.equal(detail.status, 200);
+  assert.deepEqual(all.body.data[0], detail.body.data, "list items are the same full caller-specific shape as getGroupPoll");
+
+  const page1 = await listPolls(app, owner, group.group_id, "?status=OPEN&limit=2", { nowMs: readNow });
+  assert.equal(page1.status, 200, JSON.stringify(page1.body));
+  assert.equal(page1.body.data.length, 2);
+  assert.deepEqual(page1.body.data.map((poll) => poll.poll_id), expectedIds.slice(0, 2));
+  const cursor = page1.body.meta.next_cursor;
+  assert.equal(typeof cursor, "string");
+  assert.match(cursor, /^gpl1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  assert.equal(cursor.includes(group.group_id), false, "cursor must be opaque rather than embedding the group id");
+  for (const row of page1.body.data) {
+    assert.equal(cursor.includes(row.poll_id), false, "cursor must be opaque rather than embedding position poll ids");
+  }
+
+  const anchor = page1.body.data[1];
+  const confirmAnchor = await app.inject({
+    method: "POST",
+    url: "/api/v1/polls/" + anchor.poll_id + "/confirm",
+    headers: { ...owner.auth, "idempotency-key": nextKey("w407-confirm-anchor") },
+    body: { option_id: anchor.options[0].option_id },
+    nowMs: readNow + 500
+  });
+  assert.equal(confirmAnchor.status, 201, JSON.stringify(confirmAnchor.body));
+
+  const newer = await createPoll(app, owner, group.group_id, pollBodies(BASE_NOW + 8 * HOUR), {
+    nowMs: readNow + 1000,
+    key: nextKey("w407-page-newer")
+  });
+  assert.equal(newer.status, 201);
+  const continueNow = readNow + 2000;
+  const encodedCursor = encodeURIComponent(cursor);
+  const page2 = await listPolls(app, owner, group.group_id, "?status=OPEN&limit=2&cursor=" + encodedCursor, { nowMs: continueNow });
+  assert.equal(page2.status, 200, JSON.stringify(page2.body));
+  assert.deepEqual(page2.body.data.map((poll) => poll.poll_id), expectedIds.slice(2, 4));
+  assert.equal(page2.body.data.some((poll) => poll.poll_id === newer.body.data.poll_id), false, "a newer row sorting before the keyset position must not shift continuation");
+  assert.equal(typeof page2.body.meta.next_cursor, "string");
+
+  const page3 = await listPolls(
+    app,
+    owner,
+    group.group_id,
+    "?status=OPEN&limit=2&cursor=" + encodeURIComponent(page2.body.meta.next_cursor),
+    { nowMs: continueNow }
+  );
+  assert.equal(page3.status, 200, JSON.stringify(page3.body));
+  assert.deepEqual(page3.body.data.map((poll) => poll.poll_id), expectedIds.slice(4));
+  assert.ok(Object.hasOwn(page3.body.meta, "next_cursor"));
+  assert.equal(page3.body.meta.next_cursor, null);
+  assert.deepEqual(
+    [
+      ...page1.body.data.map((poll) => poll.poll_id),
+      ...page2.body.data.map((poll) => poll.poll_id),
+      ...page3.body.data.map((poll) => poll.poll_id)
+    ],
+    expectedIds,
+    "keyset continuation must not depend on the anchor row still matching the OPEN filter"
+  );
+
+  const tampered = cursor.slice(0, -1) + (cursor.endsWith("A") ? "B" : "A");
+  const otherGroup = await createStudyGroup(app, owner, readNow + 3000);
+  const mismatchCases = [
+    ["tampered", "?status=OPEN&cursor=" + encodeURIComponent(tampered)],
+    ["status mismatch", "?status=CLOSED&cursor=" + encodedCursor],
+    ["group mismatch", "?status=OPEN&cursor=" + encodedCursor, otherGroup.group_id],
+    ["caller mismatch", "?status=OPEN&cursor=" + encodedCursor, group.group_id, member],
+    ["repeated cursor", "?status=OPEN&cursor=" + encodedCursor + "&cursor=" + encodedCursor]
+  ];
+  for (const [label, queryString, targetGroupId = group.group_id, caller = owner] of mismatchCases) {
+    const response = await listPolls(app, caller, targetGroupId, queryString, { nowMs: continueNow });
+    assert.equal(response.status, 400, label + ": " + JSON.stringify(response.body));
+    assert.equal(response.body.error.code, "BAD_REQUEST", label);
+  }
+
+  for (const badQuery of [
+    "?limit=0",
+    "?limit=101",
+    "?limit=abc",
+    "?limit=",
+    "?limit=1&limit=2",
+    "?cursor=",
+    "?status=open",
+    "?status=OPEN,CLOSED",
+    "?status=",
+    "?status=OPEN&status=CLOSED"
+  ]) {
+    const response = await listPolls(app, owner, group.group_id, badQuery, { nowMs: continueNow });
+    assert.equal(response.status, 400, badQuery + ": " + JSON.stringify(response.body));
+    assert.equal(response.body.error.code, "BAD_REQUEST", badQuery);
+  }
+});
+
+test("W4-07 list polls visibility: exact status filters, caller vote projection, and non-member invisibility", async () => {
+  const app = createTestApp();
+  const owner = setupUser(app, "w407_owner_visibility");
+  const member = setupUser(app, "w407_member_visibility");
+  const outsider = setupUser(app, "w407_outsider_visibility");
+  const crossSchool = setupUser(app, "w407_cross_school_visibility", { schoolId: "other" });
+  const unbound = setupUser(app, "w407_unbound_visibility", { bind: false });
+  const group = await createStudyGroup(app, owner);
+  const invite = await createInvite(app, owner, group.group_id, { maxUses: 1 });
+  await acceptInvite(app, member, invite.code);
+
+  const openPoll = await createPoll(app, owner, group.group_id, pollBodies(BASE_NOW + 6 * HOUR), {
+    nowMs: BASE_NOW,
+    key: nextKey("w407-vis-open")
+  });
+  assert.equal(openPoll.status, 201, JSON.stringify(openPoll.body));
+  const closingBody = pollBodies(BASE_NOW + 2 * HOUR);
+  closingBody.voting_deadline_at = iso(BASE_NOW + 30 * 60_000);
+  const closingPoll = await createPoll(app, owner, group.group_id, closingBody, {
+    nowMs: BASE_NOW + 500,
+    key: nextKey("w407-vis-closing")
+  });
+  assert.equal(closingPoll.status, 201, JSON.stringify(closingPoll.body));
+  const confirmingPoll = await createPoll(app, owner, group.group_id, pollBodies(BASE_NOW + 6 * HOUR), {
+    nowMs: BASE_NOW + 1000,
+    key: nextKey("w407-vis-confirmed")
+  });
+  assert.equal(confirmingPoll.status, 201, JSON.stringify(confirmingPoll.body));
+  const confirm = await app.inject({
+    method: "POST",
+    url: "/api/v1/polls/" + confirmingPoll.body.data.poll_id + "/confirm",
+    headers: { ...owner.auth, "idempotency-key": nextKey("w407-vis-confirm") },
+    body: { option_id: confirmingPoll.body.data.options[0].option_id },
+    nowMs: BASE_NOW + 1500
+  });
+  assert.equal(confirm.status, 201, JSON.stringify(confirm.body));
+
+  const openOptionId = openPoll.body.data.options[0].option_id;
+  const vote = await app.inject({
+    method: "POST",
+    url: "/api/v1/polls/" + openPoll.body.data.poll_id + "/votes",
+    headers: { ...member.auth, "idempotency-key": nextKey("w407-vis-vote") },
+    body: { option_id: openOptionId },
+    nowMs: BASE_NOW + 1800
+  });
+  assert.equal(vote.status, 200, JSON.stringify(vote.body));
+
+  const readNow = BASE_NOW + 31 * 60_000;
+  const all = await listPolls(app, owner, group.group_id, "?limit=100", { nowMs: readNow });
+  assert.equal(all.status, 200, JSON.stringify(all.body));
+  assert.equal(all.body.data.length, 3);
+  const statusById = Object.fromEntries(all.body.data.map((poll) => [poll.poll_id, poll.status]));
+  assert.equal(statusById[openPoll.body.data.poll_id], "OPEN");
+  assert.equal(statusById[closingPoll.body.data.poll_id], "CLOSED", "deadline closure is evaluated at each read");
+  assert.equal(statusById[confirmingPoll.body.data.poll_id], "CONFIRMED");
+
+  for (const status of ["OPEN", "CLOSED", "CONFIRMED"]) {
+    const filtered = await listPolls(app, owner, group.group_id, "?status=" + status + "&limit=100", { nowMs: readNow });
+    assert.equal(filtered.status, 200, status + ": " + JSON.stringify(filtered.body));
+    assert.equal(filtered.body.data.length, 1, status);
+    assert.equal(filtered.body.data[0].status, status);
+    assert.ok(filtered.body.data[0].options.length >= 2);
+    assert.ok(Object.hasOwn(filtered.body.meta, "next_cursor"));
+  }
+
+  const memberOpen = await listPolls(app, member, group.group_id, "?status=OPEN", { nowMs: readNow });
+  assert.equal(memberOpen.status, 200);
+  assert.equal(memberOpen.body.data[0].poll_id, openPoll.body.data.poll_id);
+  assert.equal(memberOpen.body.data[0].my_vote_option_id, openOptionId, "caller-specific vote projection matches getGroupPoll");
+  const ownerOpen = await listPolls(app, owner, group.group_id, "?status=OPEN", { nowMs: readNow });
+  assert.equal(ownerOpen.status, 200);
+  assert.equal(ownerOpen.body.data[0].my_vote_option_id, null, "another member's vote must not become the caller's vote");
+
+  const missingGroup = await listPolls(app, owner, crypto.randomUUID(), "", { nowMs: readNow });
+  assert.equal(missingGroup.status, 404, JSON.stringify(missingGroup.body));
+  assert.equal(missingGroup.body.error.code, "GROUP_NOT_FOUND");
+  const outsiderResponse = await listPolls(app, outsider, group.group_id, "", { nowMs: readNow });
+  assert.equal(outsiderResponse.status, 403, JSON.stringify(outsiderResponse.body));
+  assert.equal(outsiderResponse.body.error.code, "GROUP_PERMISSION_DENIED");
+  const crossSchoolResponse = await listPolls(app, crossSchool, group.group_id, "", { nowMs: readNow });
+  assert.equal(crossSchoolResponse.status, 403, JSON.stringify(crossSchoolResponse.body));
+  assert.equal(crossSchoolResponse.body.error.code, "SCHOOL_SCOPE_MISMATCH");
+  const unboundResponse = await listPolls(app, unbound, group.group_id, "", { nowMs: readNow });
+  assert.equal(unboundResponse.status, 409, JSON.stringify(unboundResponse.body));
+  assert.equal(unboundResponse.body.error.code, "CAMPUS_BINDING_REQUIRED");
+  const anonymous = await app.inject({
+    method: "GET",
+    url: "/api/v1/groups/" + group.group_id + "/polls",
+    headers: {},
+    nowMs: readNow
+  });
+  assert.equal(anonymous.status, 401, JSON.stringify(anonymous.body));
+  assert.equal(anonymous.body.error.code, "CLOUD_AUTH_REQUIRED");
+
+  const memberRowInGroup = memberRow(app, group.group_id, member.user.id);
+  const leave = await app.inject({
+    method: "DELETE",
+    url: "/api/v1/groups/" + group.group_id + "/members/" + memberRowInGroup.id,
+    headers: { ...member.auth, "idempotency-key": nextKey("w407-vis-leave") },
+    nowMs: readNow + 1000
+  });
+  assert.equal(leave.status, 200, JSON.stringify(leave.body));
+  const afterLeave = await listPolls(app, member, group.group_id, "", { nowMs: readNow + 2000 });
+  assert.equal(afterLeave.status, 403, JSON.stringify(afterLeave.body));
+  assert.equal(afterLeave.body.error.code, "GROUP_PERMISSION_DENIED", "withdrawn membership must make the collection invisible again");
 });
 
 test("W4-02 conflict detection: new busy overlap emits advisory conflict only and never reschedules confirmed events", async () => {
