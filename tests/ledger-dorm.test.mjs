@@ -414,6 +414,115 @@ test("W4-03 ledger: immutable entries, correction chain, zero-sum balances, two-
   assert.equal(history.body.data.length, 2, "direct correction history remains append-only and visible");
 });
 
+test("W4-03 ledger: full reversal remains reachable after payer and participants leave", async () => {
+  const app = createTestApp();
+  const ctx = await setupDormGroup(app, "ledger_churn");
+  const ids = [ctx.ownerMember.id, ctx.aMember.id, ctx.bMember.id].sort();
+  const create = await createEntry(app, ctx.memberA, ctx.group.group_id, {
+    title: "搬出前公共支出",
+    amount_fen: 101,
+    paid_by_member_id: ctx.aMember.id,
+    occurred_at: new Date(BASE_NOW).toISOString(),
+    split_rule: { type: "SELECTED", participant_member_ids: ids }
+  });
+  assert.equal(create.status, 201, JSON.stringify(create.body));
+  const original = create.body.data;
+
+  const memberC = setupUser(app, "ledger_churn_member_c");
+  await inviteAndAccept(app, ctx.owner, memberC, ctx.group.group_id);
+  const cMember = memberRow(app, ctx.group.group_id, memberC.user.id);
+  for (const [user, member, label] of [
+    [ctx.memberA, ctx.aMember, "payer"],
+    [ctx.memberB, ctx.bMember, "participant"],
+    [memberC, cMember, "unrelated"]
+  ]) {
+    const leave = await app.inject({
+      method: "DELETE",
+      url: "/api/v1/groups/" + ctx.group.group_id + "/members/" + member.id,
+      headers: writeHeaders(user, nextKey("w403-churn-leave-" + label))
+    });
+    assert.equal(leave.status, 200, label + " leave: " + JSON.stringify(leave.body));
+  }
+
+  const freshPosting = await createEntry(app, ctx.owner, ctx.group.group_id, {
+    title: "搬出后新账目仍严格校验",
+    amount_fen: 10,
+    paid_by_member_id: ctx.aMember.id,
+    occurred_at: new Date(BASE_NOW + 1000).toISOString(),
+    split_rule: { type: "SELECTED", participant_member_ids: ids }
+  });
+  assert.equal(freshPosting.status, 400);
+  assert.equal(freshPosting.body.error.code, "UNKNOWN_PARTICIPANT", "new postings remain active-only after membership churn");
+
+  const amendUrl = "/api/v1/groups/" + ctx.group.group_id + "/ledger/entries/" + original.entry_id + "/amend";
+  const wrongPayer = await app.inject({
+    method: "POST",
+    url: amendUrl,
+    headers: writeHeaders(ctx.owner, nextKey("w403-churn-wrong-payer")),
+    body: {
+      reason: "非目标垫付人不能借更正进入历史链",
+      amount_fen: -101,
+      paid_by_member_id: cMember.id,
+      occurred_at: new Date(BASE_NOW + 2000).toISOString(),
+      split_rule: { type: "SELECTED", participant_member_ids: ids }
+    }
+  });
+  assert.equal(wrongPayer.status, 400);
+  assert.equal(wrongPayer.body.error.code, "UNKNOWN_PARTICIPANT");
+
+  const unrelatedParticipant = await app.inject({
+    method: "POST",
+    url: amendUrl,
+    headers: writeHeaders(ctx.owner, nextKey("w403-churn-unrelated")),
+    body: {
+      reason: "不在目标份额快照内的搬出成员仍拒绝",
+      amount_fen: -101,
+      paid_by_member_id: ctx.aMember.id,
+      occurred_at: new Date(BASE_NOW + 3000).toISOString(),
+      split_rule: { type: "SELECTED", participant_member_ids: [...ids, cMember.id] }
+    }
+  });
+  assert.equal(unrelatedParticipant.status, 400);
+  assert.equal(unrelatedParticipant.body.error.code, "UNKNOWN_PARTICIPANT");
+
+  const reversal = await app.inject({
+    method: "POST",
+    url: amendUrl,
+    headers: writeHeaders(ctx.owner, nextKey("w403-churn-reversal")),
+    body: {
+      reason: "成员搬出后全额冲正",
+      amount_fen: -101,
+      paid_by_member_id: ctx.aMember.id,
+      occurred_at: new Date(BASE_NOW + 4000).toISOString(),
+      split_rule: { type: "SELECTED", participant_member_ids: ids }
+    }
+  });
+  assert.equal(reversal.status, 201, JSON.stringify(reversal.body));
+  assert.equal(reversal.body.data.entry_kind, "CORRECTION");
+  assert.equal(reversal.body.data.corrects_entry_id, original.entry_id);
+  assert.equal(reversal.body.data.paid_by_member_id, ctx.aMember.id);
+  assert.deepEqual(
+    reversal.body.data.shares,
+    original.shares.map((row) => ({ participant_member_id: row.participant_member_id, amount_fen: -row.amount_fen })),
+    "inverse amount over the original share-participant snapshot exactly mirrors the historical shares"
+  );
+  assert.equal(app.store.ledgerEntries.get(original.entry_id).amount_fen, 101, "the original posting remains immutable");
+
+  const balances = await app.inject({
+    method: "GET",
+    url: "/api/v1/groups/" + ctx.group.group_id + "/ledger/balances",
+    headers: ctx.owner.auth
+  });
+  assert.equal(balances.status, 200, JSON.stringify(balances.body));
+  assert.equal(balances.body.data.balance_revision, 2, "failed corrections do not advance the ledger revision");
+  assert.equal(balances.body.data.zero_sum_check_fen, 0);
+  const byId = Object.fromEntries(balances.body.data.members.map((row) => [row.member_id, row]));
+  for (const memberId of ids) {
+    assert.equal(byId[memberId].balance_fen, 0, "full reversal cancels posting and share effects for " + memberId);
+  }
+  assert.equal(byId[cMember.id], undefined, "an unrelated inactive member is not materialized into the ledger by rejected corrections");
+});
+
 test("W4-03 duty: deterministic rota tasks, peer completion confirmation, skip disposition, and audited one-task cover reassignment", async () => {
   const app = createTestApp();
   const ctx = await setupDormGroup(app, "duty");
