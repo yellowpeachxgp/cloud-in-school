@@ -2,41 +2,61 @@
   "format": "dis-w605-example-fixtures/v1",
   "generated_by": "tools/plugin-w605/build-example-plugins.mjs",
   "zero_host_change": "plugins are installed only through signed-package install APIs; no host source or binary is edited",
+  "content_honesty": "signup links are SIMULATED demo links on the reserved .example TLD, never real entries; card-visible badges carry UNVERIFIED/SIMULATED",
   "official": {
     "plugin_id": "cn.edu.haut.repair-club",
     "publisher_id": "w605-official-repair-club-example",
-    "public_key_base64": "MCowBQYDK2VwAyEAztou/lZuNuXjn6IuMtW60EdaQ9sHhES7OgFYn/ZcmmE=",
+    "public_key_base64": "MCowBQYDK2VwAyEArQEiyyAbDuwaHLYL8RQCVhAru1RKfMsCBBmy5ttX140=",
     "versions": {
       "1.0.0": {
         "zip_base64_file": "cn.edu.haut.repair-club-1.0.0.zip.base64",
-        "zip_sha256": "27743cda4aaf571ade11bf7a3092c9c054d4f33259dce80f93e9e73f35be6748",
-        "size_bytes": 2885,
-        "pack_report_sha256": "27743cda4aaf571ade11bf7a3092c9c054d4f33259dce80f93e9e73f35be6748"
+        "zip_sha256": "9c2fd9d196515de49193ee0a35d43bef1b6d2a7535c9d5c0409191b384ad494a",
+        "size_bytes": 3063,
+        "pack_report_sha256": "9c2fd9d196515de49193ee0a35d43bef1b6d2a7535c9d5c0409191b384ad494a"
       },
       "1.1.0": {
         "zip_base64_file": "cn.edu.haut.repair-club-1.1.0.zip.base64",
-        "zip_sha256": "16bdad72150552e65073a6cc7c664925111fc1cc9e63557274efd29dea25f108",
-        "size_bytes": 2901,
-        "pack_report_sha256": "16bdad72150552e65073a6cc7c664925111fc1cc9e63557274efd29dea25f108"
+        "zip_sha256": "53ff27db0c880b2d28bb9957ff7649dc7845d0bea35f8c3bcc429f1e6e984f4f",
+        "size_bytes": 3083,
+        "pack_report_sha256": "53ff27db0c880b2d28bb9957ff7649dc7845d0bea35f8c3bcc429f1e6e984f4f"
       }
     }
   },
   "unofficial": {
     "plugin_id": "org.thirdparty.study-room",
     "publisher_id": "w605-third-party-example-publisher",
-    "public_key_base64": "MCowBQYDK2VwAyEAXk3TVJMalQD9zsW6+BgbnwdYI9LI+o9DH2Hc8dMYdZs=",
+    "public_key_base64": "MCowBQYDK2VwAyEAt0K+6XrQXsozEuAdOrtEoPoh/VN7PMTUnbDA0WF/Ajw=",
     "versions": {
       "1.0.0": {
         "zip_base64_file": "org.thirdparty.study-room-1.0.0.zip.base64",
-        "zip_sha256": "ff2a885bb6632749dcb60dd6fc5bb919e602bcf25523c744901ece2dd44aa966",
-        "size_bytes": 2782,
-        "pack_report_sha256": "ff2a885bb6632749dcb60dd6fc5bb919e602bcf25523c744901ece2dd44aa966"
+        "zip_sha256": "6cdb91521e42f183780f326282f785e3ee42e538a12d3cd02c9e0ec1209c7e5b",
+        "size_bytes": 3139,
+        "pack_report_sha256": "6cdb91521e42f183780f326282f785e3ee42e538a12d3cd02c9e0ec1209c7e5b"
       },
       "1.1.0": {
         "zip_base64_file": "org.thirdparty.study-room-1.1.0.zip.base64",
-        "zip_sha256": "7155204ec5fb42ba1df537020f989b9e60f3052d36b0d824672a35d71ce87e48",
-        "size_bytes": 2805,
-        "pack_report_sha256": "7155204ec5fb42ba1df537020f989b9e60f3052d36b0d824672a35d71ce87e48"
+        "zip_sha256": "ac922e886ae6023c9f947aa0293d77357ef1b774ed38317b0607dd739049d80c",
+        "size_bytes": 3153,
+        "pack_report_sha256": "ac922e886ae6023c9f947aa0293d77357ef1b774ed38317b0607dd739049d80c"
+      }
+    }
+  },
+  "weak_probe": {
+    "plugin_id": "org.thirdparty.weak-open-url-probe",
+    "publisher_id": "w605-third-party-example-publisher",
+    "public_key_base64": "MCowBQYDK2VwAyEAt0K+6XrQXsozEuAdOrtEoPoh/VN7PMTUnbDA0WF/Ajw=",
+    "versions": {
+      "1.0.0": {
+        "zip_base64_file": "org.thirdparty.weak-open-url-probe-1.0.0.zip.base64",
+        "zip_sha256": "86972c488d0087a9c8b9ab7653bafb4465a1713d868c4d5b94714ca5aa52c91c",
+        "size_bytes": 2971,
+        "pack_report_sha256": "86972c488d0087a9c8b9ab7653bafb4465a1713d868c4d5b94714ca5aa52c91c"
+      },
+      "1.1.0": {
+        "zip_base64_file": "org.thirdparty.weak-open-url-probe-1.1.0.zip.base64",
+        "zip_sha256": "ae5f13a53bdc31897d5e68a479d7e7eec789fdd96cdb49b7d00b4e0e6aad0111",
+        "size_bytes": 2979,
+        "pack_report_sha256": "ae5f13a53bdc31897d5e68a479d7e7eec789fdd96cdb49b7d00b4e0e6aad0111"
       }
     }
   }
