@@ -90,20 +90,20 @@ function featureUiCard(spec, version) {
     template: "metric-card/v1",
     title: spec.displayName,
     accessibility_label: spec.displayName + "声明式卡片",
+    // campus.services has maxNodes=6. Keep every actionable card within that
+    // budget and put ActionButton last-but-visible; otherwise the slot policy
+    // truncates the open_url control and the end-to-end flow dead-ends.
     nodes: isRepair ? [
       { kind: "Text", label: "服务时间", value: version === "1.0.0" ? "工作日 18:30–21:00" : "工作日 18:30–21:30" },
       { kind: "KeyValue", label: "服务地点", value: "莲花街校区 学生宿舍F01 W111" },
       { kind: "Metric", label: "当前排队", value: version === "1.0.0" ? "3 人" : "2 人" },
-      { kind: "Badge", label: "状态", value: "开放预约" },
       { kind: "Badge", label: "数据核验", value: "UNVERIFIED" },
       { kind: "Badge", label: "演示标记", value: "SIMULATED" },
-      { kind: "List", label: "服务项目", value: "清灰保养；系统重装；硬件检测" },
       { kind: "ActionButton", label: "打开报名页（演示·非真实入口）", command: spec.commandName, value: "SIMULATED 演示用示例链接，非真实报名入口" }
     ] : [
       { kind: "Text", label: "互助时间", value: "周六 14:00–18:00" },
       { kind: "KeyValue", label: "地点", value: "示例第三方空间" },
       { kind: "Metric", label: "今日空位", value: version === "1.0.0" ? "6" : "8" },
-      { kind: "Badge", label: "来源", value: "第三方示例" },
       { kind: "Badge", label: "数据核验", value: "UNVERIFIED" },
       { kind: "Badge", label: "演示标记", value: "SIMULATED" },
       { kind: "ActionButton", label: "打开互助页（演示·非真实入口）", command: spec.commandName, value: "SIMULATED 演示用示例链接，非真实入口" }

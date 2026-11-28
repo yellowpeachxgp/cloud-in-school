@@ -73,6 +73,9 @@ test("W6-05 AC-34 cloud: official repair-club example completes load -> slot ren
   assert.ok(badgeValues.includes("UNVERIFIED"), "visible card must carry the UNVERIFIED badge");
   assert.ok(badgeValues.includes("SIMULATED"), "visible card must carry the SIMULATED badge");
   const actionNode = cardJson.nodes.find((node) => node.kind === "ActionButton");
+  const actionNodeIndex = cardJson.nodes.findIndex((node) => node.kind === "ActionButton");
+  assert.equal(cardJson.nodes.length <= 6, true, "campus.services maxNodes=6 must not truncate the official card");
+  assert.equal(actionNodeIndex >= 0 && actionNodeIndex < 6, true, "open_url action must remain inside the rendered node budget");
   assert.match(actionNode.label, /非真实入口/);
   assert.match(actionNode.value, /SIMULATED/);
   const dataPackJson = JSON.parse(unpackedV1.artifactMap["assets/service-data.json"].toString("utf8"));
