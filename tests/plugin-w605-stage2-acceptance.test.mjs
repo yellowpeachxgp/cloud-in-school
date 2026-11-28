@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
+import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
 import { buildW605ExamplePlugins } from "../tools/plugin-w605/build-example-plugins.mjs";
 import {
   artifactMapForInstall,
+  decodePackZipBase64,
   assertSameZeroHostProof,
   cloudZeroHostProof,
   createPluginUser,
@@ -118,14 +120,23 @@ test("W6-05 AC-34 cloud: official repair-club example completes load -> slot ren
   assert.equal(app.pluginBroker.getResolvedUiSlotDescriptors(user.id, "campus.services", { schoolId: "haut" }).length, 0);
 });
 
-test("W6-05 AC-35 cloud: second-publisher unofficial example completes lifecycle while git tree and deterministic cloud host artifact SHA remain unchanged", async () => {
+test("W6-05 AC-35 cloud: committed second-publisher unofficial example completes lifecycle while git tree and deterministic cloud host artifact SHA remain unchanged", async () => {
   const beforeProof = cloudZeroHostProof();
-  const plugin = fixtures.unofficial;
-  const pluginId = plugin.plugin_id;
-  const app = newPluginApp();
+  const fixtureDir = path.join(REPO_ROOT, "examples/w605-plugin-fixtures");
+  const fixtureManifest = JSON.parse(fs.readFileSync(path.join(fixtureDir, "fixture-manifest.json"), "utf8"));
+  const publisherKeys = JSON.parse(fs.readFileSync(path.join(fixtureDir, "publisher-keys.json"), "utf8")).publishers;
+  const pluginId = fixtureManifest.unofficial.plugin_id;
+  const publisherId = fixtureManifest.unofficial.publisher_id;
+  const publicKey = publisherKeys[publisherId];
+  assert.equal(typeof publicKey, "string");
+  const app = createCampusCloudApp({
+    requireAdminAccess: false,
+    pluginTrustedPublisherKeys: { [publisherId]: publicKey }
+  });
   const { user, headers } = createPluginUser(app, "w605_unofficial_user");
+  const unpackStatic = (version) => decodePackZipBase64(path.join(fixtureDir, pluginId + "-" + version + ".zip.base64"));
 
-  const installV1 = await installGenerated(app, headers, plugin, "1.0.0");
+  const installV1 = await installUnpackedPlugin(app, headers, unpackStatic("1.0.0"));
   assert.equal(installV1.status, 201, JSON.stringify(installV1.body));
   assert.ok(app.pluginBroker.getResolvedUiSlotDescriptors(user.id, "campus.services", { schoolId: "haut" })
     .some((slot) => slot.plugin_id === pluginId && slot.plugin_version === "1.0.0"));
@@ -134,7 +145,7 @@ test("W6-05 AC-35 cloud: second-publisher unofficial example completes lifecycle
   assert.equal(invoke.status, 200, JSON.stringify(invoke.body));
   assert.equal(invoke.body.data.output.type, "open_url");
 
-  const upgrade = await installGenerated(app, headers, plugin, "1.1.0");
+  const upgrade = await installUnpackedPlugin(app, headers, unpackStatic("1.1.0"));
   assert.equal(upgrade.body.data.status, "PENDING_PERMISSION_REVIEW");
   assert.equal(upgrade.body.data.active_version, "1.0.0");
   const confirm = await lifecycle(app, headers, pluginId, { action: "ENABLE" });
@@ -152,7 +163,7 @@ test("W6-05 AC-35 cloud: second-publisher unofficial example completes lifecycle
     artifact_sha256: afterProof.artifact_sha256,
     artifact_format: afterProof.artifact_format,
     plugin_id: pluginId,
-    publisher_id: plugin.publisher_id
+    publisher_id: publisherId
   }));
 });
 
