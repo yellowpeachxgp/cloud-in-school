@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
-import { unpackPluginPackage } from "../packages/plugin-sdk/src/package-zip.mjs";
-import { buildCloudHostArtifact } from "../tools/plugin-w605/build-host-artifact.mjs";
+import { REPO_ROOT } from "../../packages/contracts/src/index.mjs";
+import { unpackPluginPackage } from "../../packages/plugin-sdk/src/package-zip.mjs";
+import { buildCloudHostArtifact } from "../../tools/plugin-w605/build-host-artifact.mjs";
 
 export function decodePackZipBase64(file) {
   return unpackPluginPackage(Buffer.from(fs.readFileSync(file, "utf8").trim(), "base64"));
