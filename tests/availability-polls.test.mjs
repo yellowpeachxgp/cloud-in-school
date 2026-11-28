@@ -682,6 +682,7 @@ test("W4-07 list polls pagination: opaque keyset ordering, tie-breaks, insertion
     "?limit=0",
     "?limit=101",
     "?limit=abc",
+    "?limit=",
     "?limit=1&limit=2",
     "?cursor=",
     "?status=open",

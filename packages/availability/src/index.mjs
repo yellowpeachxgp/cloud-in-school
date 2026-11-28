@@ -86,8 +86,8 @@ function querySingleValue(query, name) {
 }
 
 function parsePollListLimit(raw) {
-  if (raw == null || raw === "") return 20;
-  if (!/^\d+$/.test(String(raw))) throw badRequest("limit must be an integer");
+  if (raw == null) return 20;
+  if (raw === "" || !/^\d+$/.test(String(raw))) throw badRequest("limit must be an integer");
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 1 || value > 100) {
     throw badRequest("limit must be between 1 and 100");
