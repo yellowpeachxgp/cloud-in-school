@@ -55,9 +55,9 @@ export const CLI_USAGE = [
   "Usage: dis-plugin <command> [dir|zip] [flags]",
   "",
   "  keygen [--id <plugin-id>] [--force]                 create keyring publisher keypair",
-  "  init <dir> [--id <id>] [--template card|service|datapack|legacy] [--keyring]",
+  "  init <dir> [--id <id>] [--template card|service|datapack|legacy] [--keyring] [--key-id <publisher-id>]",
   "  validate [dir|zip]                                  schema + semantic validation",
-  "  sign [dir] [--key <private-key-file>]               recompute digests and sign",
+  "  sign [dir] [--key <private-key-file>] [--key-id <publisher-id>]  recompute digests and sign",
   "  pack [dir] [--out <file.zip>]                       build deterministic plugin zip",
   "  package                                             alias of pack",
   "  verify [dir|zip] [--pub <public-key-file>]          verify signature + digests",
@@ -270,7 +270,8 @@ function commandInit({ positional, flags, env }) {
   const signed = buildSignedPluginManifest({
     manifestDraft: scaffold.manifestDraft,
     artifactMap,
-    privateKeyBase64
+    privateKeyBase64,
+    keyId: flags.get("--key-id")
   });
   fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(signed, null, 2), "utf8");
   fs.writeFileSync(path.join(dir, ".gitignore"), GITIGNORE_LINES, "utf8");
@@ -313,7 +314,8 @@ function commandSign({ target, flags, env }) {
   const signed = buildSignedPluginManifest({
     manifestDraft: raw,
     artifactMap,
-    privateKeyBase64: priv.key
+    privateKeyBase64: priv.key,
+    keyId: flags.get("--key-id")
   });
   fs.writeFileSync(manifestPath, JSON.stringify(signed, null, 2), "utf8");
   return {

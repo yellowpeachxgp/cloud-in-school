@@ -21,7 +21,7 @@
 3. **宿主不会加载或执行 `entry_artifacts` 中的 JavaScript、Dex、脚本或任意代码。**
    两个内置示例里的 `dist/index.mjs` 只是签名完整性示例字节；文件头也明确标注「不会被执行」。
    示例命令的可调用行为由宿主内置 reference handler 提供，不是从插件产物动态调用。
-4. 第三方 declarative command 只允许 `open_host_route / open_url / show_data` 三类声明式语义：分别返回宿主白名单路由、受 `allowed_origins` 约束的 HTTPS 打开意图、或插件签名数据。未知或缺失类型返回 `PLUGIN_COMMAND_UNSUPPORTED`；响应不得回显调用方 payload。宿主内置 reference handler 只服务随宿主发布的示例，不从插件产物加载。
+4. 第三方 declarative command 只允许 `open_host_route / open_url / show_data` 三类声明式语义：分别返回宿主白名单路由、受 `allowed_origins` 约束的 HTTPS 打开意图、或插件签名数据。未知或缺失类型返回 `PLUGIN_COMMAND_UNSUPPORTED`；响应不得回显调用方 payload。宿主内置 reference handler 只服务随宿主发布的示例，不从插件产物加载。`open_url` 在两端（cloud 与 Android）按最严端对齐强制：无论清单 `required_permission` 如何声明，未授予 `network.request` 一律拒绝；目标必须是**无 userInfo、无 fragment 的 HTTPS 地址**且 origin 命中 `allowed_origins`，否则拒绝。
 5. 不支持远程 Dex、任意脚本热加载、反射宿主私有实现、共享校园登录凭据或财务密钥。
 
 ## 2. 清单字段表（运行时 snake_case）
@@ -58,14 +58,14 @@
 
 | 槽位 | 设计含义 / 预定渲染位置 | 当前实现状态 |
 |---|---|---|
-| `home.cards` | 首页卡片区 | 云端可解析并返回描述符；Android 只有清单解析，尚未接入首页渲染 |
-| `campus.services` | 校园服务网格/入口 | 云端可解析；示例 hello-campus 使用；Android 尚未渲染 |
-| `library.actions` | 图书馆操作区 | 云端可解析；Android 尚未渲染 |
-| `parcel.cards` | 快递卡片区 | 云端可解析；示例 parcel-station 使用；Android 尚未渲染 |
-| `parcel.providers` | 快递来源/Provider 区 | 云端可解析；Android 尚未渲染 |
-| `settings.entries` | 设置页扩展入口 | 云端可解析；Android 尚未渲染 |
+| `home.cards` | 首页卡片区 | 云端可解析并返回描述符；Android 已接入 Today 首页槽位 |
+| `campus.services` | 校园服务网格/入口 | 云端可解析；示例 hello-campus 使用；Android 已接入校园中心/服务入口 |
+| `library.actions` | 图书馆操作区 | 云端可解析；Android 已接入图书馆座位操作区 |
+| `parcel.cards` | 快递卡片区 | 云端可解析；示例 parcel-station 使用；Android 已接入快递 Hub 卡片区 |
+| `parcel.providers` | 快递来源/Provider 区 | 云端可解析；Android 已接入快递来源区 |
+| `settings.entries` | 设置页扩展入口 | 云端可解析；Android 已接入设置首页扩展入口 |
 
-槽位数量上限、尺寸约束和停用/错误占位属于 W6-02；本切片不宣称已完成。
+W6-02 已落地槽位数量上限、尺寸约束和停用/错误占位；W6-05 的端到端测试继续使用这些公开槽位，不为示例插件增加宿主特例。
 
 ## 4. 生命周期状态机（当前实现）
 
@@ -214,9 +214,9 @@ CLI 以零依赖纯 Node ESM 实现，Node ≥ 22 即可运行，不需要 `npm 
 | 命令 | 行为 |
 |---|---|
 | `keygen` | 在密钥环（`$DIS_PLUGIN_HOME/keys`，缺省 `~/.dis-plugin/keys`）生成 Ed25519 发布者密钥对；私钥权限 0600；拒绝静默覆盖，`--force` 才会换钥 |
-| `init` | 按模板生成插件工程：`--template card\|service\|datapack\|legacy`（缺省 `legacy`）；使用/创建密钥环密钥，私钥不进入工程目录 |
+| `init` | 按模板生成插件工程：`--template card\|service\|datapack\|legacy`（缺省 `legacy`）；使用/创建密钥环密钥，私钥不进入工程目录；同样支持 `--key-id` |
 | `validate` | 清单结构与语义校验（目录或 pack zip），不验证签名 |
-| `sign` | 重新计算 `entry_artifacts` 摘要并签名；读取产物前先做安全路径检查 |
+| `sign` | 重新计算 `entry_artifacts` 摘要并签名；读取产物前先做安全路径检查；可用 `--key-id <publisher-id>` 显式选择签名对象中的发布者 key_id（缺省为兼容值 `dis-plugin-root-2026`） |
 | `pack` | 先完整验签验摘要，再产出确定性 ZIP（见 §7）；`package` 是它的别名 |
 | `verify` | 验证 Ed25519 签名、产物摘要与 ZIP 结构（目录或 pack zip）；`test` 是它的别名 |
 | `simulate` | 离线模拟宿主：输出 6 个槽位的描述符、声明式命令执行结果和 Mock 学校上下文（见 §8） |
