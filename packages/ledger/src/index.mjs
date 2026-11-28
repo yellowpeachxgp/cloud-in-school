@@ -409,17 +409,19 @@ export class LedgerService extends DormCollaborationBase {
     return member;
   }
 
-  _validateSplitRule(rule, group) {
+  _validateSplitRule(rule, group, { historicalParticipantIds = new Set() } = {}) {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) throw badRequest("split_rule must be an object");
     requireNoUnknownFields(rule, ["type", "participant_member_ids", "ratio_weights", "stay_days"], "split_rule");
     const type = rule.type;
     if (!["EQUAL", "SELECTED", "RATIOS", "STAY_DAYS"].includes(type)) throw badRequest("split_rule.type is not an allowed value");
     const activeIds = new Set(this._activeMemberIds(group.id));
+    const historicalIds = new Set(historicalParticipantIds);
+    const isKnownParticipant = (id) => activeIds.has(id) || historicalIds.has(id);
     const validateIds = (raw, field) => {
       if (!Array.isArray(raw) || raw.length < 1 || raw.length > 100) throw badRequest(field + " must contain 1..100 member ids");
       const ids = raw.map((value, index) => requireUuid(value, field + "[" + index + "]"));
       if (new Set(ids).size !== ids.length) throw domainError("DUPLICATE_PARTICIPANT", field + " contains duplicate member ids");
-      const unknown = ids.filter((id) => !activeIds.has(id));
+      const unknown = ids.filter((id) => !isKnownParticipant(id));
       if (unknown.length > 0) throw domainError("UNKNOWN_PARTICIPANT", "split_rule references inactive or unknown members: " + unknown.sort().join(","));
       return ids;
     };
@@ -444,7 +446,7 @@ export class LedgerService extends DormCollaborationBase {
         validateKeySet(row, ["member_id", "weight"], "split_rule.ratio_weights[" + index + "]");
         const id = requireUuid(row.member_id, "split_rule.ratio_weights[" + index + "].member_id");
         ids.push(id);
-        if (!activeIds.has(id)) throw domainError("UNKNOWN_PARTICIPANT", "ratio weight references inactive or unknown member: " + id);
+        if (!isKnownParticipant(id)) throw domainError("UNKNOWN_PARTICIPANT", "ratio weight references inactive or unknown member: " + id);
         if (!Number.isInteger(row.weight) || row.weight < 0 || row.weight > 1_000_000) {
           throw domainError("INVALID_RATIO_WEIGHT", "ratio weight must be an integer between 0 and 1000000");
         }
@@ -463,7 +465,7 @@ export class LedgerService extends DormCollaborationBase {
         validateKeySet(row, ["member_id", "days"], "split_rule.stay_days[" + index + "]");
         const id = requireUuid(row.member_id, "split_rule.stay_days[" + index + "].member_id");
         ids.push(id);
-        if (!activeIds.has(id)) throw domainError("UNKNOWN_PARTICIPANT", "stay days reference inactive or unknown member: " + id);
+        if (!isKnownParticipant(id)) throw domainError("UNKNOWN_PARTICIPANT", "stay days reference inactive or unknown member: " + id);
         if (!Number.isInteger(row.days) || row.days < 0 || row.days > 366) {
           throw domainError("INVALID_STAY_DAYS", "stay days must be an integer between 0 and 366");
         }
@@ -475,8 +477,15 @@ export class LedgerService extends DormCollaborationBase {
     return canonicalize(rule);
   }
 
-  _calculateShares(amountBig, group, splitRule) {
-    const exact = splitLedgerSharesExact(amountBig, this._activeMemberIds(group.id), splitRule);
+  _calculateShares(amountBig, group, splitRule, { historicalParticipantIds = new Set() } = {}) {
+    const activeMemberIds = this._activeMemberIds(group.id);
+    // EQUAL remains a current-active-membership rule. Historical snapshot ids are
+    // only a membership-period validity proof for explicit correction rules; they
+    // do not add weights to SELECTED/RATIOS/STAY_DAYS calculations.
+    const memberUniverse = splitRule.type === "EQUAL"
+      ? activeMemberIds
+      : Array.from(new Set([...activeMemberIds, ...historicalParticipantIds]));
+    const exact = splitLedgerSharesExact(amountBig, memberUniverse, splitRule);
     const shares = exact.map((share) => ({
       participant_member_id: share.participant_member_id,
       amount_fen: jsonFen(share.amount_fen, "split share")
@@ -604,10 +613,17 @@ export class LedgerService extends DormCollaborationBase {
     const title = body.title === undefined ? target.title : requireString(body.title, "title", { max: 120 });
     const amount = parseHttpFen(body, "amount_fen");
     const payerId = requireUuid(body.paid_by_member_id, "paid_by_member_id");
-    this._requireActiveMemberInGroup(group, payerId);
+    if (!this._activeMemberById(group.id, payerId) && payerId !== target.paid_by_member_id) {
+      throw domainError("UNKNOWN_PARTICIPANT", "payer is not active in this group and is not the target posting payer");
+    }
     const occurredAt = normalizeIsoDateTime(body.occurred_at, "occurred_at");
-    const splitRule = this._validateSplitRule(body.split_rule, group);
-    const shares = this._calculateShares(amount, group, splitRule);
+    // A correction is an append-only mirror of the target posting's historical
+    // facts. Participants already materialized in that posting's share snapshot
+    // remain valid even after leaving; unrelated inactive or unknown members stay
+    // rejected. New non-correction postings still use the strict active-only path.
+    const historicalParticipantIds = new Set((target.shares || []).map((share) => share.participant_member_id));
+    const splitRule = this._validateSplitRule(body.split_rule, group, { historicalParticipantIds });
+    const shares = this._calculateShares(amount, group, splitRule, { historicalParticipantIds });
     return this._commitWithReceipt((undo) => {
       const ts = iso(nowMs);
       const entry = {
