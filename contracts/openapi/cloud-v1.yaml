@@ -1518,6 +1518,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
     post:
       operationId: createGroupPoll
       x-dis-status: active
@@ -6941,11 +6943,15 @@ components:
           type: string
         data:
           type: array
+          maxItems: 100
           items:
             $ref: '#/components/schemas/GroupPoll'
           description: Page of full poll objects ordered by created_at descending with poll_id descending as tie-breaker. Personal fields such as my_vote_option_id are evaluated for the same authenticated caller on every item.
         meta:
-          $ref: '#/components/schemas/ResponseMeta'
+          allOf:
+            - $ref: '#/components/schemas/ResponseMeta'
+            - type: object
+              required: [next_cursor]
     UpsertGroupPollVoteRequest:
       type: object
       additionalProperties: false
