@@ -3,7 +3,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { REPO_ROOT } from "../../packages/contracts/src/index.mjs";
 import { unpackPluginPackage } from "../../packages/plugin-sdk/src/package-zip.mjs";
-import { buildCloudHostArtifact } from "../../tools/plugin-w605/build-host-artifact.mjs";
+import { snapshotCloudHostInputs } from "../../tools/plugin-w605/snapshot-host-inputs.mjs";
 
 export function decodePackZipBase64(file) {
   return unpackPluginPackage(Buffer.from(fs.readFileSync(file, "utf8").trim(), "base64"));
@@ -68,26 +68,35 @@ function gitOutput(args) {
   return execFileSync("git", args, { cwd: REPO_ROOT, encoding: "utf8" }).trim();
 }
 
-export function cloudZeroHostProof() {
-  const artifact = buildCloudHostArtifact(REPO_ROOT);
+// Runtime non-interference evidence: the canonical host input snapshot digest
+// plus the full-coverage untracked/modified source audit. This never inspects
+// HEAD^{tree}: it is not a self-referential tree hash but a measure of whether
+// executing the plugin lifecycle writes anything into the host source/input
+// tree. The zero-host build-input proof itself lives in
+// tools/plugin-w605/zero-host-proof.mjs.
+export function captureCloudRuntimeEvidence() {
+  const snapshot = snapshotCloudHostInputs(REPO_ROOT);
   return {
-    git_tree: gitOutput(["rev-parse", "HEAD^{tree}"]),
-    tracked_diff_names: gitOutput(["diff", "--name-only"]).split("\n").filter(Boolean).sort(),
-    staged_diff_names: gitOutput(["diff", "--cached", "--name-only"]).split("\n").filter(Boolean).sort(),
-    artifact_format: artifact.format,
-    artifact_sha256: artifact.sha256,
-    artifact_size_bytes: artifact.size_bytes,
-    artifact_entry_count: artifact.entry_count
+    input_snapshot_format: snapshot.format,
+    input_snapshot_digest: snapshot.digest_sha256,
+    input_snapshot_entry_count: snapshot.entry_count,
+    untracked_or_modified: gitOutput(["status", "--porcelain", "-uall"]).split("\n").filter(Boolean).sort()
   };
 }
 
-export function assertSameZeroHostProof(before, after, assert) {
-  assert.equal(after.git_tree, before.git_tree, "git rev-parse HEAD^{tree} must be unchanged");
-  assert.deepEqual(after.tracked_diff_names, before.tracked_diff_names, "tracked host working-tree diff must be unchanged");
-  assert.deepEqual(after.staged_diff_names, before.staged_diff_names, "staged host diff must be unchanged");
-  assert.equal(after.artifact_sha256, before.artifact_sha256, "cloud deterministic host artifact SHA-256 must be unchanged");
-  assert.equal(after.artifact_size_bytes, before.artifact_size_bytes);
-  assert.equal(after.artifact_entry_count, before.artifact_entry_count);
+export function assertSameRuntimeEvidence(before, after, assert) {
+  assert.equal(after.input_snapshot_format, before.input_snapshot_format);
+  assert.equal(
+    after.input_snapshot_digest,
+    before.input_snapshot_digest,
+    "cloud host input snapshot digest must be unchanged by the plugin lifecycle"
+  );
+  assert.equal(after.input_snapshot_entry_count, before.input_snapshot_entry_count);
+  assert.deepEqual(
+    after.untracked_or_modified,
+    before.untracked_or_modified,
+    "no untracked or modified source file may appear during the plugin lifecycle"
+  );
 }
 
 export function fixtureZipPath(fixtureRoot, pluginId, version) {

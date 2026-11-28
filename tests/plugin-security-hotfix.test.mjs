@@ -50,11 +50,15 @@ function signedTestPlugin({ keyPair, version, permissions }) {
     ],
     commands: [
       {
+        // Cross-end alignment (W6-05 review): open_url inherently requires the
+        // network.request grant on both ends, so this permission-upgrade fixture
+        // must not use open_url with only ui.slot.render granted. show_data keeps
+        // every permission-delta assertion of this test unchanged.
         name: "ping",
         description: "Declarative ping fixture",
         required_permission: "ui.slot.render",
-        type: "open_url",
-        url: "https://plugin.example.com/ping"
+        type: "show_data",
+        artifact_path: "dist/index.mjs"
       }
     ]
   };

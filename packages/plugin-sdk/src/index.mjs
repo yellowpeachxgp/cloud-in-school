@@ -531,8 +531,12 @@ function assertValidDeclarativeTarget(commandSpec, pkg) {
     } catch {
       throw new ContractError("PLUGIN_COMMAND_UNSUPPORTED", "Declarative open_url target is not a valid URL");
     }
-    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
-      throw new ContractError("PLUGIN_PERMISSION_DENIED", "Declarative open_url target must be a credential-free HTTPS URL");
+    // Cross-end alignment with Android DeclarativeCommandGate (strictest end
+    // wins): open_url targets must be credential-free (no userInfo) and
+    // fragment-free HTTPS URLs. The fragment ban keeps the opened target an
+    // exact declarative constant rather than a partly caller-influenced page.
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.hash) {
+      throw new ContractError("PLUGIN_PERMISSION_DENIED", "Declarative open_url target must be a credential-free, fragment-free HTTPS URL");
     }
     const origin = parsed.origin;
     if (!(pkg?.manifest?.allowed_origins || []).includes(origin)) {
@@ -1726,6 +1730,20 @@ export class PluginRegistryAndBroker {
       throw new ContractError(
         "PLUGIN_PERMISSION_DENIED",
         "Plugin '" + pluginId + "' lacks permission '" + cmdSpec.required_permission + "'"
+      );
+    }
+
+    // Cross-end alignment with Android DeclarativeCommandGate (strictest end
+    // wins): open_url inherently requires the network.request grant regardless
+    // of what the manifest declares as required_permission. A plugin must never
+    // reach an outbound URL through a weaker or missing permission declaration.
+    if (
+      cmdSpec.type === "open_url" &&
+      !(inst.granted_permissions || []).includes("network.request")
+    ) {
+      throw new ContractError(
+        "PLUGIN_PERMISSION_DENIED",
+        "Plugin '" + pluginId + "' cannot use open_url without granted permission 'network.request'"
       );
     }
 

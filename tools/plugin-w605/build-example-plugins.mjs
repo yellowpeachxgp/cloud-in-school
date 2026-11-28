@@ -13,6 +13,12 @@ import { sha256Hex } from "../../packages/crypto/src/index.mjs";
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const CLI = path.join(REPO_ROOT, "packages/plugin-sdk/bin/dis-plugin.mjs");
 
+// Content honesty contract (W6-05 review): no real club signup page is
+// publicly verifiable for 计算机服务社, so the signup URL is a deliberately
+// non-resolvable RFC 2606 ".example" address and every user-visible surface
+// (card badges, action button label, signed datapack fields) explicitly marks
+// it as a SIMULATED demo link rather than a real entry. example.cn or any
+// other real, resolvable domain must never be used as a placeholder here.
 export const W605_PLUGIN_SPEC = Object.freeze({
   official: Object.freeze({
     pluginId: "cn.edu.haut.repair-club",
@@ -23,8 +29,8 @@ export const W605_PLUGIN_SPEC = Object.freeze({
     componentId: "repair-club-booking-card",
     commandName: "open-signup",
     dataCommandName: "show-service-data",
-    url: "https://repair-club.example.cn/appointment",
-    origin: "https://repair-club.example.cn"
+    url: "https://repair-club.example/appointment",
+    origin: "https://repair-club.example"
   }),
   unofficial: Object.freeze({
     pluginId: "org.thirdparty.study-room",
@@ -35,8 +41,25 @@ export const W605_PLUGIN_SPEC = Object.freeze({
     componentId: "thirdparty-study-room-card",
     commandName: "open-signup",
     dataCommandName: "show-service-data",
-    url: "https://thirdparty.example.cn/study-room",
-    origin: "https://thirdparty.example.cn"
+    url: "https://thirdparty.example/study-room",
+    origin: "https://thirdparty.example"
+  }),
+  // Cross-end negative fixture (AC-36 alignment probe): this plugin deliberately
+  // declares open_url with the weaker ui.slot.render required_permission and
+  // never asks for network.request. Both hosts must still deny the invocation,
+  // because open_url inherently requires the network.request grant. Signed with
+  // the unofficial publisher key so the denial cannot be blamed on trust.
+  weakProbe: Object.freeze({
+    pluginId: "org.thirdparty.weak-open-url-probe",
+    publisherId: "w605-third-party-example-publisher",
+    displayName: "弱声明 open_url 反例探针",
+    slotId: "campus.services",
+    cardId: "thirdparty.weak.probe.card",
+    componentId: "thirdparty-weak-probe-card",
+    commandName: "open-signup",
+    dataCommandName: "show-service-data",
+    url: "https://thirdparty.example/study-room",
+    origin: "https://thirdparty.example"
   })
 });
 
@@ -72,14 +95,18 @@ function featureUiCard(spec, version) {
       { kind: "KeyValue", label: "服务地点", value: "莲花街校区 学生宿舍F01 W111" },
       { kind: "Metric", label: "当前排队", value: version === "1.0.0" ? "3 人" : "2 人" },
       { kind: "Badge", label: "状态", value: "开放预约" },
+      { kind: "Badge", label: "数据核验", value: "UNVERIFIED" },
+      { kind: "Badge", label: "演示标记", value: "SIMULATED" },
       { kind: "List", label: "服务项目", value: "清灰保养；系统重装；硬件检测" },
-      { kind: "ActionButton", label: "打开报名页", command: spec.commandName, value: "HTTPS 且来源已声明" }
+      { kind: "ActionButton", label: "打开报名页（演示·非真实入口）", command: spec.commandName, value: "SIMULATED 演示用示例链接，非真实报名入口" }
     ] : [
       { kind: "Text", label: "互助时间", value: "周六 14:00–18:00" },
       { kind: "KeyValue", label: "地点", value: "示例第三方空间" },
       { kind: "Metric", label: "今日空位", value: version === "1.0.0" ? "6" : "8" },
       { kind: "Badge", label: "来源", value: "第三方示例" },
-      { kind: "ActionButton", label: "打开互助页", command: spec.commandName, value: "非官方示例" }
+      { kind: "Badge", label: "数据核验", value: "UNVERIFIED" },
+      { kind: "Badge", label: "演示标记", value: "SIMULATED" },
+      { kind: "ActionButton", label: "打开互助页（演示·非真实入口）", command: spec.commandName, value: "SIMULATED 演示用示例链接，非真实入口" }
     ]
   };
 }
@@ -89,7 +116,8 @@ function dataPack(spec, version) {
   return {
     data_provenance: official ? "SIMULATED_OFFICIAL_EXAMPLE" : "SIMULATED_THIRD_PARTY_EXAMPLE",
     verification: "UNVERIFIED",
-    note: "W6-05 签名数据包示例；价格与排队提示不是校方或社团实时承诺。",
+    note: "W6-05 签名数据包示例；价格与排队提示不是校方或社团实时承诺。报名链接为演示用示例链接（非真实入口），不指向任何真实报名页。",
+    signup_link_status: "SIMULATED_DEMO_LINK_NOT_REAL_ENTRY",
     pack_version: version,
     service: official ? {
       name: "计算机服务社维修预约",
@@ -123,8 +151,8 @@ function dataPack(spec, version) {
       ],
       sources: [
         {
-          title: "W6-05 synthetic third-party fixture",
-          url: "https://thirdparty.example.cn/",
+          title: "W6-05 synthetic third-party fixture（合成演示数据，无公开来源）",
+          url: "https://github.com/yellowpeachxgp/cloud-in-school",
           retrievedAt: "2026-11-28"
         }
       ]
@@ -132,12 +160,21 @@ function dataPack(spec, version) {
   };
 }
 
+function isWeakProbe(spec) {
+  return spec.pluginId === W605_PLUGIN_SPEC.weakProbe.pluginId;
+}
+
 function customizeProject(dir, spec, version) {
   const manifestPath = path.join(dir, "manifest.json");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  const permissions = version === "1.0.0"
-    ? ["ui.slot.render", "network.request"]
-    : ["ui.slot.render", "network.request", "storage.scoped"];
+  // The weak probe deliberately under-declares: it asks only for ui.slot.render
+  // and its open_url command requires only ui.slot.render, so hosts can prove
+  // they enforce the inherent network.request requirement for open_url.
+  const permissions = isWeakProbe(spec)
+    ? ["ui.slot.render"]
+    : version === "1.0.0"
+      ? ["ui.slot.render", "network.request"]
+      : ["ui.slot.render", "network.request", "storage.scoped"];
   const artifacts = {
     "dist/index.mjs": nonExecutionArtifact(spec.pluginId),
     ["cards/" + spec.componentId + ".json"]: JSON.stringify(featureUiCard(spec, version), null, 2) + "\n",
@@ -167,7 +204,7 @@ function customizeProject(dir, spec, version) {
       {
         name: spec.commandName,
         description: "Open the declared HTTPS signup page without executing plugin code",
-        required_permission: "network.request",
+        required_permission: isWeakProbe(spec) ? "ui.slot.render" : "network.request",
         type: "open_url",
         url: spec.url
       },
@@ -178,12 +215,28 @@ function customizeProject(dir, spec, version) {
         type: "show_data",
         artifact_path: "assets/service-data.json"
       },
-      ...(spec.pluginId === W605_PLUGIN_SPEC.unofficial.pluginId ? [{
-        name: "unsupportedProbe",
-        description: "Negative fixture: an unknown declarative command type that hosts must reject fail-closed",
-        required_permission: "ui.slot.render",
-        type: "load_remote_code"
-      }] : [])
+      ...(spec.pluginId === W605_PLUGIN_SPEC.unofficial.pluginId ? [
+        {
+          name: "unsupportedProbe",
+          description: "Negative fixture: an unknown declarative command type that hosts must reject fail-closed",
+          required_permission: "ui.slot.render",
+          type: "load_remote_code"
+        },
+        {
+          name: "probe-fragment-url",
+          description: "Negative fixture: open_url carrying a fragment must be rejected on both ends",
+          required_permission: "network.request",
+          type: "open_url",
+          url: "https://thirdparty.example/study-room#section"
+        },
+        {
+          name: "probe-userinfo-url",
+          description: "Negative fixture: open_url carrying userinfo credentials must be rejected on both ends",
+          required_permission: "network.request",
+          type: "open_url",
+          url: "https://user:pass@thirdparty.example/study-room"
+        }
+      ] : [])
     ],
     // sign recomputes digests and sizes for exactly these three declared artifacts.
     entry_artifacts: Object.keys(artifacts).sort().map((artifactPath) => ({
@@ -252,6 +305,18 @@ export function buildW605ExamplePlugins(outDir) {
   try {
     const official = buildOne({ spec: W605_PLUGIN_SPEC.official, workDir, outDir: resolvedOut, env });
     const unofficial = buildOne({ spec: W605_PLUGIN_SPEC.unofficial, workDir, outDir: resolvedOut, env });
+    // The weak probe is a second plugin by the SAME third-party publisher, so it
+    // must be signed with the identical keypair. The keyring indexes keys by
+    // plugin id; copying the unofficial keyring entry first makes init reuse it
+    // (keyring-existing) instead of generating a mismatched fresh keypair.
+    const keyringKeysDir = path.join(keyHome, "keys");
+    for (const suffix of [".private.key", ".public.key"]) {
+      fs.copyFileSync(
+        path.join(keyringKeysDir, W605_PLUGIN_SPEC.unofficial.pluginId + suffix),
+        path.join(keyringKeysDir, W605_PLUGIN_SPEC.weakProbe.pluginId + suffix)
+      );
+    }
+    const weakProbe = buildOne({ spec: W605_PLUGIN_SPEC.weakProbe, workDir, outDir: resolvedOut, env });
     const keys = {
       format: "dis-w605-publisher-keys/v1",
       note: "Public publisher keys only. The ephemeral private keys used by this fixture build were deleted and must never be committed.",
@@ -265,8 +330,10 @@ export function buildW605ExamplePlugins(outDir) {
       format: "dis-w605-example-fixtures/v1",
       generated_by: "tools/plugin-w605/build-example-plugins.mjs",
       zero_host_change: "plugins are installed only through signed-package install APIs; no host source or binary is edited",
+      content_honesty: "signup links are SIMULATED demo links on the reserved .example TLD, never real entries; card-visible badges carry UNVERIFIED/SIMULATED",
       official,
-      unofficial
+      unofficial,
+      weak_probe: weakProbe
     };
     writeJson(path.join(resolvedOut, "fixture-manifest.json"), manifest);
     return manifest;
