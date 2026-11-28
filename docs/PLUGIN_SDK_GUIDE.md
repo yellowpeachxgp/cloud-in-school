@@ -58,14 +58,14 @@
 
 | 槽位 | 设计含义 / 预定渲染位置 | 当前实现状态 |
 |---|---|---|
-| `home.cards` | 首页卡片区 | 云端可解析并返回描述符；Android 只有清单解析，尚未接入首页渲染 |
-| `campus.services` | 校园服务网格/入口 | 云端可解析；示例 hello-campus 使用；Android 尚未渲染 |
-| `library.actions` | 图书馆操作区 | 云端可解析；Android 尚未渲染 |
-| `parcel.cards` | 快递卡片区 | 云端可解析；示例 parcel-station 使用；Android 尚未渲染 |
-| `parcel.providers` | 快递来源/Provider 区 | 云端可解析；Android 尚未渲染 |
-| `settings.entries` | 设置页扩展入口 | 云端可解析；Android 尚未渲染 |
+| `home.cards` | 首页卡片区 | 云端可解析并返回描述符；Android 已接入 Today 首页槽位 |
+| `campus.services` | 校园服务网格/入口 | 云端可解析；示例 hello-campus 使用；Android 已接入校园中心/服务入口 |
+| `library.actions` | 图书馆操作区 | 云端可解析；Android 已接入图书馆座位操作区 |
+| `parcel.cards` | 快递卡片区 | 云端可解析；示例 parcel-station 使用；Android 已接入快递 Hub 卡片区 |
+| `parcel.providers` | 快递来源/Provider 区 | 云端可解析；Android 已接入快递来源区 |
+| `settings.entries` | 设置页扩展入口 | 云端可解析；Android 已接入设置首页扩展入口 |
 
-槽位数量上限、尺寸约束和停用/错误占位属于 W6-02；本切片不宣称已完成。
+W6-02 已落地槽位数量上限、尺寸约束和停用/错误占位；W6-05 的端到端测试继续使用这些公开槽位，不为示例插件增加宿主特例。
 
 ## 4. 生命周期状态机（当前实现）
 
