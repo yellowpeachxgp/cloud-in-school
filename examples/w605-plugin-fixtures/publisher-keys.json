@@ -1,0 +1,8 @@
+{
+  "format": "dis-w605-publisher-keys/v1",
+  "note": "Public publisher keys only. The ephemeral private keys used by this fixture build were deleted and must never be committed.",
+  "publishers": {
+    "w605-official-repair-club-example": "MCowBQYDK2VwAyEAk58D2x8ECV+cGqrGxAvimQBcHdY3hwF1NShgjN/XpbQ=",
+    "w605-third-party-example-publisher": "MCowBQYDK2VwAyEAX450A1Ri1E3aFQ+Gdr2VYh92/5zwhjl+RxvgI9Xde1g="
+  }
+}

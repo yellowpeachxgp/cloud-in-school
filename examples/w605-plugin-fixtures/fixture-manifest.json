@@ -1,0 +1,43 @@
+{
+  "format": "dis-w605-example-fixtures/v1",
+  "generated_by": "tools/plugin-w605/build-example-plugins.mjs",
+  "zero_host_change": "plugins are installed only through signed-package install APIs; no host source or binary is edited",
+  "official": {
+    "plugin_id": "cn.edu.haut.repair-club",
+    "publisher_id": "w605-official-repair-club-example",
+    "public_key_base64": "MCowBQYDK2VwAyEAk58D2x8ECV+cGqrGxAvimQBcHdY3hwF1NShgjN/XpbQ=",
+    "versions": {
+      "1.0.0": {
+        "zip_base64_file": "cn.edu.haut.repair-club-1.0.0.zip.base64",
+        "zip_sha256": "8702c963d8df514f2b85a14ada37a1e43d60409428e6cef7d710cfee57b39abe",
+        "size_bytes": 2884,
+        "pack_report_sha256": "8702c963d8df514f2b85a14ada37a1e43d60409428e6cef7d710cfee57b39abe"
+      },
+      "1.1.0": {
+        "zip_base64_file": "cn.edu.haut.repair-club-1.1.0.zip.base64",
+        "zip_sha256": "4bcdaf58ec22769cc1e105e0c4d97b326fc35c97daedc20d8471324fc7477095",
+        "size_bytes": 2902,
+        "pack_report_sha256": "4bcdaf58ec22769cc1e105e0c4d97b326fc35c97daedc20d8471324fc7477095"
+      }
+    }
+  },
+  "unofficial": {
+    "plugin_id": "org.thirdparty.study-room",
+    "publisher_id": "w605-third-party-example-publisher",
+    "public_key_base64": "MCowBQYDK2VwAyEAX450A1Ri1E3aFQ+Gdr2VYh92/5zwhjl+RxvgI9Xde1g=",
+    "versions": {
+      "1.0.0": {
+        "zip_base64_file": "org.thirdparty.study-room-1.0.0.zip.base64",
+        "zip_sha256": "5e3f82aa247e5198752dccab7b6fb9a6d1d3561542a06fee1d0fa5d600d6db4f",
+        "size_bytes": 2785,
+        "pack_report_sha256": "5e3f82aa247e5198752dccab7b6fb9a6d1d3561542a06fee1d0fa5d600d6db4f"
+      },
+      "1.1.0": {
+        "zip_base64_file": "org.thirdparty.study-room-1.1.0.zip.base64",
+        "zip_sha256": "52b8187508430a157dd3c25b0d7c20979f4cedc9bd8a9f90c3c5d88a38ffc449",
+        "size_bytes": 2805,
+        "pack_report_sha256": "52b8187508430a157dd3c25b0d7c20979f4cedc9bd8a9f90c3c5d88a38ffc449"
+      }
+    }
+  }
+}
