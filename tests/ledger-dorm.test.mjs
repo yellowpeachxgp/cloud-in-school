@@ -423,10 +423,11 @@ test("W4-03 ledger: full reversal remains reachable after payer and participants
     amount_fen: 101,
     paid_by_member_id: ctx.aMember.id,
     occurred_at: new Date(BASE_NOW).toISOString(),
-    split_rule: { type: "SELECTED", participant_member_ids: ids }
+    split_rule: { type: "EQUAL" }
   });
   assert.equal(create.status, 201, JSON.stringify(create.body));
   const original = create.body.data;
+  assert.equal(original.split_rule.type, "EQUAL");
 
   const memberC = setupUser(app, "ledger_churn_member_c");
   await inviteAndAccept(app, ctx.owner, memberC, ctx.group.group_id);
