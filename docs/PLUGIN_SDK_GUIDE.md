@@ -214,9 +214,9 @@ CLI 以零依赖纯 Node ESM 实现，Node ≥ 22 即可运行，不需要 `npm 
 | 命令 | 行为 |
 |---|---|
 | `keygen` | 在密钥环（`$DIS_PLUGIN_HOME/keys`，缺省 `~/.dis-plugin/keys`）生成 Ed25519 发布者密钥对；私钥权限 0600；拒绝静默覆盖，`--force` 才会换钥 |
-| `init` | 按模板生成插件工程：`--template card\|service\|datapack\|legacy`（缺省 `legacy`）；使用/创建密钥环密钥，私钥不进入工程目录 |
+| `init` | 按模板生成插件工程：`--template card\|service\|datapack\|legacy`（缺省 `legacy`）；使用/创建密钥环密钥，私钥不进入工程目录；同样支持 `--key-id` |
 | `validate` | 清单结构与语义校验（目录或 pack zip），不验证签名 |
-| `sign` | 重新计算 `entry_artifacts` 摘要并签名；读取产物前先做安全路径检查 |
+| `sign` | 重新计算 `entry_artifacts` 摘要并签名；读取产物前先做安全路径检查；可用 `--key-id <publisher-id>` 显式选择签名对象中的发布者 key_id（缺省为兼容值 `dis-plugin-root-2026`） |
 | `pack` | 先完整验签验摘要，再产出确定性 ZIP（见 §7）；`package` 是它的别名 |
 | `verify` | 验证 Ed25519 签名、产物摘要与 ZIP 结构（目录或 pack zip）；`test` 是它的别名 |
 | `simulate` | 离线模拟宿主：输出 6 个槽位的描述符、声明式命令执行结果和 Mock 学校上下文（见 §8） |
