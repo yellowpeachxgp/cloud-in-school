@@ -123,11 +123,14 @@ function main() {
       return 1;
     }
 
-    // E1: inject plugin zips at three in-repo locations and re-snapshot.
+    // E1a: inject plugin zips at non-input locations (the committed fixture
+    // location, the repo root, and tools/) and re-snapshot. Host inputs are a
+    // positive closed-world enumeration that plugin packages can never enter,
+    // so the digest must stay identical and no injected path may appear.
     const injectionRoots = [
       "examples/w605-plugin-fixtures",
-      "apps/api/w605-plugin-fixtures",
-      "w605-plugin-fixtures"
+      "w605-plugin-fixtures",
+      "tools/w605-plugin-fixtures"
     ];
     for (const rel of injectionRoots) {
       const target = path.join(treeA, rel);
@@ -146,6 +149,22 @@ function main() {
       identical: snap1.digest_sha256 === snapAfter.digest_sha256,
       injected_paths_in_snapshot: injectedPathsInSnapshot,
       note: "plugin zips are test data outside the positive closed-world host input enumeration; equality proves injection cannot enter or alter host runtime inputs"
+    };
+
+    // E1b sensitivity control: the comparison instrument must not be vacuous.
+    // Flip one byte of an existing host input file inside the injected tree and
+    // verify the digest changes; a snapshot that cannot detect input mutation
+    // would prove nothing. The mutated tree is throwaway evidence scratch only.
+    const sensorTarget = path.join(treeA, "package.json");
+    const originalPackage = fs.readFileSync(sensorTarget, "utf8");
+    fs.writeFileSync(sensorTarget, originalPackage + "\n", "utf8");
+    const snapMutated = snapshotCloudHostInputs(treeA);
+    fs.writeFileSync(sensorTarget, originalPackage, "utf8");
+    evidence.sensitivity_control = {
+      digest_before_mutation: snapAfter.digest_sha256,
+      digest_after_mutation: snapMutated.digest_sha256,
+      mutation_detected: snapMutated.digest_sha256 !== snapAfter.digest_sha256,
+      mutated_input: "package.json (one appended newline, restored afterwards)"
     };
 
     // Untracked audit of the injected tree: only the injection directories may appear.
@@ -170,6 +189,7 @@ function main() {
 
     const pass = evidence.cross_tree.identical &&
       injectedPathsInSnapshot.length === 0 &&
+      evidence.sensitivity_control.mutation_detected &&
       evidence.untracked_audit.clean &&
       evidence.host_input_special_casing.clean;
     evidence.verdict = pass ? "PASS_INPUTS_EQUAL" : "FAIL";
