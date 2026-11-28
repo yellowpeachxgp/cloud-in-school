@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // W6-05 cloud host artifact proof helper. The cloud repository is zero-dependency
 // Node ESM and has no transpilation step; its reproducible host artifact is therefore
-// a deterministic ZIP of the distributable host inputs (all apps/* and packages/* files,
-// plus package.json), with fixed ZIP timestamps and sorted entries.
+// a deterministic ZIP of the runnable host inputs (apps/*, packages/*, contracts/*, examples/*,
+// and package.json), with fixed ZIP timestamps and sorted entries.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +29,7 @@ function walkFiles(root, filter = () => true) {
 
 export function cloudHostArtifactEntries(repoRoot = REPO_ROOT) {
   const files = [path.join(repoRoot, "package.json")];
-  for (const root of [path.join(repoRoot, "apps"), path.join(repoRoot, "packages")]) {
+  for (const root of [path.join(repoRoot, "apps"), path.join(repoRoot, "packages"), path.join(repoRoot, "contracts"), path.join(repoRoot, "examples")]) {
     files.push(...walkFiles(root));
   }
   const unique = [...new Set(files)].sort();
