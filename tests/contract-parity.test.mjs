@@ -83,10 +83,10 @@ test("Contract Parity: active core runtime, endpoint inventory, and OpenAPI oper
   const inventory = partitionByStatus(loadInventoryOperations()).active;
   const openApiOperations = partitionByStatus(parseOpenApiOperations(loadOpenApiText())).active;
 
-  assert.equal(inventory.length, 168, "endpoint-inventory.yaml must declare exactly 168 active core operations");
-  assert.equal(openApiOperations.length, 168, "OpenAPI must declare exactly 168 active core operations");
-  assert.equal(coreRegistered.length, 168, "CampusCloudApp must expose exactly 168 active core operations");
-  assert.equal(allRegistered.length, 192, "CampusCloudApp must expose 168 active core + 12 explicit extension + 12 reserved operations");
+  assert.equal(inventory.length, 169, "endpoint-inventory.yaml must declare exactly 169 active core operations");
+  assert.equal(openApiOperations.length, 169, "OpenAPI must declare exactly 169 active core operations");
+  assert.equal(coreRegistered.length, 169, "CampusCloudApp must expose exactly 169 active core operations");
+  assert.equal(allRegistered.length, 193, "CampusCloudApp must expose 169 active core + 12 explicit extension + 12 reserved operations");
 
   const coreByKey = byRouteKey(coreRegistered);
   const inventoryByKey = byRouteKey(inventory);
@@ -885,6 +885,7 @@ const EXPECTED_CT02_AVAILABILITY_ROUTES = Object.freeze([
   { method: "PUT", path: "/api/v1/groups/{groupId}/availability/me", operationId: "replaceMyGroupAvailability", auth: "bearer" },
   { method: "DELETE", path: "/api/v1/groups/{groupId}/availability/me", operationId: "deleteMyGroupAvailability", auth: "bearer" },
   { method: "POST", path: "/api/v1/groups/{groupId}/availability/query", operationId: "queryGroupAvailability", auth: "bearer" },
+  { method: "GET", path: "/api/v1/groups/{groupId}/polls", operationId: "listGroupPolls", auth: "bearer" },
   { method: "POST", path: "/api/v1/groups/{groupId}/polls", operationId: "createGroupPoll", auth: "bearer" },
   { method: "GET", path: "/api/v1/polls/{pollId}", operationId: "getGroupPoll", auth: "bearer" },
   { method: "POST", path: "/api/v1/polls/{pollId}/votes", operationId: "upsertGroupPollVote", auth: "bearer" },
@@ -972,12 +973,10 @@ const EXPECTED_CT07_PLANNED_ROUTES = Object.freeze([
   { method: "GET", path: "/api/v1/sync/changes", operationId: "listSyncChanges", auth: "bearer" }
 ]);
 
-const EXPECTED_CT02_CONTRACT_ONLY_ROUTES = Object.freeze([
-  { method: "GET", path: "/api/v1/groups/{groupId}/polls", operationId: "listGroupPolls", auth: "bearer" }
-]);
-const EXPECTED_CT_PLANNED_ROUTE_COUNT = EXPECTED_CT02_CONTRACT_ONLY_ROUTES.length;
+const EXPECTED_CT02_REMAINING_PLANNED_ROUTES = Object.freeze([]);
+const EXPECTED_CT_PLANNED_ROUTE_COUNT = EXPECTED_CT02_REMAINING_PLANNED_ROUTES.length;
 
-test("Contract Parity: CT contracts are active in runtime except the explicit CT-02 poll-list contract-only gap", () => {
+test("Contract Parity: CT contracts are active in runtime with no planned contract-only gaps", () => {
   const app = createCampusCloudApp({ requireAdminAccess: false });
   const coreRegistered = app.getRegisteredCoreRoutes();
   const reservedRegistered = app.getRegisteredReservedRoutes();
@@ -990,8 +989,8 @@ test("Contract Parity: CT contracts are active in runtime except the explicit CT
   const plannedOpenApi = openApiPartitions.planned;
   const reservedInventory = inventoryPartitions.reserved;
   const reservedOpenApi = openApiPartitions.reserved;
-  assert.equal(plannedInventory.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "endpoint-inventory.yaml must declare exactly the approved CT-02 poll-list contract-only planned operation");
-  assert.equal(plannedOpenApi.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "OpenAPI must declare exactly the approved CT-02 poll-list contract-only planned operation");
+  assert.equal(plannedInventory.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "endpoint-inventory.yaml must not declare any CT planned contract-only operation after W4-07");
+  assert.equal(plannedOpenApi.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "OpenAPI must not declare any CT planned contract-only operation after W4-07");
   assertUniqueOperationIds(coreRegistered, "active core runtime");
   assertUniqueOperationIds(inventoryPartitions.active, "active endpoint inventory");
   assertUniqueOperationIds(openApiPartitions.active, "active OpenAPI");
@@ -1014,8 +1013,8 @@ test("Contract Parity: CT contracts are active in runtime except the explicit CT
   const ct02Leftover = plannedInventory.filter((entry) => entry.contractCard === "CT-02");
   assert.deepEqual(
     ct02Leftover.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
-    EXPECTED_CT02_CONTRACT_ONLY_ROUTES,
-    "W4-02 leaves exactly the approved poll-list discovery contract gap as planned; every other CT-02 route is active"
+    EXPECTED_CT02_REMAINING_PLANNED_ROUTES,
+    "W4-07 closes the poll-list discovery gap; every CT-02 route is active"
   );
 
   const ct03Inventory = inventoryPartitions.active.filter((entry) => entry.contractCard === "CT-03");
@@ -1166,7 +1165,7 @@ test("Contract Parity: CT contracts are active in runtime except the explicit CT
   }
 
   console.log(
-    "[CONTRACT-PARITY] active=168 planned=" + plannedOpenApi.length +
+    "[CONTRACT-PARITY] active=169 planned=" + plannedOpenApi.length +
       " reserved=" + reservedOpenApi.length + " reserved_inventory=" + reservedInventory.length +
       " reserved_runtime=" + reservedRegistered.length + " moments_extension=12"
   );
