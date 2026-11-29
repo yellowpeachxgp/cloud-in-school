@@ -304,42 +304,75 @@ CLI/宿主层错误码：
 
 ## 10. 从零到上架（zero-to-publish 教程）
 
-> 前置：Node ≥ 22；克隆本仓库即可，CLI 零第三方依赖，不需要 `npm install`。
-> 下文 `dis-plugin` 指 `node packages/plugin-sdk/bin/dis-plugin.mjs`（或 `npm exec dis-plugin`）。
-> 本教程的每一步都在验收测试 `tests/plugin-developer-tools.test.mjs` 的 AC-43 用例中原样执行。
+前置条件是已克隆 Cloud 仓库、Bash 和 Node ≥ 22。先进入 Cloud 仓库根目录，再贴入下面整段。它先记下仓库绝对路径，再切到新建的空目录，避免把 CLI 的相对路径误当作插件项目内的路径。教程使用临时密钥环与合成数据，所有步骤均可离线运行，无需 `npm install`。
 
 ```bash
-# 1. 生成发布者密钥对（私钥留在密钥环，0600，永不进入工程）
-dis-plugin keygen --id org.example.tutorial-card
+(
+  set -e
+  tutorial_cli="$(pwd -P)/packages/plugin-sdk/bin/dis-plugin.mjs"
+  if [ ! -f "$tutorial_cli" ]; then
+    printf '%s\n' '请从 Cloud 仓库根目录开始。' >&2
+    exit 1
+  fi
+  tutorial_dir="$(mktemp -d "${TMPDIR:-/tmp}/dis-plugin-tutorial.XXXXXXXX")"
+  cd "$tutorial_dir"
+  export DIS_PLUGIN_HOME="$PWD/.tutorial-keyring"
 
-# 2. 用 card 模板脚手架一个插件工程；--keyring 复用第 1 步的密钥
-dis-plugin init ./my-campus-card --id org.example.tutorial-card --template card --keyring
+  dis_plugin() {
+    node "$tutorial_cli" "$@"
+  }
 
-# 3. 编辑 manifest.json：改 name/title，按需调整 permissions 与 allowed_origins
-#    编辑 assets/card-data.json：换成你的真实声明式数据（标注来源）
+  # 1. 在临时密钥环生成教程专用的发布者密钥对
+  dis_plugin keygen --id org.example.tutorial-card
 
-# 4. 校验清单结构与语义
-dis-plugin validate ./my-campus-card
+  # 2. 创建新项目，复用密钥环并为初始模板签名
+  dis_plugin init ./my-campus-card --id org.example.tutorial-card --template card
 
-# 5. 离线模拟宿主：看 6 个槽位描述符和命令执行结果
-dis-plugin simulate ./my-campus-card --pretty
+  # 3. 修改插件名称、卡片标题和声明式命令读取的签名数据
+  node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from "node:fs";
 
-# 6. 发布前复合诊断（应全部 PASS；hygiene 警告要读懂）
-dis-plugin doctor ./my-campus-card
+const manifestPath = "./my-campus-card/manifest.json";
+const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+manifest.name = "离线自习示例插件";
+manifest.ui_slots[0].title = "模拟自习卡片";
+writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 
-# 7. 改过后重新计算摘要并签名（密钥环自动解析，无需 --key）
-dis-plugin sign ./my-campus-card
+const data = {
+  data_provenance: "SIMULATED_TEMPLATE_DATA",
+  card: {
+    headline: "模拟自习区",
+    lines: [{ label: "示例阅览室", value: "空位 12" }]
+  }
+};
+writeFileSync("./my-campus-card/assets/card-data.json", JSON.stringify(data, null, 2) + "\n");
+JS
 
-# 8. 打包为确定性 ZIP（pack 前会自动再验一遍签名与摘要）
-dis-plugin pack ./my-campus-card
+  # 4. 校验目录清单的结构和语义
+  dis_plugin validate ./my-campus-card
 
-# 9. 验证 ZIP（结构、签名、摘要、封闭集）
-dis-plugin verify ./my-campus-card/org.example.tutorial-card-1.0.0.zip
+  # 5. 用临时密钥环重算产物摘要并签名
+  dis_plugin sign ./my-campus-card
+
+  # 6. 离线模拟宿主
+  dis_plugin simulate ./my-campus-card
+
+  # 7. 诊断发布就绪状态
+  dis_plugin doctor ./my-campus-card
+
+  # 8. 打包为确定性 ZIP
+  dis_plugin pack ./my-campus-card
+
+  # 9. 用同一个密钥环验证 ZIP
+  dis_plugin verify ./my-campus-card/org.example.tutorial-card-1.0.0.zip
+)
 ```
 
-第 10 步「上架」：把 zip 中的 `manifest.json`、产物与公钥通过宿主公开的安装入口提交（云端 `POST /api/v1/plugins/install`，或 Android 的插件导入入口——后者属于 W6-01a/W6-02 落地范围）。**永远不要通过修改宿主源码来"注册"插件**；非官方示例插件零改宿主完成全流程是 SYSTEM_CONTRACT I.4 的强制验收。
+`init` 写入的是模板的初始签名。编辑后，目录上的 `validate` 仍可检查清单结构和语义。先执行 `sign` 更新签名与摘要，再执行会验签的 `simulate`、`doctor` 和 `pack`。
 
-常见排错：任何一步失败都会打印一行 JSON 错误，先查 `runtime_validation_code`（§9）；`doctor` 的 `pack.readiness` 失败时按它列出的前置检查逐项修复。
+`simulate` 应输出六个槽位，`home.cards` 显示「模拟自习卡片」，`showCardData` 的 `output.data_text` 应包含「空位 12」。`doctor` 应全部通过，包括 `signature.verify` 和 `pack.readiness`。`pack` 在 `zip_path` 中给出可取用的 ZIP，最后 `verify` 应报告 `input_kind: "zip"`、`key_source: "keyring"` 和两个已验证的产物。排错时可查 §9 的错误码，或查看 `doctor` JSON 中各检查的状态。
+
+AC‑43 回归从新建的空目录运行上述代码块，核对编辑后的名称、槽位和数据，以及最终 ZIP。正式分发时，云端公开安装入口接收签名清单及产物，Android 可导入 ZIP。两端均由宿主的发布者信任配置决定是否接受。教程密钥仅用于本地验证。
 
 ## 11. 内置示例与加载可观测性
 
