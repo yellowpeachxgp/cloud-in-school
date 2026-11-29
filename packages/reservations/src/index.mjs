@@ -762,6 +762,7 @@ export class TripleScheduleEngine {
       Promise.resolve()
         .then(async () => {
           if (
+            job.attempt_count > 0 ||
             !this._isJobAuthorizationCurrent(job, plan, binding, consent) ||
             (job.user_intent_state && job.user_intent_state !== "ACTIVE")
           ) {
@@ -776,6 +777,7 @@ export class TripleScheduleEngine {
             decryptedSecret: decrypted
           });
           if (
+            job.attempt_count > 0 ||
             !this._isJobAuthorizationCurrent(job, plan, binding, consent) ||
             (job.user_intent_state && job.user_intent_state !== "ACTIVE")
           ) {
@@ -1082,10 +1084,12 @@ export class TripleScheduleEngine {
     assertSchoolWriteWindowOpen(rules, nowMs, targetDate);
   }
 
-  _assertSchoolWriteCredential(binding, credentialAtStart, nowMs) {
-    const current = this.store.encryptedCredentials.get(binding.credential_ref);
+  _assertSchoolWriteCredential(binding, credentialRef, credentialAtStart, nowMs) {
+    const current = this.store.encryptedCredentials.get(credentialRef);
     if (
       !current ||
+      credentialRef !== binding.credential_ref ||
+      current.id !== credentialRef ||
       current !== credentialAtStart ||
       current.revoked_at ||
       current.binding_id !== binding.id ||
@@ -1867,7 +1871,7 @@ export class TripleScheduleEngine {
           ) {
             throw new ContractError("CONSENT_WITHDRAWN", "预约计划、授权范围或校园会话已失效，已拦截学校写入");
           }
-          this._assertSchoolWriteCredential(binding, credentialAtStart, liveNowMs);
+          this._assertSchoolWriteCredential(binding, credentialRef, credentialAtStart, liveNowMs);
         };
 
         let writeDispatchedInThisRun = false;
@@ -2725,7 +2729,8 @@ export class TripleScheduleEngine {
       const cancelStartRevokeSeq = Number(cancelStartUser?._lastRevocationSeq || 0);
       const cancelConsentId = job.consent_id || plan?.consent_id || binding?.consent_id || null;
       const usesLiveCancellation = !this.schoolProvider.mockBackend && !exactBookingId.startsWith("haut_mock_");
-      const cancelCredential = this.store.encryptedCredentials.get(binding?.credential_ref);
+      const cancelCredentialRef = binding?.credential_ref;
+      const cancelCredential = this.store.encryptedCredentials.get(cancelCredentialRef);
 
       const isCancelAuthorizationStillValid = () => {
         const liveBind = binding?.id ? this.store.schoolBindings.get(binding.id) : null;
@@ -2842,7 +2847,7 @@ export class TripleScheduleEngine {
         assertCancelStillAuthorized();
         const liveNowMs = this._schoolWriteTime(nowMs);
         this._assertSchoolWriteAuthorization(job, plan, liveNowMs);
-        this._assertSchoolWriteCredential(binding, cancelCredential, liveNowMs);
+        this._assertSchoolWriteCredential(binding, cancelCredentialRef, cancelCredential, liveNowMs);
       };
 
       let preflightError;
@@ -2888,7 +2893,7 @@ export class TripleScheduleEngine {
             beforeReauth: () => {
               assertCancelStillAuthorized();
               if (usesLiveCancellation) {
-                this._assertSchoolWriteCredential(binding, cancelCredential, this._schoolWriteTime(nowMs));
+                this._assertSchoolWriteCredential(binding, cancelCredentialRef, cancelCredential, this._schoolWriteTime(nowMs));
               }
             },
             beforeEachExternalWrite: () => {
@@ -2924,8 +2929,8 @@ export class TripleScheduleEngine {
               school_cancellation_state: "CANCEL_RESULT_UNKNOWN",
               writeDispatched: !zeroWritesDispatched,
               bookingId: exactBookingId,
-              message: isRevokedErr
-                ? "学校退座请求发出后授权或绑定被撤销，已拦截后续重试/签退写请求，此前已发出请求的退座结果待核对"
+              message: isRevokedErr || isSchoolWriteBlocked(err)
+                ? "原退座结果待核对，已保留预约确认证据，请使用预约号在学校官方渠道核对"
                 : err?.message || "学校取消接口调用异常，取消结果待核对"
             };
           }

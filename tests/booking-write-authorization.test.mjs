@@ -22,7 +22,7 @@ async function prepareBooking(t, integration, extraPlan = {}, initialClock = fir
   const outbound = t.mock.method(globalThis, "fetch", async () => {
     throw new Error("预约权限测试禁止外部网络");
   });
-  const schoolProvider = new HautLibraryProvider({ allowSandboxFallback: false });
+  const schoolProvider = new HautLibraryProvider({ allowSandboxFallback: false, clockNow: () => nowMs });
   const initialSession = `${randomUUID()}.${randomUUID()}`;
   const subjectLookup = t.mock.method(schoolProvider, "validateWslibTokenOnline", async (raw) =>
     raw === initialSession ? { userNo: studentNo } : null
@@ -145,6 +145,8 @@ test("W0-11 学校许可不完整时，三阶段保持只读且 FIRE 与重跑�
       assert.equal(candidate.mock.callCount(), 0);
       assert.equal(app.store.reservationAttempts.size, 0);
       assert.equal(app.store.reservationPlans.get(plan.id), plan);
+      assert.equal(plan.enabled, false);
+      assert.equal(plan.user_intent_state, "NEEDS_RECONFIRMATION");
       expectNoSchoolWrite(fixture);
     });
   }
@@ -239,6 +241,7 @@ test("W0-11 School SPI 缺少当次授权校验时，即使有学校记录也拒
       job,
       plan,
       binding,
+      decryptedSecret: fixture.initialSession,
       nowInstant: new Date(fireAt)
     }),
     { code: "SCHOOL_PERMISSION_REQUIRED" }
@@ -389,7 +392,8 @@ test("W0-11 无校方写许可时，历史退座保留回执并交给官方渠�
 });
 
 test("W0-11 退座重登跨过窗口上界时，保留之前请求并拒绝重试与签退", async (t) => {
-  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization(),
+    { target_local_time: "21:29:59" }, closing - 10 * 60_000);
   const { schoolProvider, write, job } = fixture;
   const receipt = attachConfirmedReceipt(fixture);
   write.mock.mockImplementation(async () => ({ code: 401 }));
@@ -408,7 +412,29 @@ test("W0-11 退座重登跨过窗口上界时，保留之前请求并拒绝重�
   assert.equal(fixture.outbound.mock.callCount(), 0);
 });
 
+test("W0-11 历史退座的当前会话主体不符时，零写入并保留官方回执", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const receipt = attachConfirmedReceipt(fixture);
+  fixture.subjectLookup.mock.mockImplementation(async () => ({ userNo: "synthetic-student-b" }));
+  fixture.setClock(fireAt);
+  const result = await fixture.post(`/api/v1/reservation-jobs/${fixture.job.id}/cancel-seat`, {});
+  assert.equal(result.status, 200);
+  assert.equal(result.body.data.live_cancel.school_cancellation_state, "MANUAL_ACTION_REQUIRED");
+  assert.equal(fixture.write.mock.callCount(), 0);
+  assert.equal(fixture.outbound.mock.callCount(), 0);
+  assert.equal(receipt.official_status, "CONFIRMED");
+});
+
 test("W0-11 预约写入包含窗口下界，上界到达后只有已发送的预约可回查确认", async (t) => {
+  await t.test("当前时钟早于窗口下界", async (subtest) => {
+    const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization(),
+      { target_local_time: "07:00:00" }, opening - 60 * 60_000);
+    fixture.setClock(opening - 1);
+    await fixture.app.reservationEngine.runScheduleEvent(fixture.job.id, "FIRE", opening);
+    assert.equal(fixture.job.last_error_code, "BOOKING_WINDOW_CLOSED");
+    assert.equal(fixture.providerEntry.mock.callCount(), 0);
+    expectNoSchoolWrite(fixture);
+  });
   for (const [name, targetTime, dispatchAt] of [
     ["窗口下界可以派发", "07:00:00", opening],
     ["窗口上界前一毫秒可以派发", "21:29:59", closing - 1]

@@ -1141,7 +1141,7 @@ test("Fault Injection 11 (Prewarm Missing Metadata & Date Mismatch, Legacy Auth 
     }
     return { code: 200 };
   };
-  const cancelRes = await app.reservationEngine.cancelConfirmedOrActiveJob(jobId);
+  const cancelRes = await app.reservationEngine.cancelConfirmedOrActiveJob(jobId, Date.parse(fireRes.job.fire_at));
   assert.equal(cancelRes.job.school_cancellation_state, "CANCEL_RESULT_UNKNOWN");
   assert.equal(cancelRes.live_cancel.cancelled, false);
 
