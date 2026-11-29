@@ -75,7 +75,7 @@ export async function postgresMigrationRuntime(t) {
   return null;
 }
 
-function defaultReceiptRoot() {
+export function postgresMigrationReceiptRoot() {
   const campusRoot = process.env.CIS_CAMPUS_ROOT;
   if (campusRoot) {
     const branch = path.relative(path.join(campusRoot, "build", "cloud-in-school"), REPO_ROOT);
@@ -84,6 +84,11 @@ function defaultReceiptRoot() {
     }
   }
   return path.join(REPO_ROOT, ".data", "postgres-migration-receipts");
+}
+
+function isScopedContainerName(name, version) {
+  const prefix = containerPrefix + version + "-";
+  return typeof name === "string" && name.startsWith(prefix) && uuidPattern.test(name.slice(prefix.length));
 }
 
 function describeReceipt({ name, owner, state }) {
@@ -123,7 +128,6 @@ async function removeOwnedContainer(run, id) {
 }
 
 async function recoverReceipts(run, directory, version) {
-  const namePrefix = containerPrefix + version + "-";
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     assert.ok(entry.isFile() && entry.name.endsWith(".json"), "迁移收据目录存在待核查文件 " + entry.name);
     const file = path.join(directory, entry.name);
@@ -137,7 +141,7 @@ async function recoverReceipts(run, directory, version) {
     const { name, owner, state } = receipt;
     assert.ok(
       state === pendingVerification && uuidPattern.test(owner) && entry.name === owner + ".json" &&
-      typeof name === "string" && name.startsWith(namePrefix) && uuidPattern.test(name.slice(namePrefix.length)),
+      isScopedContainerName(name, version),
       "迁移收据身份无效 " + entry.name
     );
     try {
@@ -158,9 +162,11 @@ export async function runPostgresMigrationContainer({ docker, image }, version, 
   createHardMs = 45_000,
   execute = runPostgresDockerCommand,
   warn = console.warn,
-  receiptRoot = defaultReceiptRoot()
+  receiptRoot = postgresMigrationReceiptRoot(),
+  name = containerPrefix + version + "-" + randomUUID()
 } = {}) {
   assert.match(version, /^[a-z0-9-]+$/, "迁移测试标识无效");
+  assert.ok(isScopedContainerName(name, version), "容器名称需属于当前迁移用例");
   const directory = path.join(receiptRoot, version);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const dir = lstatSync(directory);
@@ -168,7 +174,6 @@ export async function runPostgresMigrationContainer({ docker, image }, version, 
   const run = (args, deadlineMs) => execute(docker, args, { deadlineMs });
   await recoverReceipts(run, directory, version);
 
-  const name = containerPrefix + version + "-" + randomUUID();
   const owner = randomUUID();
   const receipt = { name, owner, state: pendingVerification };
   let container;
