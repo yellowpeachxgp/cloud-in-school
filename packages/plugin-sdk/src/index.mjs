@@ -15,10 +15,7 @@ import {
   pluginManifestValidationError
 } from "./runtime-contract.mjs";
 
-// W6-00 runtime fact source: the six slots currently implemented by the cloud
-// SDK and Android parser. The contracts/** matrix still contains the older,
-// wider contract-surface list and is intentionally not edited by this card
-// while CT-01 owns contracts/**.
+// 六个运行时槽位经契约测试与权威 host-api-matrix.yaml 逐项比对。
 export const SUPPORTED_UI_SLOTS = RUNTIME_UI_SLOTS;
 export const PLUGIN_PACKAGE_SECURITY_TRUSTED = "TRUSTED";
 export const PLUGIN_PACKAGE_SECURITY_COMPROMISED = "COMPROMISED";
@@ -111,13 +108,23 @@ export function assertSafeRelativeArtifactPath(relPath) {
   return normalized;
 }
 
+function assertManifestArtifactPath(artifactPath) {
+  try {
+    assertSafeRelativeArtifactPath(artifactPath);
+  } catch (error) {
+    throw pluginManifestValidationError(
+      RUNTIME_VALIDATION_CODES.PATH_UNSAFE,
+      error.message,
+      { artifact_path: artifactPath }
+    );
+  }
+}
+
 export function validatePluginManifest(rawManifest, { hostApiVersion = 2 } = {}) {
   const parsedInput = typeof rawManifest === "string" ? parsePluginManifestJson(rawManifest) : rawManifest;
   const manifest = adaptLegacyCampusManifest(parsedInput);
 
-  // W6-00: validate the exact snake_case runtime shape before semantic checks.
-  // The transitional schema is packages/plugin-sdk/schema/, not contracts/**;
-  // the CT contract-surface slice remains explicitly pending.
+  // 先按权威 Schema 校验清单结构，再检查宿主版本、权限和相对路径。
   assertPluginRuntimeSchema(manifest);
 
   const minHost = manifest.min_host_api;
@@ -170,16 +177,14 @@ export function validatePluginManifest(rawManifest, { hostApiVersion = 2 } = {})
     }
   }
 
-  for (const art of manifest.entry_artifacts || []) {
-    try {
-      assertSafeRelativeArtifactPath(art.path);
-    } catch (error) {
-      throw pluginManifestValidationError(
-        RUNTIME_VALIDATION_CODES.PATH_UNSAFE,
-        error.message,
-        { artifact_path: art.path }
-      );
+  for (const command of manifest.commands) {
+    if (command.artifact_path !== undefined) {
+      assertManifestArtifactPath(command.artifact_path);
     }
+  }
+
+  for (const art of manifest.entry_artifacts || []) {
+    assertManifestArtifactPath(art.path);
     if (!/^[a-f0-9]{64}$/.test(art.sha256)) {
       throw pluginManifestValidationError(
         RUNTIME_VALIDATION_CODES.DIGEST_INVALID,

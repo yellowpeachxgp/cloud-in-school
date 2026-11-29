@@ -6,7 +6,7 @@
 > **契约边界（必须读懂）**：cloud-in-school/contracts 是唯一权威。W6 契约面微切片已经把
 > `contracts/schemas/plugin-extension-v2.schema.json` 收敛为运行时 snake_case 事实形，云端 SDK 直接读取该契约 Schema；
 > `contracts/compatibility/host-api-matrix.yaml` 的 host_api 2 只列 6 个实装槽位；
-> `contracts/fixtures/plugins/` 是云端与 Android 共同消费的 58 个共享夹具。
+> `contracts/fixtures/plugins/` 是云端与 Android 测试直接读取的共享夹具。
 > 运行时只保留经过测试逐项对照的便利镜像：
 >
 > - `packages/plugin-sdk/runtime/host-api-matrix.json`（host API 2 槽位运行时镜像，不是第二权威）
@@ -63,6 +63,8 @@
 | `parcel.cards` | 快递卡片区 | 云端可解析；示例 parcel-station 使用；Android 已接入快递 Hub 卡片区 |
 | `parcel.providers` | 快递来源/Provider 区 | 云端可解析；Android 已接入快递来源区 |
 | `settings.entries` | 设置页扩展入口 | 云端可解析；Android 已接入设置首页扩展入口 |
+
+`community.boards` 按 D2 登记为保留槽位，清单声明它时返回 `runtime_slot_unknown`。
 
 W6-02 已落地槽位数量上限、尺寸约束和停用/错误占位；W6-05 的端到端测试继续使用这些公开槽位，不为示例插件增加宿主特例。
 

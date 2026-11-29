@@ -1,10 +1,8 @@
-# Plugin manifest shared contract fixtures
+# 插件清单共享夹具
 
-`valid/` and `invalid/` are the authoritative cross-runtime `dis-extension/v2` manifest fixtures for cloud plugin-sdk and Android. They were migrated from the W6-00 runtime mirror without changing fixture bytes.
+云端 SDK 与 Android 从 `valid/` 和 `invalid/` 读取同一批 `dis-extension/v2` 清单。
 
-Fixture names are machine-significant:
+- `valid-*.json` 必须通过正式 Schema 和两端运行时校验。
+- `invalid-<runtime_validation_code>-*.json` 必须在两端得到文件名中的错误码。
 
-- `valid-*.json` must be accepted by the contract schema, cloud SDK validation, and Android `ExtensionManifestV2Codec`.
-- `invalid-<runtime_validation_code>-*.json` must be rejected by both runtimes with the exact canonical runtime validation code encoded in the filename.
-
-The current set contains 58 JSON fixtures (10 valid, 48 invalid), covering missing required fields, unknown fields, blank/nonblank display strings, legacy schema-version enum validation, unknown permissions and slots, non-HTTPS or path-bearing origins, Zip-Slip and unsafe artifact paths, invalid SHA-256 digests, malformed signatures, host API range/boundary failures, duplicate object keys, overlong number literals, decimal/exponential integer spellings, and `size_bytes` boundaries.
+现有 61 份夹具覆盖必填字段、兼容别名与迁移标记、整数和字符串边界、六个公开槽位、保留槽位、权限、HTTPS 来源、声明式命令、路径安全和签名结构。数字和重复键的检查针对 JSON 源文本。宿主版本区间、当前宿主版本与产物路径由运行时语义校验判定。签名夹具验证清单结构，密码学验签由签名包测试覆盖。

@@ -5,6 +5,7 @@ import {
   CONTRACT_STATUSES,
   parseEndpointInventory,
   parseOpenApiOperations,
+  parsePluginHostApiV2,
   partitionByStatus,
   routeKey
 } from "./contract-utils.mjs";
@@ -1029,9 +1030,7 @@ for (const file of schemaFiles) {
   assert(typeof parsed.title === "string" && parsed.title.length > 0, `Schema ${file} must have a title`);
 }
 
-// Validate the W6 plugin contract surface that AUTO-022 deferred. These checks are
-// deliberately dependency-free structural assertions; runtime conformance tests
-// consume the same fixtures in cloud and Android.
+// 结构检查在两仓共用。运行时一致性测试逐件读取共享夹具。
 const pluginSchemaPath = path.join(schemaDir, "plugin-extension-v2.schema.json");
 assert(fs.existsSync(pluginSchemaPath), "contracts/schemas/plugin-extension-v2.schema.json must exist");
 const pluginSchema = JSON.parse(fs.readFileSync(pluginSchemaPath, "utf8"));
@@ -1085,27 +1084,14 @@ for (const commandField of ["type", "route", "url", "artifact_path"]) {
 }
 
 const hostMatrixPath = path.join(rootDir, "contracts/compatibility/host-api-matrix.yaml");
-const hostMatrixText = fs.readFileSync(hostMatrixPath, "utf8");
-const host2Block = hostMatrixText.split("  - host_api: 2\n")[1] || "";
-const contractSlots = (host2Block.split("    supported_ui_slots:\n")[1] || "")
-  .split(/\r?\n/)
-  .filter((line) => line.startsWith("      - "))
-  .map((line) => line.slice("      - ".length).trim());
-assert(
-  JSON.stringify(contractSlots) === JSON.stringify([
-    "home.cards",
-    "campus.services",
-    "library.actions",
-    "parcel.cards",
-    "parcel.providers",
-    "settings.entries"
-  ]),
-  "host-api-matrix host_api 2 must expose exactly the six runtime-supported v2 slots"
-);
-assert(
-  host2Block.includes("dynamic_code_loading_allowed: false"),
-  "host-api-matrix host_api 2 must forbid dynamic code loading"
-);
+const hostMatrix = parsePluginHostApiV2(fs.readFileSync(hostMatrixPath, "utf8"));
+const contractSlots = hostMatrix.supportedUiSlots;
+assert(contractSlots.length === 6 && new Set(contractSlots).size === 6, "host_api 2 必须登记六个不同的槽位");
+assert(hostMatrix.reservedUiSlots.join(",") === "community.boards", "community.boards 必须登记为保留槽位");
+assert(!contractSlots.includes("community.boards"), "保留槽位不得出现在支持槽位中");
+assert(!hostMatrix.dynamicCodeLoadingAllowed, "host_api 2 禁止加载动态代码");
+const schemaSlots = pluginSchema.properties?.ui_slots?.items?.properties?.slot_id?.enum;
+assert(JSON.stringify(schemaSlots) === JSON.stringify(contractSlots), "插件 Schema 槽位必须与权威矩阵逐项一致");
 
 const pluginFixtureRoot = path.join(rootDir, "contracts/fixtures/plugins");
 const validFixtureDir = path.join(pluginFixtureRoot, "valid");
@@ -1116,7 +1102,6 @@ const validFixtures = fs.readdirSync(validFixtureDir).filter((name) => name.ends
 const invalidFixtures = fs.readdirSync(invalidFixtureDir).filter((name) => name.endsWith(".json"));
 assert(validFixtures.length >= 10, "plugin contract fixtures must include at least 10 valid cases");
 assert(invalidFixtures.length >= 48, "plugin contract fixtures must include at least 48 invalid cases");
-assert(validFixtures.length + invalidFixtures.length >= 58, "plugin contract fixture set must preserve the 58 runtime-aligned cases");
 for (const name of validFixtures) {
   assert(name.startsWith("valid-"), "valid plugin fixture has invalid name prefix: " + name);
 }

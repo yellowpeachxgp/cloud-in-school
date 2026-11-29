@@ -9,7 +9,7 @@
     "dis-plugin": "./packages/plugin-sdk/bin/dis-plugin.mjs"
   },
   "scripts": {
-    "contract:check": "node tools/contract-ci/validate-contracts.mjs",
+    "contract:check": "node tools/contract-ci/validate-contracts.mjs && node --test tests/plugin-runtime-conformance.test.mjs",
     "test": "node --test --test-concurrency=4 tests/*.test.mjs",
     "test:unit": "node --test tests/unit.test.mjs",
     "test:contract": "node --test tests/contract-parity.test.mjs",

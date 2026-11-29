@@ -1,6 +1,6 @@
 {
   "version": "runtime-mirror-2026-11-28",
-  "notice": "Runtime convenience mirror of the authoritative contracts/compatibility/host-api-matrix.yaml host_api 2 slot list. cloud-in-school/contracts is the sole contract authority; conformance tests compare this runtime mirror item-by-item with the contract matrix.",
+  "notice": "运行时资源镜像。支持槽位与保留槽位以 contracts/compatibility/host-api-matrix.yaml 为准，契约测试逐项比对。",
   "host_api_versions": [
     {
       "host_api": 2,
@@ -16,6 +16,9 @@
         "parcel.cards",
         "parcel.providers",
         "settings.entries"
+      ],
+      "reserved_ui_slots": [
+        "community.boards"
       ],
       "signature_algorithm": "Ed25519",
       "dynamic_code_loading_allowed": false

@@ -17,5 +17,7 @@ host_api_versions:
       - parcel.cards
       - parcel.providers
       - settings.entries
+    reserved_ui_slots:
+      - community.boards
     signature_algorithm: Ed25519
     dynamic_code_loading_allowed: false
