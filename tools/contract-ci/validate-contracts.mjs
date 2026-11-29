@@ -2,11 +2,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  validateBarePluginManifestSchema,
+  validatePluginManifestContract
+} from "../../contracts/validation/plugin-extension-v2.mjs";
+import {
   CONTRACT_STATUSES,
   openApiOperationLines,
   parseEndpointInventory,
   parseOpenApiOperations,
   parseOperationSecurity,
+  parsePluginHostApiV2,
   partitionByStatus,
   routeKey
 } from "./contract-utils.mjs";
@@ -1068,6 +1073,143 @@ for (const file of schemaFiles) {
   );
   assert(typeof parsed.title === "string" && parsed.title.length > 0, `Schema ${file} must have a title`);
 }
+
+// 结构检查在两仓共用。运行时一致性测试逐件读取共享夹具。
+const pluginSchemaPath = path.join(schemaDir, "plugin-extension-v2.schema.json");
+assert(fs.existsSync(pluginSchemaPath), "contracts/schemas/plugin-extension-v2.schema.json must exist");
+const pluginSchema = JSON.parse(fs.readFileSync(pluginSchemaPath, "utf8"));
+for (const requiredKey of [
+  "schema_version",
+  "plugin_id",
+  "name",
+  "version",
+  "min_host_api",
+  "max_host_api",
+  "permissions",
+  "allowed_origins",
+  "ui_slots",
+  "commands",
+  "entry_artifacts"
+]) {
+  assert(
+    (pluginSchema.required || []).includes(requiredKey),
+    "plugin-extension-v2 contract schema must require snake_case " + requiredKey
+  );
+}
+for (const removedCamelCaseKey of ["format", "id", "hostApi", "types", "capabilities", "uiContributions"]) {
+  assert(
+    !(pluginSchema.required || []).includes(removedCamelCaseKey) && !pluginSchema.properties?.[removedCamelCaseKey],
+    "plugin-extension-v2 contract schema must not retain camelCase draft field " + removedCamelCaseKey
+  );
+}
+assert(
+  JSON.stringify(pluginSchema.properties?.schema_version?.enum || []) === JSON.stringify(["dis-extension/v2", "dis-plugin/v2"]),
+  "plugin schema_version enum must be dis-extension/v2 plus the dis-plugin/v2 compatibility alias"
+);
+assert(
+  JSON.stringify(pluginSchema.properties?.legacy_schema_version?.enum || []) === JSON.stringify(["dis-campus-plugin/v1"]),
+  "legacy_schema_version must be enum-limited to dis-campus-plugin/v1"
+);
+for (const key of ["min_host_api", "max_host_api"]) {
+  const spec = pluginSchema.properties?.[key] || {};
+  assert(spec.type === "integer" && spec.minimum === 1 && spec.maximum === 2147483647,
+    key + " must be an integer in 1..2147483647");
+}
+const artifactSizeSpec = pluginSchema.properties?.entry_artifacts?.items?.properties?.size_bytes || {};
+assert(
+  artifactSizeSpec.type === "integer" && artifactSizeSpec.minimum === 0 && artifactSizeSpec.maximum === 2147483647,
+  "entry_artifacts.size_bytes must be an integer in 0..2147483647"
+);
+for (const commandField of ["type", "route", "url", "artifact_path"]) {
+  assert(
+    Boolean(pluginSchema.properties?.commands?.items?.properties?.[commandField]),
+    "runtime declarative command field commands[]." + commandField + " must be registered in the contract schema"
+  );
+}
+
+const hostMatrixPath = path.join(rootDir, "contracts/compatibility/host-api-matrix.yaml");
+const hostMatrix = parsePluginHostApiV2(fs.readFileSync(hostMatrixPath, "utf8"));
+const contractSlots = hostMatrix.supportedUiSlots;
+assert(contractSlots.length === 6 && new Set(contractSlots).size === 6, "host_api 2 必须登记六个不同的槽位");
+assert(hostMatrix.reservedUiSlots.join(",") === "community.boards", "community.boards 必须登记为保留槽位");
+assert(!contractSlots.includes("community.boards"), "保留槽位不得出现在支持槽位中");
+assert(!hostMatrix.dynamicCodeLoadingAllowed, "host_api 2 禁止加载动态代码");
+const schemaSlots = pluginSchema.properties?.ui_slots?.items?.properties?.slot_id?.enum;
+assert(JSON.stringify(schemaSlots) === JSON.stringify(contractSlots), "插件 Schema 槽位必须与权威矩阵逐项一致");
+
+const pluginFixtureRoot = path.join(rootDir, "contracts/fixtures/plugins");
+const validFixtureDir = path.join(pluginFixtureRoot, "valid");
+const invalidFixtureDir = path.join(pluginFixtureRoot, "invalid");
+assert(fs.existsSync(validFixtureDir), "contracts/fixtures/plugins/valid must exist");
+assert(fs.existsSync(invalidFixtureDir), "contracts/fixtures/plugins/invalid must exist");
+const validFixtures = fs.readdirSync(validFixtureDir).filter((name) => name.endsWith(".json"));
+const invalidFixtures = fs.readdirSync(invalidFixtureDir).filter((name) => name.endsWith(".json"));
+assert(validFixtures.length >= 12, "插件契约缺少正例");
+assert(invalidFixtures.length >= 60, "插件契约缺少反例");
+assert(
+  new Set([...validFixtures, ...invalidFixtures]).size === validFixtures.length + invalidFixtures.length,
+  "共享夹具文件名必须唯一"
+);
+
+// 这份清单仅用于区分 bare Schema 的证据。正式入口对每个文件都必须给出预期结论。
+const bareSchemaAccepts = new Set([
+  "invalid-runtime_host_api_out_of_range-host-api-out-of-range.json",
+  "invalid-runtime_host_api_range_invalid-host-range-inverted.json",
+  "invalid-runtime_schema_invalid-duplicate-top-level-key.json",
+  "invalid-runtime_schema_invalid-decimal-integer-min-host-api.json",
+  "invalid-runtime_schema_invalid-exponent-integer-min-host-api.json",
+  "invalid-runtime_schema_invalid-overlong-number-token-in-range.json"
+]);
+const invalidJsonSources = new Set([
+  "invalid-runtime_schema_invalid-unicode-escape-signed-hex.json",
+  "invalid-runtime_schema_invalid-unicode-escape-nonascii-digit.json"
+]);
+for (const name of [...bareSchemaAccepts, ...invalidJsonSources]) {
+  assert(invalidFixtures.includes(name), "缺少原文与 bare Schema 判定用的反例 " + name);
+}
+
+for (const [dir, names, valid] of [
+  [validFixtureDir, validFixtures, true],
+  [invalidFixtureDir, invalidFixtures, false]
+]) {
+  for (const name of names.sort()) {
+    const invalidName = /^invalid-(runtime_[a-z_]+)-.+\.json$/.exec(name);
+    assert(valid ? name.startsWith("valid-") : invalidName, "夹具所在分组或错误码有误 " + name);
+    const expectedCode = valid ? null : invalidName[1];
+    const source = fs.readFileSync(path.join(dir, name), "utf8");
+    const verdict = validatePluginManifestContract(source);
+    assert(verdict.valid === valid && verdict.code === expectedCode,
+      name + " 的正式契约判定有误，预期 " + (expectedCode ?? "通过") + "，实得 " + (verdict.code ?? "通过"));
+
+    let bareInput;
+    try {
+      bareInput = JSON.parse(source);
+    } catch (error) {
+      assert(error instanceof SyntaxError, name + " 的标准 JSON 解码出现非词法错误");
+    }
+    assert((bareInput === undefined) === invalidJsonSources.has(name), name + " 的标准 JSON 解码结论有误");
+
+    let bareResult = "未进入";
+    if (bareInput === undefined) {
+      assert(verdict.phase === "json_source", name + " 须由正式入口的原文词法校验拒绝");
+    } else {
+      const bareAccepted = validateBarePluginManifestSchema(bareInput).length === 0;
+      assert(bareAccepted === (valid || bareSchemaAccepts.has(name)), name + " 的 bare Schema 判定有误");
+      bareResult = bareAccepted ? "通过" : "拒绝";
+    }
+    console.log("[PLUGIN-CONTRACT] " + name +
+      " bare=" + bareResult +
+      " 正式=" + (verdict.code ?? "通过") +
+      " 阶段=" + (verdict.phase ?? "通过"));
+  }
+}
+console.log("[PLUGIN-CONTRACT PASS] 共 " + (validFixtures.length + invalidFixtures.length) + " 个夹具，" +
+  validFixtures.length + " 个正例，" + invalidFixtures.length + " 个反例");
+
+assert(
+  catalogErrorCodes.has("PLUGIN_COMMAND_UNSUPPORTED"),
+  "error catalog must register PLUGIN_COMMAND_UNSUPPORTED"
+);
 
 console.log(
   `[CONTRACT-CI PASS] Verified SYSTEM_CONTRACT.md, strict full YAML syntax parse + duplicate-key scan across ${contractYamlFiles.length} YAML files, ${openApiPartitions.active.length} active + ${openApiPartitions.planned.length} planned + ${openApiPartitions.reserved.length} reserved OpenAPI 3.1.2 operations (100% lifecycle inventory parity), and ${schemaFiles.length} JSON Schema 2020-12 files.`

@@ -11022,7 +11022,7 @@ components:
       properties:
         manifest:
           type: object
-          description: Signed snake_case dis-extension/v2 runtime manifest. manifest.signature.value_base64 is the authoritative signature evidence; no detached signature field is part of this contract. Full manifest-schema convergence into contracts/schemas/plugin-extension-v2.schema.json remains a separately tracked W6 contract-surface slice.
+          description: 签名后的 snake_case dis-extension/v2 清单遵循 contracts/schemas/plugin-extension-v2.schema.json；安装使用 manifest.signature.value_base64 验签。
         artifact_map:
           type: object
           additionalProperties:

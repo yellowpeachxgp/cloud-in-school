@@ -13,6 +13,10 @@ import {
   copyJsonNumberLiteralMetadata
 } from "../../../packages/contracts/src/index.mjs";
 import {
+  parsePluginManifestSource,
+  RUNTIME_VALIDATION_CODES
+} from "../../../contracts/validation/plugin-extension-v2.mjs";
+import {
   renderConsoleHtml,
   renderMobileCallbackHtml,
   renderLoginRecoveryHtml,
@@ -130,6 +134,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
     syncE2ee
   } = ctx;
   const routes = compileRouteTable(coreRouteTable, "core");
+  const pluginInstallRoute = routes.find((route) => route.operationId === "installSignedPlugin");
   const extensionRoutes = compileRouteTable(extensionRouteTable, "extension");
   const claimRoute = extensionRoutes.find((route) => route.path === MOMENTS_CLAIM_PATH && route.method === "GET");
   const reservedRoutes = compileRouteTable(reservedRouteTable, "reserved");
@@ -236,6 +241,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
     url = "/healthz",
     headers = {},
     body = undefined,
+    rawPluginInstallBody = undefined,
     bodyBytes = null,
     bodyParseError = null,
     bodyTooLarge = false,
@@ -670,6 +676,10 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         }
       }
 
+      if (matchedRoute === pluginInstallRoute && rawPluginInstallBody?.trim()) {
+        body = parsePluginInstallBody(rawPluginInstallBody);
+      }
+
       store.assertStorageWritable?.();
       const result = await matchedRoute.handler({
         method: upperMethod,
@@ -740,16 +750,19 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
   const MAX_HTTP_BODY_BYTES = 1536 * 1024;
   const CONTENT_PACK_SUBMISSION_MAX_HTTP_BODY_BYTES = 24 * 1024 * 1024;
 
-  function maxHttpBodyBytesForRequest(method, rawUrl) {
+  function httpBodyPolicyForRequest(method, rawUrl) {
     try {
-      const parsed = new URL(rawUrl || "/", "http://localhost");
-      if (String(method || "").toUpperCase() === "POST" && parsed.pathname === "/api/v1/content-pack-submissions") {
-        return CONTENT_PACK_SUBMISSION_MAX_HTTP_BODY_BYTES;
-      }
+      const { pathname } = new URL(rawUrl || "/", "http://localhost");
+      const upperMethod = String(method || "").toUpperCase();
+      return {
+        maxBodyBytes: upperMethod === "POST" && pathname === "/api/v1/content-pack-submissions"
+          ? CONTENT_PACK_SUBMISSION_MAX_HTTP_BODY_BYTES
+          : MAX_HTTP_BODY_BYTES,
+        keepPluginInstallSource: upperMethod === pluginInstallRoute?.method && pluginInstallRoute.regex.test(pathname)
+      };
     } catch {
-      // Malformed URLs keep the default tight protocol cap.
+      return { maxBodyBytes: MAX_HTTP_BODY_BYTES, keepPluginInstallSource: false };
     }
-    return MAX_HTTP_BODY_BYTES;
   }
 
   function sanitizeParsedJson(val) {
@@ -767,11 +780,27 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
     return out;
   }
 
+  function parsePluginInstallBody(source) {
+    let parsed;
+    try {
+      parsed = parsePluginManifestSource(source);
+    } catch {
+      throw new ContractError("BAD_REQUEST", "插件安装请求 JSON 无效", {
+        runtime_validation_code: RUNTIME_VALIDATION_CODES.SCHEMA_INVALID
+      });
+    }
+
+    if (!Object.hasOwn(parsed ?? {}, "manifest")) return sanitizeParsedJson(parsed);
+    // 安装 Broker 校验清单的原始字段和数字记号。外层请求仍按通用规则清理。
+    const { manifest, ...envelope } = parsed;
+    return { ...sanitizeParsedJson(envelope), manifest };
+  }
+
   function createHttpServer() {
     return http.createServer(async (req, res) => {
       try {
         const chunks = [];
-        const maxBodyBytes = maxHttpBodyBytesForRequest(req.method, req.url);
+        const { maxBodyBytes, keepPluginInstallSource } = httpBodyPolicyForRequest(req.method, req.url);
         let totalBytes = 0;
         let bodyTooLarge = false;
         // destroyOnReturn:false is load-bearing: breaking the default request
@@ -795,7 +824,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         const rawBody = bodyTooLarge ? "" : rawBodyBuffer.toString("utf8");
         let parsedBody = undefined;
         let bodyParseError = null;
-        if (rawBody && rawBody.trim().length > 0) {
+        if (!keepPluginInstallSource && rawBody && rawBody.trim().length > 0) {
           try {
             parsedBody = sanitizeParsedJson(parseJsonWithNumberLiterals(rawBody));
           } catch (err) {
@@ -807,6 +836,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           url: req.url,
           headers: req.headers,
           body: parsedBody,
+          rawPluginInstallBody: keepPluginInstallSource ? rawBody : undefined,
           bodyBytes: rawBodyByteLength,
           bodyParseError,
           bodyTooLarge,

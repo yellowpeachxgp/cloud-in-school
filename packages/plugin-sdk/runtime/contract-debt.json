@@ -1,11 +1,11 @@
 {
-  "version": "w6-01a-contract-lifecycle-union-2026-11-28",
+  "version": "w6-contract-surface-2026-11-29",
   "authority_notice": "This file is an explicit contract-debt register, not a contract and not a modification of contracts/**. cloud-in-school/contracts remains the sole authoritative contract surface; every open entry here must be resolved by the contract line before being presented as a published contract capability. Records are retained for audit even after the contract line closes them.",
   "debts": [
     {
       "id": "PLUGIN_RUNTIME_SCHEMA_TRANSITION",
-      "status": "OPEN_CONTRACT_DEBT",
-      "runtime_fact_source": "packages/plugin-sdk/schema/plugin-extension-v2-runtime.schema.json",
+      "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
+      "runtime_fact_source": "packages/plugin-sdk/src/runtime-contract.mjs",
       "contract_target": "contracts/schemas/plugin-extension-v2.schema.json",
       "unregistered_runtime_fields": [
         "type",
@@ -13,23 +13,31 @@
         "url",
         "artifact_path"
       ],
-      "resolution": "Deferred to the AUTO-022 schema/fixture phase: the contract line must either register the snake_case runtime command fields in contracts/** or remove them from runtime before they are documented as published contract fields."
+      "resolved_contract_fields": [
+        "type",
+        "route",
+        "url",
+        "artifact_path"
+      ],
+      "resolution_evidence": "AUTO-022：SDK 直接使用权威的 snake_case v2 Schema，保留旧版适配，声明式命令字段已登记。"
     },
     {
       "id": "PLUGIN_RUNTIME_HOST_MATRIX_TRANSITION",
-      "status": "OPEN_CONTRACT_DEBT",
+      "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
       "runtime_fact_source": "packages/plugin-sdk/runtime/host-api-matrix.json",
       "contract_target": "contracts/compatibility/host-api-matrix.yaml",
       "unregistered_runtime_fields": [],
-      "resolution": "Deferred to the AUTO-022 schema/fixture phase: the contract line must converge the authoritative host-api matrix with the six runtime-supported v2 slots and dynamic_code_loading_allowed=false."
+      "resolved_contract_fields": [],
+      "resolution_evidence": "AUTO-022：host_api 2 的六个槽位通过两端测试逐项比对权威 YAML。"
     },
     {
       "id": "PLUGIN_RUNTIME_FIXTURES_OUTSIDE_CONTRACTS",
-      "status": "OPEN_CONTRACT_DEBT",
-      "runtime_fact_source": "packages/plugin-sdk/test-fixtures/runtime-plugin-manifests/",
+      "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
+      "runtime_fact_source": "contracts/fixtures/plugins/",
       "contract_target": "contracts/fixtures/plugins/",
       "unregistered_runtime_fields": [],
-      "resolution": "Deferred to the AUTO-022 schema/fixture phase: the contract line must move or recreate equivalent shared fixtures under contracts/fixtures/plugins/; runtime fixtures must not be cited as AC-02 contract fixtures."
+      "resolved_contract_fields": [],
+      "resolution_evidence": "AUTO-022：两端测试直接读取同一棵共享夹具树，运行时私有夹具镜像已迁移。"
     },
     {
       "id": "PLUGIN_INSTALL_REQUEST_CONTRACT_DRIFT",

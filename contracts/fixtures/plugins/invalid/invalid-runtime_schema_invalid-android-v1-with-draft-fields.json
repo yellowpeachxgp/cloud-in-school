@@ -1,0 +1,31 @@
+{
+  "format": "dis-campus-plugin/v1",
+  "id": "org.example.android-legacy-fixture",
+  "version": "1.0.0",
+  "type": "school-profile",
+  "publisher": "example-contrib",
+  "license": "Apache-2.0",
+  "targets": [
+    {
+      "schoolId": "example-univ"
+    }
+  ],
+  "minHostApi": 1,
+  "minAppVersionCode": 1103,
+  "capabilities": [
+    "TIMETABLE_READ"
+  ],
+  "requiredPermissions": [],
+  "files": {
+    "profile/school.json": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "verification": {
+    "level": "MOCK_TESTED",
+    "fixtureDigest": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "hostApi": {
+    "min": 1,
+    "max": 2
+  },
+  "uiContributions": []
+}

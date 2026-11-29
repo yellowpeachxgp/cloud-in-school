@@ -243,6 +243,33 @@ export function parseEndpointInventory(yamlText) {
   return endpoints;
 }
 
+// 槽位矩阵将列表写成块序列，每项占一行。
+export function parsePluginHostApiV2(yamlText) {
+  const lines = yamlText.split(/\r?\n/);
+  const entryStart = lines.findIndex((line) => line.trimEnd() === "  - host_api: 2");
+  if (entryStart < 0) throw new Error("宿主 API 矩阵缺少 host_api 2");
+  const nextEntry = lines.findIndex((line, index) => index > entryStart && line.startsWith("  - host_api:"));
+  const entry = lines.slice(entryStart + 1, nextEntry < 0 ? lines.length : nextEntry);
+
+  function readSlots(field) {
+    const start = entry.findIndex((line) => line.trimEnd() === "    " + field + ":");
+    if (start < 0) throw new Error("宿主 API 矩阵缺少 " + field);
+    const slots = [];
+    for (const line of entry.slice(start + 1)) {
+      const slot = /^ {6}- ([a-z][a-z.]+)\s*$/.exec(line);
+      if (!slot) break;
+      slots.push(slot[1]);
+    }
+    return slots;
+  }
+
+  return {
+    supportedUiSlots: readSlots("supported_ui_slots"),
+    reservedUiSlots: readSlots("reserved_ui_slots"),
+    dynamicCodeLoadingAllowed: !entry.some((line) => line.trimEnd() === "    dynamic_code_loading_allowed: false")
+  };
+}
+
 export function partitionByStatus(routes) {
   const partitions = { active: [], planned: [], reserved: [], unknown: [] };
   for (const route of routes) {

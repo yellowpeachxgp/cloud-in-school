@@ -6,6 +6,7 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
+import { validatePluginManifestContract } from "../contracts/validation/plugin-extension-v2.mjs";
 import { generateEd25519KeyPair } from "../packages/crypto/src/index.mjs";
 import {
   PluginRegistryAndBroker,
@@ -108,6 +109,76 @@ async function invokeFixture(app, headers, pluginId, body = {}) {
     body
   });
 }
+
+test("W6 安装入站：真实 HTTP 校验原文、身份和请求体大小后仍可安装签名包", async (t) => {
+  const keyPair = generateEd25519KeyPair();
+  const app = createCampusCloudApp(trustedPluginAppOptions(keyPair));
+  const { headers } = createUserSession(app, "w6_install_http_validation");
+  const server = app.createHttpServer();
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+
+  const url = "http://127.0.0.1:" + server.address().port + "/api/v1/plugins/install?fixture=raw-json";
+  async function post(source, authHeaders = headers) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { ...authHeaders, "content-type": "application/json" },
+      body: source,
+      signal: AbortSignal.timeout(15_000)
+    });
+    return { status: response.status, body: await response.json() };
+  }
+
+  const registeredBefore = app.pluginBroker.listAvailablePlugins().map((plugin) => plugin.plugin_id);
+  const invalidFixtures = [
+    "duplicate-top-level-key",
+    "overlong-number-token-in-range",
+    "exponent-integer-min-host-api",
+    "unknown-property-name-constructor",
+    "cloud-v1-with-draft-hostapi"
+  ];
+  for (const fixture of invalidFixtures) {
+    const manifestSource = fs.readFileSync(path.join(
+      REPO_ROOT, "contracts/fixtures/plugins/invalid",
+      "invalid-runtime_schema_invalid-" + fixture + ".json"
+    ), "utf8");
+    const formal = validatePluginManifestContract(manifestSource);
+    assert.equal(formal.valid, false, fixture);
+    const response = await post('{"manifest":' + manifestSource + '}');
+    assert.equal(response.status, 400, fixture);
+    assert.equal(response.body.error.code, "BAD_REQUEST", fixture);
+    assert.equal(response.body.error.detail?.runtime_validation_code, formal.code, fixture);
+  }
+
+  const malformed = await post('{"manifest":');
+  assert.equal(malformed.status, 400);
+  assert.equal(malformed.body.error.message, "插件安装请求 JSON 无效");
+  const wrongType = await post(JSON.stringify({ manifest: null }));
+  assert.equal(wrongType.status, 400);
+  assert.equal(wrongType.body.error.detail?.runtime_validation_code, "runtime_schema_invalid");
+
+  const unauthenticated = await post('{"manifest":', {});
+  assert.equal(unauthenticated.status, 401);
+  assert.equal(unauthenticated.body.error.code, "CLOUD_AUTH_REQUIRED");
+  const oversized = await post(JSON.stringify({ padding: "x".repeat(1536 * 1024) }), {});
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.body.error.code, "PAYLOAD_TOO_LARGE");
+
+  assert.deepEqual(app.pluginBroker.listAvailablePlugins().map((plugin) => plugin.plugin_id), registeredBefore);
+
+  const fixture = signedPlugin({ keyPair, pluginId: "org.example.w6-http-install" });
+  const installed = await post(JSON.stringify({ manifest: fixture.manifest, artifact_map: fixture.artifactMap }));
+  assert.equal(installed.status, 201);
+  assert.equal(installed.body.code, "PLUGIN_INSTALLED");
+  assert.equal(installed.body.data.plugin_id, fixture.manifest.plugin_id);
+  assert.equal(installed.body.data.active_version, fixture.manifest.version);
+});
 
 test("AC-13: revoking one permission takes effect immediately for network-bound commands", async () => {
   const keyPair = generateEd25519KeyPair();
@@ -696,6 +767,36 @@ test("AC-17: third-party commands are declarative, never echo payloads, and reje
   const outsideResult = await invokeFixture(app, headers, "org.example.w601a-outside-origin");
   assert.equal(outsideResult.status, 403);
   assert.equal(outsideResult.body.error.code, "PLUGIN_PERMISSION_DENIED");
+});
+
+test("W6 首审：宿主命令只查对应插件版本的显式处理器", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const session = createUserSession(app, "w6_explicit_handler_registry");
+  const keyPair = generateEd25519KeyPair();
+  const commandName = "toString";
+  const registered = "org.example.w6-explicit-handler";
+  const unregistered = "org.example.w6-no-matching-handler";
+  const missingRegistry = "org.example.w6-no-handler-registry";
+
+  for (const [pluginId, commandHandlers] of [
+    [registered, { [commandName]: () => ({ origin: "host" }) }],
+    [unregistered, { otherCommand: () => ({ origin: "other" }) }],
+    [missingRegistry, {}]
+  ]) {
+    const { manifest, artifactMap } = signedPlugin({ keyPair, pluginId, command: { name: commandName } });
+    app.pluginBroker.registerPluginPackage({
+      manifest, artifactMap, publicKeyBase64: keyPair.publicKeyBase64, commandHandlers
+    });
+    app.pluginBroker.installPluginForUser(session.user.id, pluginId);
+  }
+
+  const invoke = (pluginId) => app.pluginBroker.invokePluginCommand({
+    userId: session.user.id, pluginId, commandName
+  });
+  assert.deepEqual((await invoke(registered)).output, { origin: "host" });
+  for (const pluginId of [unregistered, missingRegistry]) {
+    await assert.rejects(() => invoke(pluginId), (error) => error.code === "PLUGIN_COMMAND_UNSUPPORTED");
+  }
 });
 
 test("AC-18: consecutive failures auto-disable only the failing plugin and admin kill switch is immediate", async () => {
