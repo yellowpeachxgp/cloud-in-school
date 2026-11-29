@@ -1516,6 +1516,7 @@ paths:
       summary: List group polls with status filtering and cursor pagination
       description: |
         Returns polls visible under exactly the same membership and school-scope rules as the single-poll read endpoint: the caller must be an active member of the group in the same school_id scope. Polls never leak across groups, school scopes, or withdrawn/removed memberships. Each item is the full GroupPoll shape, including options, per-option results, caller-specific my_vote_option_id, and confirmation state, so member visibility remains identical to getGroupPoll rather than becoming a reduced secondary projection.
+        已确认的投票可附带 last_conflict_detected_at，用于提示成员核对此前检测到的冲突。字段仅包含检测时间，确认选项和会期保持原值。
         The optional status filter accepts exactly one OPEN, CLOSED, or CONFIRMED value; omitting it returns polls in every state. Results use deterministic keyset ordering by created_at descending with poll_id descending as the tie-breaker. cursor is opaque and server-issued, binds the calling cloud user, group, school scope, status filter, and ordering, and must never be constructed by clients; malformed or mismatched cursors fail with BAD_REQUEST. The server may protect cursors with process-local or rotated key material, so a previously issued cursor can become invalid after a service restart or cursor-key rotation. Clients must treat this as a recoverable cursor failure: discard only the cursor and restart the scan with a cursorless request; they must not infer data loss or delete local poll state solely because a cursor became invalid. A page contains at most limit items, and meta.next_cursor is null when no further page is available. Keyset pagination rather than offset pagination is required so newly created polls cannot shift continuation positions. Status filtering is evaluated at each read; a poll whose state changes during pagination may enter or leave later pages, and clients needing a stable view must restart the scan.
       parameters:
         - $ref: '#/components/parameters/GroupIdParam'
@@ -1604,6 +1605,8 @@ paths:
       security:
         - bearerAuth: []
       summary: Get one poll with options, deadline, per-option results, caller vote, and confirmation state
+      description: |
+        已确认且留有冲突事件的投票可附带 last_conflict_detected_at，其含义与投票列表一致。调用者须通过现有学校绑定和在组成员校验。
       parameters:
         - $ref: '#/components/parameters/PollIdParam'
       responses:
@@ -8396,6 +8399,12 @@ components:
         my_vote_option_id:
           type: [string, 'null']
           format: uuid
+        last_conflict_detected_at:
+          type: string
+          format: date-time
+          description: |
+            投票列表和详情可返回的历史提示。存在与该已确认事项匹配的持久冲突事件时，取最近一次检测的服务端时间。忙闲变更、撤回或过期后，已有记录仍表示曾检测到冲突，供成员核对。
+            字段缺省表示当前响应没有可用的检测记录，旧版服务也可缺省。此字段不代表实时忙闲，并且仅包含检测时间。
     GroupPollEnvelope:
       type: object
       required: [ok, code, request_id, data, meta]
