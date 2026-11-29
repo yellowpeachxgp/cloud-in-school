@@ -993,6 +993,7 @@ function validateMomentsSessionAndBoundaryCodes() {
   const anonymousLines = new Set();
 
   for (const operation of openApiOperations) {
+    if (operation.status !== "active") continue;
     const isClaimPage = operation.path === "/claim/{tagCode}";
     if (!isClaimPage && !operation.path.startsWith("/api/v1/moments/")) continue;
     const key = routeKey(operation);

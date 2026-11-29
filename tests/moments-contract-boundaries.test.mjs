@@ -182,8 +182,9 @@ test("C28：413 与排空 503 的机器码、响应引用和运行时范围相�
   app.setDraining(true);
   for (const route of routes) {
     const url = route.path.replace(/\{[^}]+\}/g, "DEMO-C28");
-    const response = await app.inject({ method: route.method, url, headers });
-    if (route.method === "POST") {
+    const write = route.method === "POST";
+    const response = await app.inject({ method: route.method, url, headers, bodyTooLarge: write });
+    if (write) {
       assert.equal(response.status, 503, routeKey(route));
       assert.equal(response.headers["retry-after"], "2");
       assertProtocolError(response.body, headers["x-request-id"], "SERVER_DRAINING");
@@ -204,6 +205,7 @@ test("C28：真实 HTTP 边界返回可解析并符合声明形状的合成错�
     assert.equal(response.split("const: " + code).length - 1, 2);
   }
   assert.match(errorEnvelope, /required: \[ok, code, request_id, error\]/);
+  assert.match(errorEnvelope, /ok:\n {10}const: false/);
   assert.match(errorEnvelope, /request_id:\n {10}type: string/);
   assert.match(errorEnvelope, /required: \[code, message\]/);
   assert.match(errorEnvelope, /message:\n {14}type: string/);
