@@ -1056,3 +1056,96 @@ endpoints:
     owner: sync
     status: active
     contract_card: CT-07
+  # auth 对应运行时分派方式。session_auth 描述该操作是否使用云端会话。
+  # optional 可匿名且接收会话，required 必须有会话，none 无需会话。动作的额外权限见 OpenAPI。
+  - method: GET
+    path: /api/v1/moments/snapshot
+    operationId: getMomentsSnapshot
+    auth: public
+    session_auth: optional
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts
+    operationId: createMomentsPost
+    auth: public
+    session_auth: required
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/comments
+    operationId: addMomentsPostComment
+    auth: public
+    session_auth: optional
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/contact-requests
+    operationId: createMomentsContactRequest
+    auth: bearer
+    session_auth: required
+    owner: moments
+    status: active
+  - method: GET
+    path: /api/v1/moments/posts/{postId}/contact-requests
+    operationId: listMomentsContactRequests
+    auth: bearer
+    session_auth: required
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/contact-requests/{requestId}/action
+    operationId: handleMomentsContactRequestAction
+    auth: bearer
+    session_auth: required
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/action
+    operationId: mutateMomentsPost
+    auth: public
+    session_auth: optional
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/books
+    operationId: createMomentsBookListing
+    auth: public
+    session_auth: required
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/books/{bookId}/action
+    operationId: mutateMomentsBookListing
+    auth: public
+    session_auth: optional
+    owner: moments
+    status: active
+  - method: GET
+    path: /api/v1/moments/isbn-resolve
+    operationId: resolveMomentsIsbn
+    auth: public
+    session_auth: none
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/anti-lost-tags
+    operationId: upsertAntiLostTag
+    auth: public
+    session_auth: required
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/anti-lost-tags/{tagCode}/report-found
+    operationId: reportAntiLostTagFound
+    auth: public
+    session_auth: none
+    owner: moments
+    status: active
+  - method: GET
+    path: /claim/{tagCode}
+    operationId: getAntiLostClaimPage
+    auth: public
+    session_auth: none
+    owner: moments
+    status: active

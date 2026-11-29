@@ -1,12 +1,9 @@
 import crypto from "node:crypto";
 import { route } from "./route-table.mjs";
+import { createMomentsClaimRoute } from "./moments-claim.mjs";
 import {
   ContractError
 } from "../../../../packages/contracts/src/index.mjs";
-
-// Moments is an explicit runtime extension contract pending INF-02/CT contract promotion.
-// AUTO-012 candidate: it is intentionally not represented as an OpenAPI core operation in this module.
-export const MOMENTS_EXTENSION_CONTRACT_VERSION = "moments-extension/v0-pending-inf02";
 
 export function createMomentsExtensionRoutes(ctx) {
   const {
@@ -1538,6 +1535,7 @@ export function createMomentsExtensionRoutes(ctx) {
         updated_at: nowIso
       }
     };
-  })
+  }),
+  createMomentsClaimRoute(ctx)
   ];
 }
