@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
 import { ContractError } from "../../contracts/src/index.mjs";
+import {
+  schoolBookingAuthorizationDigest,
+  schoolBookingPermissionRequired
+} from "../../school-spi/src/booking-write-policy.mjs";
 
 /**
  * ADR-005 Dynamic Target Time T (T-30m / T-5m / T) Triple-Schedule Reservation Engine.
@@ -414,9 +418,10 @@ export class TripleScheduleEngine {
     });
 
     const schoolIntegration = this.store.schoolIntegrations.get(binding.school_id);
-    const { executionPath } = this.schoolProvider.assertOperationAllowed(
+    const { executionPath, authorizationDigest } = this.schoolProvider.assertOperationAllowed(
       "CREATE_BOOKING",
-      schoolIntegration
+      schoolIntegration,
+      { nowMs }
     );
 
     const explicitSlotWindow =
@@ -518,6 +523,7 @@ export class TripleScheduleEngine {
       final_check_lead_seconds: 300,
       max_lateness_seconds: requestedLatenessSec,
       policy_version: payload.accepted_policy_version || rules.rule_version,
+      ...(authorizationDigest ? { school_authorization_digest: authorizationDigest } : {}),
       price_version: payload.accepted_price_version || "price-library-cloud-2026-11-v1",
       // Immutable acceptance snapshot: the price the user agreed to AT PLAN
       // CREATION. Orders for jobs under this plan MUST use this snapshot — a
@@ -1289,6 +1295,7 @@ export class TripleScheduleEngine {
   }
 
   async runScheduleEvent(jobId, kind, nowMs = Date.now(), options = {}) {
+    const enteredAt = performance.now();
     return this.withJobLock(jobId, async () => {
       const job = this.store.reservationJobs.get(jobId);
       if (!job) throw new ContractError("NOT_FOUND", "Reservation job not found");
@@ -1774,9 +1781,68 @@ export class TripleScheduleEngine {
           }
         };
 
+        const credentialRef = binding.credential_ref;
+        const planGeneration = plan.generation;
+        const consentPolicyVersion = consent.policy_version;
+        const assertLiveWriteAuthorized = () => {
+          assertStillAuthorized();
+          const liveNowMs = Math.max(nowMs, Date.now());
+          const authorizationDigest = schoolBookingAuthorizationDigest(
+            this.store.schoolIntegrations.get(job.school_id),
+            { schoolId: job.school_id, providerId: this.schoolProvider.providerId, nowMs: liveNowMs }
+          );
+          if (
+            job.capability !== "AUTHORIZED_AUTOMATION" ||
+            !authorizationDigest ||
+            plan.school_authorization_digest !== authorizationDigest ||
+            plan.execution_mode !== "CLOUD_HOSTED" ||
+            plan.policy_version !== this.schoolProvider.getRules().rule_version
+          ) throw schoolBookingPermissionRequired();
+
+          const credential = this.store.encryptedCredentials.get(credentialRef);
+          const user = this.store.users.get(job.cloud_user_id);
+          if (
+            this.store.reservationJobs.get(job.id) !== job ||
+            this.store.reservationPlans.get(job.plan_id) !== plan ||
+            this.store.schoolBindings.get(job.school_binding_id) !== binding ||
+            this.store.consents.get(plan.consent_id) !== consent ||
+            user?.status !== "ACTIVE" ||
+            plan.cloud_user_id !== job.cloud_user_id ||
+            plan.school_id !== job.school_id ||
+            plan.school_binding_id !== binding.id ||
+            binding.school_id !== job.school_id ||
+            binding.status !== "DELEGATED_ACTIVE" ||
+            binding.credential_needs_reconfirmation ||
+            binding.credential_ref !== credentialRef ||
+            consent.school_id !== job.school_id ||
+            (consent.school_binding_id && consent.school_binding_id !== binding.id) ||
+            job.consent_id !== consent.id ||
+            binding.consent_id !== consent.id ||
+            !Number.isSafeInteger(Number(job.auth_version)) ||
+            Number(job.auth_version) < 1 ||
+            ![plan.auth_version, binding.auth_version, consent.auth_version].every(
+              (version) => Number(version) === Number(job.auth_version)
+            ) ||
+            plan.generation !== planGeneration ||
+            !consentPolicyVersion ||
+            consent.policy_version !== consentPolicyVersion ||
+            !Array.isArray(consent.scope_list) ||
+            !consent.scope_list.includes("LIBRARY_SEAT_RESERVATION") ||
+            !consent.scope_list.includes("CREDENTIAL_ESCROW") ||
+            !credential ||
+            credential.revoked_at ||
+            credential.binding_id !== binding.id ||
+            credential.school_id !== job.school_id ||
+            !(Date.parse(credential.expires_at) > nowMs + (performance.now() - enteredAt))
+          ) {
+            throw new ContractError("CONSENT_WITHDRAWN", "预约计划、授权范围或校园会话已失效，已拦截学校写入");
+          }
+        };
+
         let writeDispatchedInThisRun = false;
         let hasUnresolvedInFlightWrite = false;
         let activeAttempt = null;
+        let dispatchBeforeIntent = null;
 
         const onBeforeExternalWrite = async (targetInfo = {}) => {
           // Kill-switch MUST be re-checked immediately before persisting the
@@ -1827,6 +1893,7 @@ export class TripleScheduleEngine {
             this.store.syncJobDisplayStatus?.(job);
             throw persistErr;
           }
+          dispatchBeforeIntent = { writeDispatchedInThisRun, hasUnresolvedInFlightWrite };
           writeDispatchedInThisRun = true;
           hasUnresolvedInFlightWrite = true;
           activeAttempt = attempt;
@@ -1834,10 +1901,19 @@ export class TripleScheduleEngine {
         };
 
         const onAfterExternalWrite = async (attemptId, outcomeInfo = {}) => {
-          if (outcomeInfo.writeDispatched !== false) {
+          const blockedBeforeDispatch = outcomeInfo.blockedBeforeDispatch === true &&
+            activeAttempt?.id === attemptId && dispatchBeforeIntent;
+          if (blockedBeforeDispatch) {
+            ({ writeDispatchedInThisRun, hasUnresolvedInFlightWrite } = dispatchBeforeIntent);
+            if (hasUnresolvedInFlightWrite) {
+              job.external_execution_state = "RESULT_UNKNOWN";
+            } else {
+              job.external_execution_state = writeDispatchedInThisRun ? "SCHOOL_REJECTED" : "NOT_DISPATCHED";
+            }
+          } else if (outcomeInfo.writeDispatched !== false) {
             writeDispatchedInThisRun = true;
           }
-          if (outcomeInfo.explicitlyRejected === true || outcomeInfo.writeDispatched === false) {
+          if (!blockedBeforeDispatch && (outcomeInfo.explicitlyRejected === true || outcomeInfo.writeDispatched === false)) {
             hasUnresolvedInFlightWrite = false;
           }
           const idToUpdate = attemptId || activeAttempt?.id;
@@ -1852,7 +1928,12 @@ export class TripleScheduleEngine {
                 outcomeInfo.regionAlias || activeAttempt?.candidate_region_name || "",
               user_intent_state_at_completion: job.user_intent_state || "ACTIVE"
             };
-            if (outcomeInfo.explicitlyRejected === true) {
+            if (blockedBeforeDispatch) {
+              patch.external_execution_state = "NOT_DISPATCHED";
+              patch.completed_at = new Date(nowMs).toISOString();
+              activeAttempt = null;
+              this.store.syncJobDisplayStatus?.(job);
+            } else if (outcomeInfo.explicitlyRejected === true) {
               patch.external_execution_state = "SCHOOL_REJECTED";
               patch.completed_at = new Date(nowMs).toISOString();
             }
@@ -1872,6 +1953,11 @@ export class TripleScheduleEngine {
         const schoolIntegration = this.store.schoolIntegrations.get(job.school_id);
         let submitRes;
         try {
+          // 可明确识别的合成执行继续走原 Mock 路径，真实写适配器进入前先查许可。
+          if (
+            !this.schoolProvider.mockBackend &&
+            this.schoolProvider.parseCredentialBundle?.(decryptedSecret, binding)?.isLiveCredential !== false
+          ) assertLiveWriteAuthorized();
           submitRes = await this.schoolProvider.executeMockOrAuthorizedCreate({
             job,
             plan,
@@ -1881,6 +1967,7 @@ export class TripleScheduleEngine {
             nowInstant: new Date(nowMs),
             allowDateFallbackToToday: Boolean(options.allowDateFallbackToToday),
             assertStillAuthorized,
+            assertLiveWriteAuthorized,
             isStillAuthorized,
             onBeforeExternalWrite,
             onAfterExternalWrite
@@ -1992,6 +2079,10 @@ export class TripleScheduleEngine {
         }
 
         if (submitRes.outcome === "FAILED") {
+          const blockedBySchoolPermission = submitRes.errorCode === "SCHOOL_PERMISSION_REQUIRED";
+          const externalExecutionState = blockedBySchoolPermission && !wasDispatched
+            ? "NOT_DISPATCHED"
+            : "SCHOOL_REJECTED";
           if (activeAttempt) {
             this.store.updateReservationAttempt?.(activeAttempt.id, {
               external_execution_state: "SCHOOL_REJECTED",
@@ -2003,7 +2094,7 @@ export class TripleScheduleEngine {
               completed_at: ts
             });
           }
-          job.external_execution_state = "SCHOOL_REJECTED";
+          job.external_execution_state = externalExecutionState;
           if (revokedAfterDispatch) {
             job.user_intent_state =
               job.user_intent_state === "STOP_REQUESTED" ? "STOP_REQUESTED" : "REVOKED";
@@ -2026,11 +2117,13 @@ export class TripleScheduleEngine {
           }
           event.status = "FAILED";
           event.actual_at = ts;
+          if (blockedBySchoolPermission) event.diagnostic_code = submitRes.errorCode;
           this.casJobState(jobId, executingStateVersion, "FAILED", {
-            external_execution_state: "SCHOOL_REJECTED",
+            external_execution_state: externalExecutionState,
             last_error_code: submitRes.errorCode || "SCHOOL_REJECTED",
             last_diagnostic_message: submitRes.diagnosticMessage || null
           });
+          if (blockedBySchoolPermission) return { job, event };
           this.rolloverMultiDayPlanIfEligible(
             plan,
             job,
@@ -2948,7 +3041,7 @@ export class TripleScheduleEngine {
       billing_state: "NOT_BILLED",
       display_status: nextState,
       status_label: "委托待执行",
-      capability: finishedJob?.capability || "AUTHORIZED_AUTOMATION",
+      capability: finishedJob?.capability ?? "MOCK_ONLY",
       state_version: 1,
       lock_token: 0,
       generation: nextGen,

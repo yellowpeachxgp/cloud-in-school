@@ -2,6 +2,10 @@ import dns from "node:dns";
 try { dns.setDefaultResultOrder("ipv4first"); } catch {}
 import crypto from "node:crypto";
 import { ContractError } from "../../contracts/src/index.mjs";
+import {
+  schoolBookingAuthorizationDigest,
+  schoolBookingPermissionRequired
+} from "./booking-write-policy.mjs";
 
 /**
  * School SPI, SSRF Guard, Cross-School Cookie Isolation & Live HAUT Library Provider.
@@ -442,6 +446,11 @@ export class HautLibraryProvider {
       Boolean(schoolIntegration?.authorization_evidence_ref) &&
       Boolean(schoolIntegration?.approver_primary_ref) &&
       Boolean(schoolIntegration?.approver_secondary_ref);
+    const createAuthorized = schoolBookingAuthorizationDigest(schoolIntegration, {
+      schoolId: this.schoolId,
+      providerId: this.providerId,
+      nowMs: Date.now()
+    });
 
     return [
       {
@@ -466,7 +475,7 @@ export class HautLibraryProvider {
         school_id: "haut",
         provider_id: this.providerId,
         capability: "CREATE_BOOKING",
-        availability_state: liveAuthorized ? "AUTHORIZED_AUTOMATION" : "MOCK_ONLY",
+        availability_state: createAuthorized ? "AUTHORIZED_AUTOMATION" : "MOCK_ONLY",
         evidence_id: schoolIntegration?.authorization_evidence_ref || null
       },
       {
@@ -478,7 +487,7 @@ export class HautLibraryProvider {
     ];
   }
 
-  assertOperationAllowed(operation, schoolIntegration, { requireLiveAutomation = false } = {}) {
+  assertOperationAllowed(operation, schoolIntegration, { requireLiveAutomation = false, nowMs = Date.now() } = {}) {
     if (operation === "SIGN_IN") {
       throw new ContractError(
         "SCHOOL_PERMISSION_REQUIRED",
@@ -492,21 +501,16 @@ export class HautLibraryProvider {
           "School kill_switch is active; automated booking is halted"
         );
       }
-      const hasDualApprovalAndEvidence =
-        Boolean(schoolIntegration?.enabled) &&
-        Boolean(schoolIntegration?.authorization_evidence_ref) &&
-        Boolean(schoolIntegration?.approver_primary_ref) &&
-        Boolean(schoolIntegration?.approver_secondary_ref);
-      if (!hasDualApprovalAndEvidence) {
-        if (requireLiveAutomation) {
-          throw new ContractError(
-            "SCHOOL_PERMISSION_REQUIRED",
-            "Dual-person approval and written school authorization evidence are required before live CREATE_BOOKING"
-          );
-        }
+      const authorizationDigest = schoolBookingAuthorizationDigest(schoolIntegration, {
+        schoolId: this.schoolId,
+        providerId: this.providerId,
+        nowMs
+      });
+      if (!authorizationDigest) {
+        if (requireLiveAutomation) throw schoolBookingPermissionRequired();
         return { executionPath: "MOCK_ONLY" };
       }
-      return { executionPath: "AUTHORIZED_AUTOMATION" };
+      return { executionPath: "AUTHORIZED_AUTOMATION", authorizationDigest };
     }
     return { executionPath: "MOCK_ONLY" };
   }
@@ -1179,11 +1183,13 @@ export class HautLibraryProvider {
     candidateSeats,
     wantedSeats,
     rawToken,
-    assertStillAuthorized = null,
+    assertLiveWriteAuthorized,
     isStillAuthorized = null,
     onBeforeExternalWrite = null,
     onAfterExternalWrite = null
   }) {
+    if (typeof assertLiveWriteAuthorized !== "function") throw schoolBookingPermissionRequired();
+
     const verifyReadback = async (specificSeat, expectedBookingId = null) => {
       let bookings;
       try {
@@ -1212,9 +1218,7 @@ export class HautLibraryProvider {
       return { status: unrelated ? "UNRELATED_FOUND" : "EMPTY", matched: null, unrelated };
     };
 
-    if (typeof assertStillAuthorized === "function") {
-      assertStillAuthorized();
-    }
+    assertLiveWriteAuthorized();
     let attemptRecord = null;
     if (typeof onBeforeExternalWrite === "function") {
       attemptRecord = await onBeforeExternalWrite({
@@ -1227,11 +1231,18 @@ export class HautLibraryProvider {
         regionName
       });
     }
-    // Defense-in-depth: re-check the unified authorization/kill-switch fence
-    // immediately before the addbooking write — the await after onBeforeExternalWrite
-    // is a real interleaving point for revocation/kill-switch flips.
-    if (typeof assertStillAuthorized === "function") {
-      assertStillAuthorized();
+    // 派发意图落盘后可能发生撤权，必须在发请求前再查一次。
+    try {
+      assertLiveWriteAuthorized();
+    } catch (err) {
+      if (attemptRecord && typeof onAfterExternalWrite === "function") {
+        await onAfterExternalWrite(attemptRecord.id, {
+          writeDispatched: false,
+          blockedBeforeDispatch: true,
+          rawResponseCode: err?.code
+        });
+      }
+      throw err;
     }
     let addRes;
     try {
@@ -2153,6 +2164,7 @@ export class HautLibraryProvider {
     nowInstant,
     allowDateFallbackToToday = false,
     assertStillAuthorized = null,
+    assertLiveWriteAuthorized = null,
     isStillAuthorized = null,
     onBeforeExternalWrite = null,
     onAfterExternalWrite = null
@@ -2218,6 +2230,20 @@ export class HautLibraryProvider {
 
     const credBundle = this.parseCredentialBundle(decryptedSecret, binding);
     if (credBundle.isLiveCredential) {
+      const authorizationDigest = schoolBookingAuthorizationDigest(schoolIntegration, {
+        schoolId: this.schoolId,
+        providerId: this.providerId,
+        nowMs: Math.max(nowInstant.getTime(), Date.now())
+      });
+      if (
+        typeof assertLiveWriteAuthorized !== "function" ||
+        binding.school_id !== this.schoolId ||
+        job.capability !== "AUTHORIZED_AUTOMATION" ||
+        !authorizationDigest ||
+        plan.school_authorization_digest !== authorizationDigest
+      ) throw schoolBookingPermissionRequired();
+      assertLiveWriteAuthorized();
+
       let rawToken = credBundle.raw_token;
       if (!rawToken) {
         const auth = await this.authenticateHautSession(credBundle, binding);
@@ -2368,7 +2394,7 @@ export class HautLibraryProvider {
             }
           }
 
-          if (typeof assertStillAuthorized === "function") assertStillAuthorized();
+          assertLiveWriteAuthorized();
           let needWaitOpening = false;
           let hasLockedCandidate = false;
           for (const cand of prewarmed.candidate_seats) {
@@ -2394,7 +2420,7 @@ export class HautLibraryProvider {
                 candidateSeats: prewarmed.candidate_seats,
                 wantedSeats,
                 rawToken,
-                assertStillAuthorized,
+                assertLiveWriteAuthorized,
                 isStillAuthorized,
                 onBeforeExternalWrite,
                 onAfterExternalWrite
@@ -2417,7 +2443,7 @@ export class HautLibraryProvider {
                   candidateSeats: prewarmed.candidate_seats,
                   wantedSeats,
                   rawToken,
-                  assertStillAuthorized,
+                  assertLiveWriteAuthorized,
                   isStillAuthorized,
                   onBeforeExternalWrite,
                   onAfterExternalWrite
@@ -2591,7 +2617,7 @@ export class HautLibraryProvider {
                 }
               }
 
-              if (typeof assertStillAuthorized === "function") assertStillAuthorized();
+              assertLiveWriteAuthorized();
               for (const seat of orderedCandidates.slice(0, 5)) {
                 if (permanentlyOccupiedInWave.has(seat.id)) continue;
                 if ((seatLockedInWave.get(seat.id) || 0) > Date.now()) {
@@ -2615,7 +2641,7 @@ export class HautLibraryProvider {
                   candidateSeats: orderedCandidates,
                   wantedSeats,
                   rawToken,
-                  assertStillAuthorized,
+                  assertLiveWriteAuthorized,
                   isStillAuthorized,
                   onBeforeExternalWrite,
                   onAfterExternalWrite
@@ -2646,7 +2672,10 @@ export class HautLibraryProvider {
             }
           }
         } catch (err) {
-          if (err?.code === "CONSENT_WITHDRAWN" || err?.code === "STORAGE_PERSISTENCE_FAILED") throw err;
+          if ([
+            "CONSENT_WITHDRAWN", "STORAGE_PERSISTENCE_FAILED", "STORAGE_COMMIT_UNKNOWN",
+            "SCHOOL_KILL_SWITCH_ACTIVE", "SCHOOL_PERMISSION_REQUIRED"
+          ].includes(err?.code)) throw err;
           if (err?.code === "SCHOOL_AUTH_EXPIRED") {
             try {
               const freshAuth = await this.authenticateHautSession(

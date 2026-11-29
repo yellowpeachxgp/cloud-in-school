@@ -5,8 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { HautLibraryProvider } from "../packages/school-spi/src/index.mjs";
+import { seedSyntheticSchoolAuthorization } from "./helpers/school-booking-authorization.mjs";
 
 async function setupBoundUser(app, nowMs) {
+  seedSyntheticSchoolAuthorization(app);
   const user = app.store.findOrCreateCloudUser({
     issuer: "https://sso.xpeach.codes/t/acme",
     subject: `sub_fault_${Math.random().toString(36).slice(2, 9)}`,
@@ -2384,6 +2386,7 @@ test("Fault Injection 19 (Cloud P1 #1 — Rebinding School Identity A->B->A Inva
       storeOptions: { snapshotPath, requireDurableSnapshot: true }
     });
 
+    seedSyntheticSchoolAuthorization(app);
     const user = app.store.findOrCreateCloudUser({
       issuer: "https://sso.xpeach.codes/t/acme",
       subject: "sub_fi19_rebind_p1",

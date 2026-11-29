@@ -7,6 +7,7 @@ import { createCampusCloudApp } from '../apps/api/src/app.mjs';
 import { HautLibraryProvider } from '../packages/school-spi/src/index.mjs';
 import { DeterministicMockSchoolBackend } from '../apps/mock-school/src/main.mjs';
 import { scanDueScheduleEvents } from '../apps/scheduler/src/main.mjs';
+import { seedSyntheticSchoolAuthorization } from './helpers/school-booking-authorization.mjs';
 
 const scenarioNames = { CONFIRM: '确认成功', TIMEOUT_AMBIGUOUS: '超时后权威回查', LIVE_ADAPTER: '实际学校接口适配层', LIVE_EXPIRED_AT_FIRE: '执行瞬间登录失效', LIVE_COLD_EXPIRED_DURING_QUERY: '未能预热且查询中登录失效' };
 
@@ -87,7 +88,7 @@ for (const mode of ['CONFIRM', 'TIMEOUT_AMBIGUOUS', 'LIVE_ADAPTER', 'LIVE_EXPIRE
     let app = start();
     const user = app.store.findOrCreateCloudUser({ issuer: 'https://test.invalid', subject: 'test_queued_user' });
     app.financeBridge.setSandboxBalance(user.id, 50000);
-    if (mode.startsWith('LIVE_')) app.store.schoolIntegrations.set('haut', { school_id:'haut', enabled:true, kill_switch:false, authorization_evidence_ref:'isolated-test-evidence', approver_primary_ref:'fake-owner', approver_secondary_ref:'fake-reviewer' });
+    if (mode.startsWith('LIVE_')) seedSyntheticSchoolAuthorization(app);
     const session = app.identity.issueDeviceSession(user, '隔离 Android', null, 1, clock, 'MOBILE_APP');
     const headers = { authorization: `Bearer ${session.access_token}`, 'idempotency-key': `isolated-${mode}` };
     const request = (method, url, body) => app.inject({ method, url, body, headers, nowMs: clock });
