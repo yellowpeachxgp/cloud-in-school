@@ -435,7 +435,7 @@ test("HautLibraryProvider: Stops immediately on readback failure (never writes c
     job,
     plan,
     binding,
-    ...syntheticProviderWriteContext(job, plan),
+    ...syntheticProviderWriteContext(job, plan, provider, binding.student_no),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z") // 08:05:00 CST
   });
@@ -472,7 +472,7 @@ test("HautLibraryProvider: Stops immediately on readback failure (never writes c
     job,
     plan,
     binding,
-    ...syntheticProviderWriteContext(job, plan),
+    ...syntheticProviderWriteContext(job, plan, provider, binding.student_no),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z")
   });
@@ -677,7 +677,7 @@ test("P2 Regression: Plan slot_window (14:00-18:00) overrides school open hours 
     job: job1418,
     plan: plan1418,
     binding,
-    ...syntheticProviderWriteContext(job1418, plan1418),
+    ...syntheticProviderWriteContext(job1418, plan1418, provider, binding.student_no),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z")
   });
@@ -1081,7 +1081,7 @@ test("P1 Race Regression: Concurrent revocation during in-flight query blocks ad
   const createMs = Date.parse("2026-11-10T06:00:00+08:00");
   const { authHeaders: userHeaders } = setupBoundUser(app, createMs);
   const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIyMzEwNDAxMDA4ODgifQ.signature_long_enough_for_live_cred_check";
-  seedSyntheticSchoolAuthorization(app);
+
   const cRes = await app.inject({
     method: "POST",
     url: "/api/v1/me/consents",
@@ -1099,7 +1099,7 @@ test("P1 Race Regression: Concurrent revocation during in-flight query blocks ad
     nowMs: createMs
   });
   const bindId = bInit.body.data.id;
-
+  seedSyntheticSchoolAuthorization(app, bInit.body.data.student_no);
   await app.inject({
     method: "POST",
     url: `/api/v1/school-bindings/${bindId}/complete`,

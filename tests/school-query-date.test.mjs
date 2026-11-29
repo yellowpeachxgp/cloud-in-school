@@ -74,7 +74,7 @@ test('已有预热缓存的自习室或座号与偏好不符时，到点也不�
     const plan = { area_name: '指定自习室', candidate_seats: ['01'], generation: 1 };
     const binding = { id: 'isolated-binding', school_id: 'haut', student_no: 'isolated-student', status: 'DELEGATED_ACTIVE' };
     await assert.rejects(p.executeMockOrAuthorizedCreate({
-      job, plan, binding, ...syntheticProviderWriteContext(job, plan), nowInstant: now
+      job, plan, binding, ...syntheticProviderWriteContext(job, plan, p, binding.student_no), nowInstant: now
     }), { code: 'CONSENT_WITHDRAWN' });
     assert.equal(writes, 0);
     assert.equal(job.prewarmed_targets, null);

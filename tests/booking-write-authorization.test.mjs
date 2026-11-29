@@ -12,18 +12,21 @@ import {
 
 const targetDate = "2030-01-02";
 const fireAt = Date.parse(`${targetDate}T09:00:00+08:00`);
+const studentNo = "synthetic-student-a";
+const opening = Date.parse(`${targetDate}T07:00:00+08:00`);
+const closing = Date.parse(`${targetDate}T21:30:00+08:00`);
 
-async function prepareBooking(t, integration, extraPlan = {}) {
-  let nowMs = fireAt - 60 * 60_000;
+async function prepareBooking(t, integration, extraPlan = {}, initialClock = fireAt - 60 * 60_000) {
+  let nowMs = initialClock;
   t.mock.method(Date, "now", () => nowMs);
   const outbound = t.mock.method(globalThis, "fetch", async () => {
     throw new Error("预约权限测试禁止外部网络");
   });
   const schoolProvider = new HautLibraryProvider({ allowSandboxFallback: false });
-  t.mock.method(schoolProvider, "parseCredentialBundle", () => ({
-    isLiveCredential: true,
-    raw_token: randomUUID()
-  }));
+  const initialSession = `${randomUUID()}.${randomUUID()}`;
+  const subjectLookup = t.mock.method(schoolProvider, "validateWslibTokenOnline", async (raw) =>
+    raw === initialSession ? { userNo: studentNo } : null
+  );
   const prewarm = t.mock.method(schoolProvider, "prewarmJobTargetSeats", async () => null);
   t.mock.method(schoolProvider, "fetchActiveBookings", async () => []);
   t.mock.method(schoolProvider, "fetchLiveStudyRegions", async () => ({
@@ -49,18 +52,21 @@ async function prepareBooking(t, integration, extraPlan = {}) {
   app.financeBridge.setSandboxBalance(user.id, 50_000);
   const session = app.identity.issueDeviceSession(user, "合成测试设备", null, 1, nowMs);
   const headers = { authorization: `Bearer ${session.access_token}` };
-  const post = (url, body) => app.inject({ method: "POST", url, body, headers, nowMs });
+  const request = (method, url, body) => app.inject({ method, url, body, headers, nowMs });
+  const post = (url, body) => request("POST", url, body);
   const consent = await post("/api/v1/me/consents", { school_id: "haut" });
   assert.equal(consent.status, 201);
   const consentId = consent.body.data.id;
   const binding = await post("/api/v1/school-bindings", {
-    school_id: "haut", student_no: "2030000101", consent_id: consentId
+    school_id: "haut", student_no: studentNo, consent_id: consentId
   });
   assert.equal(binding.status, 201);
   const bindingId = binding.body.data.id;
-  const complete = await post(`/api/v1/school-bindings/${bindingId}/complete`, {
-    consent_id: consentId, delegated_secret: randomUUID()
+  const completeBinding = (session) => post(`/api/v1/school-bindings/${bindingId}/complete`, {
+    consent_id: consentId,
+    delegated_secret: JSON.stringify({ student_no: studentNo, raw_token: session })
   });
+  const complete = await completeBinding(initialSession);
   assert.equal(complete.status, 200);
   const created = await post("/api/v1/reservation-plans", {
     school_binding_id: bindingId,
@@ -75,7 +81,8 @@ async function prepareBooking(t, integration, extraPlan = {}) {
   const job = app.store.reservationJobs.get(created.body.data.job_id);
   const plan = app.store.reservationPlans.get(job.plan_id);
   return {
-    app, job, plan, schoolProvider, providerEntry, candidate, prewarm, write, outbound,
+    app, job, plan, schoolProvider, providerEntry, candidate, prewarm, write, outbound, subjectLookup,
+    initialSession, request, post, completeBinding,
     binding: app.store.schoolBindings.get(bindingId),
     consent: app.store.consents.get(consentId),
     scan(ms) {
@@ -85,6 +92,9 @@ async function prepareBooking(t, integration, extraPlan = {}) {
     runFire(ms = fireAt) {
       nowMs = ms;
       return app.reservationEngine.runScheduleEvent(job.id, "FIRE", nowMs);
+    },
+    setClock(ms) {
+      nowMs = ms;
     },
     executeNow() {
       nowMs = fireAt;
@@ -243,15 +253,17 @@ test("W0-11 会话更新期间撤销学校授权，候选座位重试不再派�
   write.mock.mockImplementation(async () => {
     throw new ContractError("SCHOOL_AUTH_EXPIRED", "合成适配器拒绝旧会话");
   });
-  const reauthenticate = t.mock.method(schoolProvider, "authenticateHautSession", async () => {
+  const authenticate = schoolProvider.authenticateHautSession.bind(schoolProvider);
+  const reauthenticate = t.mock.method(schoolProvider, "authenticateHautSession", async (bundle, binding, options) => {
+    if (bundle.raw_token) return authenticate(bundle, binding, options);
     app.store.schoolIntegrations.get("haut").authorization_evidence_ref = null;
-    return { rawToken: randomUUID() };
+    return { rawToken: randomUUID(), userInfo: { userNo: studentNo } };
   });
 
   await fixture.runFire();
   await fixture.runFire(fireAt + 1_000);
   assert.equal(job.last_error_code, "SCHOOL_PERMISSION_REQUIRED");
-  assert.equal(reauthenticate.mock.callCount(), 1);
+  assert.equal(reauthenticate.mock.calls.filter(({ arguments: [bundle] }) => !bundle.raw_token).length, 1);
   assert.equal(write.mock.callCount(), 1, "许可撤销之后的写入次数应为 0");
   assert.equal(outbound.mock.callCount(), 0);
   assert.equal(app.store.reservationOrders.size, 0);
@@ -279,4 +291,175 @@ test("W0-11 审批登记覆盖引用时，原学校许可仍不能用于旧计�
   assert.equal(fixture.job.last_error_code, "SCHOOL_PERMISSION_REQUIRED");
   assert.equal(fixture.providerEntry.mock.callCount(), 0);
   expectNoSchoolWrite(fixture);
+});
+
+test("W0-11 托管填写的主体和旧会话证明不能代替当前凭据的学校回查", async (t) => {
+  for (const readback of [{ userName: "合成姓名" }, { userNo: "synthetic-student-b" }]) {
+    await t.test(readback.userNo ? "真实返回主体冲突" : "真实返回主体缺失", async (subtest) => {
+      const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization());
+      const { subjectLookup, binding, initialSession } = fixture;
+      fixture.setClock(fireAt - 30 * 60_000);
+      const escrowRef = binding.credential_ref;
+      subjectLookup.mock.mockImplementation(async () => readback);
+      const bindResult = await fixture.post("/api/v1/school-bindings/bind-live", {
+        school_id: "haut", student_no: studentNo, raw_token: initialSession
+      });
+      assert.equal(bindResult.body.code, "SCHOOL_AUTH_EXPIRED");
+      assert.equal(binding.credential_ref, escrowRef);
+
+      await fixture.runFire();
+      assert.equal(fixture.job.last_error_code, "SCHOOL_AUTH_EXPIRED");
+      assert.equal(subjectLookup.mock.calls.at(-1).arguments[0], initialSession);
+      assert.equal(fixture.candidate.mock.callCount(), 0);
+      expectNoSchoolWrite(fixture);
+    });
+  }
+});
+
+test("W0-11 学校回查期间续签后，旧凭据停止派发且同学号计划保留次日任务", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization(), { repeat_days: 2 });
+  const { app, job, plan, binding, subjectLookup, initialSession } = fixture;
+  const previousRef = binding.credential_ref;
+  const replacement = `${randomUUID()}.${randomUUID()}`;
+  subjectLookup.mock.mockImplementation(async (raw) => {
+    assert.equal(raw, initialSession);
+    assert.equal((await fixture.completeBinding(replacement)).status, 200);
+    return { userNo: studentNo };
+  });
+  await fixture.runFire();
+  assert.notEqual(binding.credential_ref, previousRef);
+  assert.equal(job.last_error_code, "SCHOOL_AUTH_EXPIRED");
+  assert.equal(plan.user_intent_state, "ACTIVE");
+  assert.equal(app.store.reservationJobs.get(job.next_job_id).state, "ARMED");
+  expectNoSchoolWrite(fixture);
+});
+
+function attachConfirmedReceipt(fixture, { unknown = false } = {}) {
+  const bookingId = randomUUID();
+  const receipt = {
+    id: randomUUID(), job_id: fixture.job.id, school_id: fixture.job.school_id, external_booking_id: bookingId,
+    official_status: unknown ? "CANCEL_RESULT_UNKNOWN" : "CONFIRMED", confirmed_official_status: "CONFIRMED",
+    confirmed_booking_evidence: { external_booking_id: bookingId, evidence_sha256: "synthetic-evidence" }
+  };
+  Object.assign(fixture.job, {
+    state: unknown ? "CANCEL_RESULT_UNKNOWN" : "CONFIRMED",
+    external_booking_id: bookingId,
+    external_execution_state: "SCHOOL_CONFIRMED",
+    school_cancellation_state: unknown ? "CANCEL_RESULT_UNKNOWN" : "NOT_REQUESTED"
+  });
+  fixture.app.store.schoolReservations.set(fixture.job.id, receipt);
+  return receipt;
+}
+
+test("W0-11 无校方写许可时，历史退座保留回执并交给官方渠道处理", async (t) => {
+  const cases = [
+    ["默认配置", undefined, () => {}],
+    ["建单记录 MOCK_ONLY", syntheticSchoolAuthorization(), ({ job }) => { job.capability = "MOCK_ONLY"; }],
+    ["校方许可已撤销", syntheticSchoolAuthorization(), ({ app }) => {
+      app.store.schoolIntegrations.get("haut").authorization_evidence_ref = null;
+    }],
+    ["校方熔断开启", syntheticSchoolAuthorization(), ({ app }) => {
+      app.store.schoolIntegrations.get("haut").kill_switch = true;
+    }],
+    ["旧退座结果待核对", undefined, () => {}, true]
+  ];
+  for (const [name, integration, change, unknown] of cases) {
+    await t.test(name, async (subtest) => {
+      const fixture = await prepareBooking(subtest, integration);
+      const receipt = attachConfirmedReceipt(fixture, { unknown });
+      const cancelProvider = subtest.mock.method(fixture.schoolProvider, "cancelLiveSeatBooking");
+      change(fixture);
+      fixture.setClock(fireAt);
+      const url = `/api/v1/reservation-jobs/${fixture.job.id}/cancel-seat`;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const result = await fixture.post(url, {});
+        assert.equal(result.status, 200);
+        assert.equal(result.body.data.live_cancel.school_cancellation_state,
+          unknown ? "CANCEL_RESULT_UNKNOWN" : "MANUAL_ACTION_REQUIRED");
+        assert.equal(result.body.data.live_cancel.bookingId, receipt.external_booking_id);
+      }
+      const read = await fixture.request("GET", "/api/v1/schools/haut/library/live-regions");
+      assert.equal(read.status, 200);
+      assert.equal(cancelProvider.mock.callCount(), 0);
+      assert.equal(fixture.write.mock.callCount(), 0);
+      assert.equal(fixture.outbound.mock.callCount(), 0);
+      assert.equal(receipt.confirmed_booking_evidence.external_booking_id, receipt.external_booking_id);
+    });
+  }
+});
+
+test("W0-11 退座重登跨过窗口上界时，保留之前请求并拒绝重试与签退", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const { schoolProvider, write, job } = fixture;
+  const receipt = attachConfirmedReceipt(fixture);
+  write.mock.mockImplementation(async () => ({ code: 401 }));
+  const authenticate = schoolProvider.authenticateHautSession.bind(schoolProvider);
+  t.mock.method(schoolProvider, "authenticateHautSession", async (bundle, binding, options) => {
+    if (bundle.raw_token) return authenticate(bundle, binding, options);
+    fixture.setClock(closing);
+    return { rawToken: randomUUID(), userInfo: { userNo: studentNo } };
+  });
+  fixture.setClock(closing - 1);
+  const result = await fixture.post(`/api/v1/reservation-jobs/${job.id}/cancel-seat`, {});
+  assert.equal(result.status, 200);
+  assert.equal(result.body.data.live_cancel.school_cancellation_state, "CANCEL_RESULT_UNKNOWN");
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(receipt.confirmed_booking_evidence.external_booking_id, receipt.external_booking_id);
+  assert.equal(fixture.outbound.mock.callCount(), 0);
+});
+
+test("W0-11 预约写入包含窗口下界，上界到达后只有已发送的预约可回查确认", async (t) => {
+  for (const [name, targetTime, dispatchAt] of [
+    ["窗口下界可以派发", "07:00:00", opening],
+    ["窗口上界前一毫秒可以派发", "21:29:59", closing - 1]
+  ]) {
+    await t.test(name, async (subtest) => {
+      const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization(),
+        { target_local_time: targetTime }, opening - 60 * 60_000);
+      const bookingId = randomUUID();
+      fixture.write.mock.mockImplementation(async () => {
+        fixture.setClock(closing);
+        return { code: 200, bookingid: bookingId };
+      });
+      subtest.mock.method(fixture.schoolProvider, "fetchActiveBookings", async () =>
+        fixture.write.mock.callCount() ? [{
+          bookingId, seatId: 2, seatName: "01", regionId: 1, regionName: "模拟阅览室",
+          startDate: `${targetDate} 09:00:00`, endDate: `${targetDate} 18:00:00`
+        }] : []
+      );
+      await fixture.runFire(dispatchAt);
+      assert.equal(fixture.write.mock.callCount(), 1);
+      assert.equal(fixture.job.state, "CONFIRMED");
+      assert.equal(fixture.job.external_booking_id, bookingId);
+      assert.equal(fixture.outbound.mock.callCount(), 0);
+    });
+  }
+});
+
+test("W0-11 候选查询或退避跨过窗口时，截止后零新增写入", async (t) => {
+  await t.test("候选到达上界", async (subtest) => {
+    const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization(), { target_local_time: "21:29:59" });
+    const query = fixture.schoolProvider.fetchLiveRegionSeats.bind(fixture.schoolProvider);
+    subtest.mock.method(fixture.schoolProvider, "fetchLiveRegionSeats", async (...args) => {
+      const seats = await query(...args);
+      fixture.setClock(closing);
+      return seats;
+    });
+    await fixture.runFire(closing - 1);
+    assert.equal(fixture.job.last_error_code, "BOOKING_WINDOW_CLOSED");
+    assert.equal(fixture.app.store.reservationAttempts.size, 0);
+    expectNoSchoolWrite(fixture);
+  });
+  await t.test("候选退避后到达上界", async (subtest) => {
+    const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization(), { target_local_time: "21:29:59" });
+    fixture.write.mock.mockImplementation(async () => {
+      fixture.setClock(closing);
+      return { code: 1122, msg: "本座位已锁定 请稍后再试" };
+    });
+    await fixture.runFire(closing - 1);
+    assert.equal(fixture.job.last_error_code, "BOOKING_WINDOW_CLOSED");
+    assert.equal(fixture.write.mock.callCount(), 1);
+    assert.equal(fixture.app.store.reservationOrders.size, 0);
+    assert.equal(fixture.outbound.mock.callCount(), 0);
+  });
 });
