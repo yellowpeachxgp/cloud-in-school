@@ -1056,3 +1056,82 @@ endpoints:
     owner: sync
     status: active
     contract_card: CT-07
+  # auth 对应运行时分派方式；有效会话及资源角色见对应 OpenAPI 操作。
+  - method: GET
+    path: /api/v1/moments/snapshot
+    operationId: getMomentsSnapshot
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts
+    operationId: createMomentsPost
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/comments
+    operationId: addMomentsPostComment
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/contact-requests
+    operationId: createMomentsContactRequest
+    auth: bearer
+    owner: moments
+    status: active
+  - method: GET
+    path: /api/v1/moments/posts/{postId}/contact-requests
+    operationId: listMomentsContactRequests
+    auth: bearer
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/contact-requests/{requestId}/action
+    operationId: handleMomentsContactRequestAction
+    auth: bearer
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/posts/{postId}/action
+    operationId: mutateMomentsPost
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/books
+    operationId: createMomentsBookListing
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/books/{bookId}/action
+    operationId: mutateMomentsBookListing
+    auth: public
+    owner: moments
+    status: active
+  - method: GET
+    path: /api/v1/moments/isbn-resolve
+    operationId: resolveMomentsIsbn
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/anti-lost-tags
+    operationId: upsertAntiLostTag
+    auth: public
+    owner: moments
+    status: active
+  - method: POST
+    path: /api/v1/moments/anti-lost-tags/{tagCode}/report-found
+    operationId: reportAntiLostTagFound
+    auth: public
+    owner: moments
+    status: active
+  - method: GET
+    path: /claim/{tagCode}
+    operationId: getAntiLostClaimPage
+    auth: public
+    owner: moments
+    status: active

@@ -891,3 +891,96 @@ GET http://127.0.0.1:4100/api/v1/sync/changes?cursor=opaque-device-bound-cursor&
 Authorization: Bearer <cloud_access_token>
 Accept: application/json
 X-Dis-Sync-Device-Id: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+
+### 94. C28 读取动态快照（合成）
+# 预期 200 MOMENTS_SNAPSHOT_OK。匿名读者看不到防丢码登记。
+GET http://127.0.0.1:4100/api/v1/moments/snapshot?type=LOST
+Accept: application/json
+
+### 95. C28 发布寻物帖（合成）
+# 预期 201 MOMENTS_POST_CREATED。示例 ID 重复提交返回 409。
+POST http://127.0.0.1:4100/api/v1/moments/posts
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+
+{"id":"mp_demo_01","type":"LOST","title":"合成水壶","campus":"示例校区","contact_visibility":"ON_REQUEST"}
+
+### 96. C28 发布公开留言（合成）
+# 预期 201 MOMENTS_COMMENT_ADDED，data 是帖子的查看者投影。
+POST http://127.0.0.1:4100/api/v1/moments/posts/mp_demo_01/comments
+Content-Type: application/json
+
+{"content":"请问水壶是什么颜色","is_private_to_initiator":false}
+
+### 97. C28 发起认领申请或追加私信（合成）
+# 使用非帖主会话。首次预期 201 CONTACT_REQUEST_CREATED，原样重放预期 200 CONTACT_REQUEST_DUPLICATE。
+POST http://127.0.0.1:4100/api/v1/moments/posts/mp_demo_01/contact-requests
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+Idempotency-Key: moments-demo-message-01
+
+{"message":"我想核对合成物品的外观"}
+
+### 98. C28 列出可见的认领申请（合成）
+# 预期 200 CONTACT_REQUESTS_LISTED。帖主看到全部，普通账号只看到本人的申请。
+GET http://127.0.0.1:4100/api/v1/moments/posts/mp_demo_01/contact-requests
+Authorization: Bearer <cloud_access_token>
+Accept: application/json
+
+### 99. C28 回复一条认领私信（合成）
+# 使用参与方会话，将 mcr_demo_01 对应到隔离夹具的申请。预期 200 CONTACT_REQUEST_UPDATED。
+POST http://127.0.0.1:4100/api/v1/moments/posts/mp_demo_01/contact-requests/mcr_demo_01/action
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+Idempotency-Key: moments-demo-reply-01
+
+{"action":"REPLY","reply_message":"合成回复，约在服务台核对"}
+
+### 100. C28 将寻物帖结案（合成）
+# 使用帖主会话。预期 200 MOMENTS_POST_UPDATED，帖子状态为 RESOLVED。
+POST http://127.0.0.1:4100/api/v1/moments/posts/mp_demo_01/action
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+
+{"action":"RESOLVE"}
+
+### 101. C28 发布二手教材挂单（合成）
+# 预期 201 MOMENTS_BOOK_CREATED。
+POST http://127.0.0.1:4100/api/v1/moments/books
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+
+{"id":"mb_demo_01","title":"合成教材","author_publisher":"示例出版社","price_yuan":12}
+
+### 102. C28 标记教材已售（合成）
+# 使用卖家会话。预期 200 MOMENTS_BOOK_UPDATED，挂单状态为 SOLD。
+POST http://127.0.0.1:4100/api/v1/moments/books/mb_demo_01/action
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+
+{"action":"MARK_SOLD"}
+
+### 103. C28 查找合成 ISBN
+# 预期 200 MOMENTS_ISBN_RESOLVED。空目录或无匹配时 matched 为 null。
+GET http://127.0.0.1:4100/api/v1/moments/isbn-resolve?isbn=0000000000000
+Accept: application/json
+
+### 104. C28 登记物品防丢码（合成）
+# 预期 200 ANTI_LOST_TAG_UPSERTED，联系方式保持私密。
+POST http://127.0.0.1:4100/api/v1/moments/anti-lost-tags
+Authorization: Bearer <cloud_access_token>
+Content-Type: application/json
+
+{"tag_code":"HAUT-TAG-DEMO01","item_name":"合成水壶","status":"NORMAL","contact_visibility":"PRIVATE"}
+
+### 105. C28 匿名上报拾得线索（合成）
+# 预期 200 ANTI_LOST_FOUND_REPORTED，只返回本次上报确认，NORMAL 标签维持原状态。
+POST http://127.0.0.1:4100/api/v1/moments/anti-lost-tags/HAUT-TAG-DEMO01/report-found
+Content-Type: application/json
+
+{"found_location":"示例服务台","message":"已交服务台登记"}
+
+### 106. C28 查看认领 HTML（合成）
+# 存在且启用的标签返回 200 text/html，缺失或关闭的标签返回 404 text/html。
+GET http://127.0.0.1:4100/claim/HAUT-TAG-DEMO01
+Accept: text/html

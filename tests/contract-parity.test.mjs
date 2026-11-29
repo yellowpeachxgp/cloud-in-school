@@ -14,7 +14,6 @@ import {
   partitionByStatus
 } from "../tools/contract-ci/contract-utils.mjs";
 import { CONSOLE_UI_VERSION, CONSOLE_VIEWS, renderConsoleHtml } from "../apps/console/src/main.mjs";
-import { MOMENTS_EXTENSION_CONTRACT_VERSION } from "../apps/api/src/routes/moments.mjs";
 
 function routeKey(route) {
   return route.method + " " + route.path;
@@ -59,7 +58,8 @@ const EXPECTED_MOMENTS_EXTENSION_ROUTES = Object.freeze([
   { method: "POST", path: "/api/v1/moments/books/{bookId}/action", operationId: "mutateMomentsBookListing", auth: "public" },
   { method: "GET", path: "/api/v1/moments/isbn-resolve", operationId: "resolveMomentsIsbn", auth: "public" },
   { method: "POST", path: "/api/v1/moments/anti-lost-tags", operationId: "upsertAntiLostTag", auth: "public" },
-  { method: "POST", path: "/api/v1/moments/anti-lost-tags/{tagCode}/report-found", operationId: "reportAntiLostTagFound", auth: "public" }
+  { method: "POST", path: "/api/v1/moments/anti-lost-tags/{tagCode}/report-found", operationId: "reportAntiLostTagFound", auth: "public" },
+  { method: "GET", path: "/claim/{tagCode}", operationId: "getAntiLostClaimPage", auth: "public" }
 ]);
 
 const EXPECTED_CT01_GROUP_ROUTES = Object.freeze([
@@ -76,81 +76,95 @@ const EXPECTED_CT01_GROUP_ROUTES = Object.freeze([
   { method: "DELETE", path: "/api/v1/groups/{groupId}/members/{memberId}", operationId: "removeGroupMember", auth: "bearer" }
 ]);
 
-test("Contract Parity: active core runtime, endpoint inventory, and OpenAPI operationIds are 100% bidirectional", () => {
-  const app = createCampusCloudApp({ requireAdminAccess: false });
-  const coreRegistered = app.getRegisteredCoreRoutes();
-  const allRegistered = app.getRegisteredRoutes();
-  const inventory = partitionByStatus(loadInventoryOperations()).active;
-  const openApiOperations = partitionByStatus(parseOpenApiOperations(loadOpenApiText())).active;
-
-  assert.equal(inventory.length, 169, "endpoint-inventory.yaml must declare exactly 169 active core operations");
-  assert.equal(openApiOperations.length, 169, "OpenAPI must declare exactly 169 active core operations");
-  assert.equal(coreRegistered.length, 169, "CampusCloudApp must expose exactly 169 active core operations");
-  assert.equal(allRegistered.length, 193, "CampusCloudApp must expose 169 active core + 12 explicit extension + 12 reserved operations");
-
-  const coreByKey = byRouteKey(coreRegistered);
+function assertActiveRouteParity(runtime, inventory, openApi) {
+  const runtimeByKey = byRouteKey(runtime);
   const inventoryByKey = byRouteKey(inventory);
-  const openApiByKey = byRouteKey(openApiOperations);
-
-  for (const inv of inventory) {
-    const key = routeKey(inv);
-    const reg = coreByKey.get(key);
-    const openApi = openApiByKey.get(key);
-    assert.ok(reg, "missing registered core route for active inventory entry: " + key);
-    assert.ok(openApi, "missing active OpenAPI operation for active inventory entry: " + key);
-    assert.equal(reg.operationId, inv.operationId, "runtime operationId mismatch on active " + key);
-    assert.equal(openApi.operationId, inv.operationId, "OpenAPI operationId mismatch on active " + key);
-    assert.equal(reg.auth, inv.auth, "auth mode mismatch on active " + key + " (" + reg.operationId + ")");
+  const openApiByKey = byRouteKey(openApi);
+  const runtimeKeys = [...runtimeByKey.keys()].sort();
+  assert.deepEqual([...inventoryByKey.keys()].sort(), runtimeKeys, "active inventory/runtime route keys differ");
+  assert.deepEqual([...openApiByKey.keys()].sort(), runtimeKeys, "active OpenAPI/runtime route keys differ");
+  for (const [key, route] of runtimeByKey) {
+    assert.equal(inventoryByKey.get(key).operationId, route.operationId, "inventory operationId mismatch: " + key);
+    assert.equal(openApiByKey.get(key).operationId, route.operationId, "OpenAPI operationId mismatch: " + key);
+    assert.equal(inventoryByKey.get(key).auth, route.auth, "inventory dispatcher auth mismatch: " + key);
   }
+}
 
-  for (const openApi of openApiOperations) {
-    const key = routeKey(openApi);
-    const inv = inventoryByKey.get(key);
-    const reg = coreByKey.get(key);
-    assert.ok(inv, "active OpenAPI operation missing from active endpoint inventory: " + key);
-    assert.ok(reg, "active OpenAPI operation missing from runtime core routes: " + key);
-    assert.equal(inv.operationId, openApi.operationId, "inventory operationId mismatch on active " + key);
-    assert.equal(reg.operationId, openApi.operationId, "runtime operationId mismatch on active " + key);
+test("Contract Parity: all registered active routes match inventory and OpenAPI bidirectionally", () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const registered = app.getRegisteredRoutes();
+  const runtime = [...app.getRegisteredCoreRoutes(), ...app.getRegisteredExtensionRoutes()];
+  const inventory = loadInventoryOperations();
+  const openApi = parseOpenApiOperations(loadOpenApiText());
+  for (const [label, routes] of [["runtime", registered], ["inventory", inventory], ["OpenAPI", openApi]]) {
+    assertUniqueRouteKeys(routes, label);
+    assertUniqueOperationIds(routes, label);
   }
-
-  for (const reg of coreRegistered) {
-    const key = routeKey(reg);
-    assert.ok(inventoryByKey.has(key), "uninventoried shadow active core route registered: " + key);
-    assert.ok(openApiByKey.has(key), "active OpenAPI shadow core route registered: " + key);
-  }
-
-  assert.deepEqual(sortedOperationIds(inventory), sortedOperationIds(coreRegistered), "active inventory/runtime operationId sets must be identical");
-  assert.deepEqual(sortedOperationIds(openApiOperations), sortedOperationIds(coreRegistered), "active OpenAPI/runtime operationId sets must be identical");
+  const reserved = app.getRegisteredReservedRoutes();
+  assert.deepEqual(registered, [...runtime, ...reserved]);
+  assertActiveRouteParity(runtime, partitionByStatus(inventory).active, partitionByStatus(openApi).active);
+  console.log("[C28 CONTRACT-PARITY] active=" + runtime.length + " reserved=" + reserved.length +
+    " moments=" + app.getRegisteredExtensionRoutes().length);
 });
 
-test("Contract Parity: moments extension runtime inventory is exact and explicitly pending INF-02 (AUTO-012)", () => {
+test("C28：Moments 的 12 项 JSON 操作及认领 HTML 均登记为 active", () => {
   const app = createCampusCloudApp({ requireAdminAccess: false });
-  const extensionRegistered = app.getRegisteredExtensionRoutes();
   const inventory = loadInventoryOperations();
-  const openApiOperations = parseOpenApiOperations(loadOpenApiText());
-  const coreRegistered = app.getRegisteredCoreRoutes();
+  const openApiText = loadOpenApiText();
+  const openApi = parseOpenApiOperations(openApiText);
+  const byMomentsPath = ({ path }) => path.startsWith("/api/v1/moments/") || path === "/claim/{tagCode}";
+  const extension = app.getRegisteredExtensionRoutes().filter(byMomentsPath);
+  assert.deepEqual(extension, EXPECTED_MOMENTS_EXTENSION_ROUTES);
+  assertActiveRouteParity(extension, partitionByStatus(inventory).active.filter(byMomentsPath),
+    partitionByStatus(openApi).active.filter(byMomentsPath));
 
-  assert.equal(MOMENTS_EXTENSION_CONTRACT_VERSION, "moments-extension/v0-pending-inf02");
-  assert.equal(extensionRegistered.length, 12, "moments extension must expose exactly 12 runtime operations");
-  assert.deepEqual(
-    extensionRegistered,
-    EXPECTED_MOMENTS_EXTENSION_ROUTES,
-    "moments extension inventory must exactly match method+path+operationId+auth"
-  );
+  const claim = openApi.find(({ operationId }) => operationId === "getAntiLostClaimPage");
+  const claimBlock = openApiText.split("\n").slice(claim.line - 1).join("\n")
+    .split(/\n(?:components:|  \/|    (?:get|post|put|patch|delete|head|options|trace):)/)[0];
+  assert.match(claimBlock, /^        '200':\n {10}description:[^\n]+\n {10}content:\n {12}text\/html:/m);
+  assert.match(claimBlock, /^        '404':\n {10}description:[^\n]+\n {10}content:\n {12}text\/html:/m);
+});
 
-  const inventoryKeys = byRouteKey(inventory);
-  const openApiKeys = byRouteKey(openApiOperations);
-  const coreOperationIds = new Set(coreRegistered.map((route) => route.operationId));
-  const extensionOperationIds = new Set(extensionRegistered.map((route) => route.operationId));
-  assert.equal(extensionOperationIds.size, extensionRegistered.length, "moments extension operationIds must be unique");
-
-  for (const expected of EXPECTED_MOMENTS_EXTENSION_ROUTES) {
-    const key = routeKey(expected);
-    assert.ok(expected.path.startsWith("/api/v1/moments"), "moments extension path must stay under /api/v1/moments: " + key);
-    assert.ok(!inventoryKeys.has(key), "moments extension must not be silently present in endpoint inventory before INF-02: " + key);
-    assert.ok(!openApiKeys.has(key), "moments extension must not be silently present in OpenAPI before INF-02: " + key);
-    assert.ok(!coreOperationIds.has(expected.operationId), "moments extension operationId must not overlap core: " + expected.operationId);
+test("C28：任一来源漏登或重复登记认领页都会导致比对失败", () => {
+  const registered = EXPECTED_MOMENTS_EXTENSION_ROUTES;
+  const claim = registered.find(({ operationId }) => operationId === "getAntiLostClaimPage");
+  const missing = registered.filter((route) => route !== claim);
+  const repeated = [...registered, claim];
+  for (const index of [0, 1, 2]) {
+    const inputs = [registered, registered, registered];
+    inputs[index] = missing;
+    assert.throws(() => assertActiveRouteParity(...inputs), /route keys differ/);
+    inputs[index] = repeated;
+    assert.throws(() => assertActiveRouteParity(...inputs), /duplicate route key: GET \/claim/);
   }
+});
+
+test("C28：合成标签的公开认领页维持 HTML 状态及隐私投影", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  app.store.momentsState.anti_lost_tags = [{
+    tag_code: "HAUT-TAG-DEMO01",
+    item_name: "合成水壶",
+    owner_name: "测试占位失主",
+    owner_contact: "合成私密占位",
+    status: "NORMAL",
+    contact_visibility: "PRIVATE",
+    owner_declared_lost: false
+  }];
+  const active = await app.inject({ url: "/claim/%20haut-tag-demo01%20" });
+  assert.equal(active.status, 200);
+  assert.equal(active.headers["content-type"], "text/html; charset=utf-8");
+  assert.match(active.rawBody, /合成水壶/);
+  assert.doesNotMatch(active.rawBody, /测试占位失主|合成私密占位/);
+
+  for (const url of ["/claim/HAUT-TAG-ABSENT", "/claim/", "/claim/unknown/suffix"]) {
+    const absent = await app.inject({ url });
+    assert.equal(absent.status, 404);
+    assert.equal(absent.headers["content-type"], "text/html; charset=utf-8");
+    assert.match(absent.rawBody, /未登记或已停用/);
+  }
+  const encoded = await app.inject({ url: "/claim/%" });
+  assert.equal(encoded.status, 400);
+  assert.equal(encoded.body.code, "BAD_REQUEST");
 });
 
 test("Contract Parity: Operations Console exposes all 12 mandatory views", () => {
@@ -1117,6 +1131,8 @@ test("Contract Parity: CT contracts are active in runtime with no planned contra
     assert.equal(runtime.auth, expected.auth, "CT-02 runtime auth mismatch: " + key);
   }
 
+  const registeredByKey = byRouteKey(app.getRegisteredRoutes());
+  const activeRuntimeByKey = byRouteKey([...coreRegistered, ...app.getRegisteredExtensionRoutes()]);
   const plannedInventoryByKey = byRouteKey(plannedInventory);
   const plannedOpenApiByKey = byRouteKey(plannedOpenApi);
   assert.deepEqual(sortedOperationIds(plannedInventory), sortedOperationIds(plannedOpenApi), "planned inventory/OpenAPI operationId sets must be identical");
@@ -1128,7 +1144,7 @@ test("Contract Parity: CT contracts are active in runtime with no planned contra
     assert.equal(planned.status, "planned", "planned inventory entry must carry machine-readable status: " + key);
     assert.ok(/^CT-[0-9]+$/.test(planned.contractCard || ""), "planned inventory entry must carry machine-readable contract_card: " + key);
     assert.ok(planned.auth, "planned inventory entry must carry auth mode: " + key);
-    assert.ok(!coreByKey.has(key), "planned contract-only endpoint must not silently exist in runtime before its implementation card: " + key);
+    assert.ok(!registeredByKey.has(key), "planned contract-only endpoint must not silently exist in runtime before its implementation card: " + key);
   }
   for (const planned of plannedOpenApi) {
     const key = routeKey(planned);
@@ -1152,7 +1168,7 @@ test("Contract Parity: CT contracts are active in runtime with no planned contra
     assert.equal(reserved.status, "reserved", "reserved inventory entry must carry machine-readable status: " + key);
     assert.equal(reserved.contractCard, "CT-05", "reserved inventory entry must carry contract_card CT-05: " + key);
     assert.equal(reserved.auth, "public", "reserved inventory entry must declare uniform-501 public auth semantics (no authentication gate before the uniform 501): " + key);
-    assert.ok(!coreByKey.has(key), "reserved endpoint must stay out of the active core route registry and must not flip active: " + key);
+    assert.ok(!activeRuntimeByKey.has(key), "reserved endpoint must stay out of the active route registry and must not flip active: " + key);
     const reservedRuntime = reservedRegisteredByKey.get(key);
     assert.ok(reservedRuntime, "reserved endpoint must be explicitly registered in the separate reserved runtime registry: " + key);
     assert.equal(reservedRuntime.operationId, reserved.operationId, "reserved runtime operationId mismatch on " + key);
@@ -1165,9 +1181,9 @@ test("Contract Parity: CT contracts are active in runtime with no planned contra
   }
 
   console.log(
-    "[CONTRACT-PARITY] active=169 planned=" + plannedOpenApi.length +
+    "[CONTRACT-PARITY] active=" + inventoryPartitions.active.length + " planned=" + plannedOpenApi.length +
       " reserved=" + reservedOpenApi.length + " reserved_inventory=" + reservedInventory.length +
-      " reserved_runtime=" + reservedRegistered.length + " moments_extension=12"
+      " reserved_runtime=" + reservedRegistered.length
   );
 });
 
