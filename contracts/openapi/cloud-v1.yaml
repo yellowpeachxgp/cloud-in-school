@@ -130,14 +130,36 @@ paths:
     get:
       operationId: getOpenApiSpec
       tags: [system]
-      summary: Return the active OpenAPI 3.1.2 contract
+      summary: 读取 OpenAPI 版本和活动路由登记数
       responses:
         '200':
-          description: OpenAPI 3.1.2 JSON document
+          description: 权威 OpenAPI 元数据与运行时的活动路由登记数
           content:
             application/json:
               schema:
                 type: object
+                required: [ok, code, request_id, data, meta]
+                properties:
+                  ok:
+                    const: true
+                  code:
+                    const: OPENAPI_SPEC
+                  request_id:
+                    type: string
+                  data:
+                    type: object
+                    required: [openapi, spec_yaml_length, registered_operations]
+                    properties:
+                      openapi:
+                        const: '3.1.2'
+                      spec_yaml_length:
+                        type: integer
+                        description: 权威 YAML 文本的 UTF-16 代码单元数。
+                      registered_operations:
+                        type: integer
+                        description: 已登记的 active 操作数，包含 Moments 和认领页。
+                  meta:
+                    $ref: '#/components/schemas/ResponseMeta'
   /api/v1/auth/mobile/start:
     post:
       operationId: startMobileAuthTransaction

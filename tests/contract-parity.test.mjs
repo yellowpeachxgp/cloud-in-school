@@ -1273,3 +1273,18 @@ test("Contract Parity: CT-07 second-review privacy, pagination, quota, and lifec
     "meta.has_more is authoritative"
   ], "CT-07 example closure");
 });
+
+test("C28：OpenAPI 发现接口报告的活动路由数与权威契约一致", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const response = await app.inject({ method: "GET", url: "/api/v1/openapi.json" });
+
+  assert.equal(response.status, 200);
+  assert.equal(response.body.code, "OPENAPI_SPEC");
+  const openApiText = loadOpenApiText();
+  const active = partitionByStatus(parseOpenApiOperations(openApiText)).active;
+  assert.deepEqual(response.body.data, {
+    openapi: "3.1.2",
+    spec_yaml_length: openApiText.length,
+    registered_operations: active.length
+  });
+});
