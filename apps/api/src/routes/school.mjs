@@ -7,6 +7,7 @@ import {
 import {
   escrowCredentialForBindings
 } from "../../../../packages/crypto/src/index.mjs";
+import { requireVerifiedSchoolSubject } from "../../../../packages/school-spi/src/booking-write-policy.mjs";
 
 export function createSchoolRoutes(ctx) {
   const {
@@ -443,7 +444,7 @@ export function createSchoolRoutes(ctx) {
           .map((c) => c.id)
       );
 
-      const authRes = await schoolProvider.authenticateHautSession({
+      const authRes = await schoolProvider.authenticateVerifiedSchoolSession({
         raw_token: rawTokenInput,
         cas_tgc: casTgcInput,
         cas_jsessionid: "",
@@ -493,7 +494,7 @@ export function createSchoolRoutes(ctx) {
         );
       }
 
-      const resolvedStudentNo = String(authRes.userInfo?.userNo || studentNoInput || "20240001").trim();
+      const resolvedStudentNo = requireVerifiedSchoolSubject(authRes.userInfo, studentNoInput);
 
       // Strictly forbid in-place mutation of binding.student_no!
       // Any active binding for this school belonging to a DIFFERENT student_no MUST be revoked first (bumping auth_version & halting old plans while preserving confirmed/unknown evidence).

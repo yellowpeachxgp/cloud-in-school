@@ -217,7 +217,7 @@ test("UI SDK & Pricing Parity: Unified XPeach Web UI SDK, Liquid Glass mode, /co
   assert.equal(retiredRes.headers?.location || retiredRes.headers?.Location, "/console");
 });
 
-test("School Integration Durability: HAUT AUTHORIZED_AUTOMATION approval and kill-switch persist across snapshot restart", async () => {
+test("学校审批引用和熔断状态重启后保留，旧审批引用默认只允许 Mock 预约", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dis-school-integ-"));
   const snapshotPath = path.join(tmpDir, "cloud-state.json");
   try {
@@ -249,12 +249,12 @@ test("School Integration Durability: HAUT AUTHORIZED_AUTOMATION approval and kil
       url: "/api/v1/admin/schools/haut/authorization-approval",
       headers: { authorization: `Bearer ${ownerSess.access_token}` },
       body: {
-        authorization_evidence_ref: "haut-prod-live-automation-2026-11",
+        authorization_evidence_ref: "synthetic-pending-authorization",
         secondary_approver_ref: approver2.id
       }
     });
     assert.equal(approveRes.status, 200);
-    assert.equal(approveRes.body.data.authorization_evidence_ref, "haut-prod-live-automation-2026-11");
+    assert.equal(approveRes.body.data.authorization_evidence_ref, "synthetic-pending-authorization");
 
     // Simulate service restart by loading a fresh CampusCloudApp from snapshotPath
     const app2 = createCampusCloudApp({ storeOptions: { snapshotPath } });
@@ -267,8 +267,8 @@ test("School Integration Durability: HAUT AUTHORIZED_AUTOMATION approval and kil
       const entry = capsAfterRestart.body.data.capabilities.find((c) => c.capability === capName);
       assert.equal(
         entry?.availability_state,
-        "AUTHORIZED_AUTOMATION",
-        `${capName} must remain AUTHORIZED_AUTOMATION after snapshot restart`
+        capName === "CREATE_BOOKING" ? "MOCK_ONLY" : "AUTHORIZED_AUTOMATION",
+        `${capName} 重启后应保留对应能力状态`
       );
     }
 

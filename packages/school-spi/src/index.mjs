@@ -2,6 +2,14 @@ import dns from "node:dns";
 try { dns.setDefaultResultOrder("ipv4first"); } catch {}
 import crypto from "node:crypto";
 import { ContractError } from "../../contracts/src/index.mjs";
+import {
+  assertSchoolWriteWindowOpen,
+  isSchoolWriteBlocked,
+  requireVerifiedSchoolSubject,
+  schoolBookingAuthorizationDigest,
+  schoolBookingPermissionRequired,
+  SchoolWriteAuthorizationError
+} from "./booking-write-policy.mjs";
 
 /**
  * School SPI, SSRF Guard, Cross-School Cookie Isolation & Live HAUT Library Provider.
@@ -413,6 +421,7 @@ export class HautLibraryProvider {
     this.providerId = "school.haut.library";
     this.allowedHosts = ["wslib.haut.edu.cn", "lib.haut.edu.cn", "mapp.haut.edu.cn"];
     this.mockBackend = options.mockBackend || null;
+    this.clockNow = options.clockNow ?? (() => Date.now());
     this.allowSandboxFallback =
       options.allowSandboxFallback !== undefined
         ? Boolean(options.allowSandboxFallback)
@@ -442,6 +451,11 @@ export class HautLibraryProvider {
       Boolean(schoolIntegration?.authorization_evidence_ref) &&
       Boolean(schoolIntegration?.approver_primary_ref) &&
       Boolean(schoolIntegration?.approver_secondary_ref);
+    const createAuthorized = schoolBookingAuthorizationDigest(schoolIntegration, {
+      schoolId: this.schoolId,
+      providerId: this.providerId,
+      nowMs: Date.now()
+    });
 
     return [
       {
@@ -466,7 +480,7 @@ export class HautLibraryProvider {
         school_id: "haut",
         provider_id: this.providerId,
         capability: "CREATE_BOOKING",
-        availability_state: liveAuthorized ? "AUTHORIZED_AUTOMATION" : "MOCK_ONLY",
+        availability_state: createAuthorized ? "AUTHORIZED_AUTOMATION" : "MOCK_ONLY",
         evidence_id: schoolIntegration?.authorization_evidence_ref || null
       },
       {
@@ -478,7 +492,7 @@ export class HautLibraryProvider {
     ];
   }
 
-  assertOperationAllowed(operation, schoolIntegration, { requireLiveAutomation = false } = {}) {
+  assertOperationAllowed(operation, schoolIntegration, { requireLiveAutomation = false, nowMs = Date.now() } = {}) {
     if (operation === "SIGN_IN") {
       throw new ContractError(
         "SCHOOL_PERMISSION_REQUIRED",
@@ -492,21 +506,16 @@ export class HautLibraryProvider {
           "School kill_switch is active; automated booking is halted"
         );
       }
-      const hasDualApprovalAndEvidence =
-        Boolean(schoolIntegration?.enabled) &&
-        Boolean(schoolIntegration?.authorization_evidence_ref) &&
-        Boolean(schoolIntegration?.approver_primary_ref) &&
-        Boolean(schoolIntegration?.approver_secondary_ref);
-      if (!hasDualApprovalAndEvidence) {
-        if (requireLiveAutomation) {
-          throw new ContractError(
-            "SCHOOL_PERMISSION_REQUIRED",
-            "Dual-person approval and written school authorization evidence are required before live CREATE_BOOKING"
-          );
-        }
+      const authorizationDigest = schoolBookingAuthorizationDigest(schoolIntegration, {
+        schoolId: this.schoolId,
+        providerId: this.providerId,
+        nowMs
+      });
+      if (!authorizationDigest) {
+        if (requireLiveAutomation) throw schoolBookingPermissionRequired();
         return { executionPath: "MOCK_ONLY" };
       }
-      return { executionPath: "AUTHORIZED_AUTOMATION" };
+      return { executionPath: "AUTHORIZED_AUTOMATION", authorizationDigest };
     }
     return { executionPath: "MOCK_ONLY" };
   }
@@ -588,7 +597,7 @@ export class HautLibraryProvider {
     };
   }
 
-  async validateWslibTokenOnline(rawToken) {
+  async validateWslibTokenOnline(rawToken, { requireVerifiedSubject = false } = {}) {
     const cleanToken = this.normalizeRawToken(rawToken);
     if (!cleanToken) return null;
     const url = `${HAUT_WSLIB_API_BASE}/h5user/my/userinfo`;
@@ -608,7 +617,10 @@ export class HautLibraryProvider {
       if (res.status !== 200) return null;
       const json = await res.json();
       if (json?.code !== 200 || !json?.data) return null;
-      const userNo = cleanSpiText(json.data.userNo, "");
+      const rawSubject = json.data.userNo;
+      const userNo = requireVerifiedSubject && typeof rawSubject !== "string" && !Number.isSafeInteger(rawSubject)
+        ? ""
+        : cleanSpiText(rawSubject, "");
       const userName = cleanSpiText(json.data.userName, "");
       if (!userNo && !userName) return null;
       return {
@@ -623,17 +635,38 @@ export class HautLibraryProvider {
     }
   }
 
-  async authenticateHautSession(credInput, binding = null) {
+  async authenticateVerifiedSchoolSession(bundle, binding = null) {
+    let session;
+    try {
+      session = await this.authenticateHautSession(bundle, binding, { requireVerifiedSubject: true });
+    } catch (err) {
+      if (isSchoolWriteBlocked(err) || err?.code !== "SCHOOL_AUTH_EXPIRED") throw err;
+      throw new SchoolWriteAuthorizationError("SCHOOL_AUTH_EXPIRED", "学校侧当前会话无法完成只读主体校验");
+    }
+    const expectedSubject = String(binding?.student_no || bundle.student_no || "").trim();
+    requireVerifiedSchoolSubject(session?.userInfo, expectedSubject);
+    if (!this.normalizeRawToken(session?.rawToken)) {
+      throw new SchoolWriteAuthorizationError("SCHOOL_AUTH_EXPIRED", "学校会话缺少可验证的凭据");
+    }
+    return session;
+  }
+
+  async authenticateHautSession(credInput, binding = null, { requireVerifiedSubject = false } = {}) {
     const bundle =
       typeof credInput === "object" && credInput !== null && "isLiveCredential" in credInput
         ? credInput
         : this.parseCredentialBundle(credInput, binding);
+    const expectedSno = String(binding?.student_no || bundle.student_no || "").trim();
+    const verifySubject = (userInfo) => {
+      if (requireVerifiedSubject) requireVerifiedSchoolSubject(userInfo, expectedSno);
+    };
+    const readUserInfo = (token) => this.validateWslibTokenOnline(token, { requireVerifiedSubject });
 
     // Level 1: Direct wslib JWT token validation
     if (bundle.raw_token) {
-      const userInfo = await this.validateWslibTokenOnline(bundle.raw_token);
+      const userInfo = await readUserInfo(bundle.raw_token);
       if (userInfo) {
-        const expectedSno = String(binding?.student_no || bundle.student_no || "").trim();
+        verifySubject(userInfo);
         if (expectedSno && userInfo.userNo && String(userInfo.userNo).trim() !== expectedSno) {
           throw new ContractError(
             "SCHOOL_AUTH_EXPIRED",
@@ -752,8 +785,9 @@ export class HautLibraryProvider {
         if ([301, 302, 303, 307, 308].includes(r0.status)) {
           const freshToken = await followRedirectsForToken(r0, HAUT_CAS_LOGIN_URL);
           if (freshToken) {
-            const userInfo = await this.validateWslibTokenOnline(freshToken);
+            const userInfo = await readUserInfo(freshToken);
             if (userInfo) {
+              verifySubject(userInfo);
               return {
                 rawToken: freshToken,
                 casTgc: casHostJar().get("CASTGC") || bundle.cas_tgc,
@@ -764,7 +798,8 @@ export class HautLibraryProvider {
             }
           }
         }
-      } catch {
+      } catch (err) {
+        if (isSchoolWriteBlocked(err)) throw err;
         // Proceed to Level 3 password login
       }
     }
@@ -783,8 +818,9 @@ export class HautLibraryProvider {
       if ([301, 302, 303, 307, 308].includes(r1.status)) {
         const directToken = await followRedirectsForToken(r1, HAUT_CAS_LOGIN_URL);
         if (directToken) {
-          const userInfo = await this.validateWslibTokenOnline(directToken);
+          const userInfo = await readUserInfo(directToken);
           if (userInfo) {
+            verifySubject(userInfo);
             return {
               rawToken: directToken,
               casTgc: casHostJar().get("CASTGC") || "",
@@ -855,7 +891,9 @@ export class HautLibraryProvider {
           "未从图书馆空间预约回调中获取登录 Token"
         );
       }
-      const userInfo = (await this.validateWslibTokenOnline(freshToken)) || {
+      const schoolUserInfo = await readUserInfo(freshToken);
+      verifySubject(schoolUserInfo);
+      const userInfo = schoolUserInfo || {
         userNo: bundle.student_no,
         userName: bundle.student_no,
         department: "",
@@ -1179,11 +1217,13 @@ export class HautLibraryProvider {
     candidateSeats,
     wantedSeats,
     rawToken,
-    assertStillAuthorized = null,
+    assertLiveWriteAuthorized,
     isStillAuthorized = null,
     onBeforeExternalWrite = null,
     onAfterExternalWrite = null
   }) {
+    if (typeof assertLiveWriteAuthorized !== "function") throw schoolBookingPermissionRequired();
+
     const verifyReadback = async (specificSeat, expectedBookingId = null) => {
       let bookings;
       try {
@@ -1212,9 +1252,7 @@ export class HautLibraryProvider {
       return { status: unrelated ? "UNRELATED_FOUND" : "EMPTY", matched: null, unrelated };
     };
 
-    if (typeof assertStillAuthorized === "function") {
-      assertStillAuthorized();
-    }
+    assertLiveWriteAuthorized();
     let attemptRecord = null;
     if (typeof onBeforeExternalWrite === "function") {
       attemptRecord = await onBeforeExternalWrite({
@@ -1227,11 +1265,18 @@ export class HautLibraryProvider {
         regionName
       });
     }
-    // Defense-in-depth: re-check the unified authorization/kill-switch fence
-    // immediately before the addbooking write — the await after onBeforeExternalWrite
-    // is a real interleaving point for revocation/kill-switch flips.
-    if (typeof assertStillAuthorized === "function") {
-      assertStillAuthorized();
+    // 派发意图落盘后可能发生撤权，必须在发请求前再查一次。
+    try {
+      assertLiveWriteAuthorized();
+    } catch (err) {
+      if (attemptRecord && typeof onAfterExternalWrite === "function") {
+        await onAfterExternalWrite(attemptRecord.id, {
+          writeDispatched: false,
+          blockedBeforeDispatch: true,
+          rawResponseCode: err?.code
+        });
+      }
+      throw err;
     }
     let addRes;
     try {
@@ -1621,6 +1666,8 @@ export class HautLibraryProvider {
     externalBookingId,
     expectedStudentNo = null,
     expectedAuthVersion = null,
+    nowMs = this.clockNow(),
+    assertLiveWriteAuthorized = null,
     onWriteTrackingReady = null,
     beforeReauth = null,
     beforeEachExternalWrite = null
@@ -1654,6 +1701,13 @@ export class HautLibraryProvider {
       };
     }
 
+    if (typeof assertLiveWriteAuthorized !== "function") throw schoolBookingPermissionRequired();
+    const assertCurrentSchoolWrite = () => {
+      assertLiveWriteAuthorized();
+      assertSchoolWriteWindowOpen(this.getRules(), this.clockNow(nowMs));
+    };
+    assertCurrentSchoolWrite();
+
     const initialStudentNo = String(expectedStudentNo || binding?.student_no || "").trim();
     const initialAuthVersion =
       expectedAuthVersion !== null && expectedAuthVersion !== undefined
@@ -1686,44 +1740,29 @@ export class HautLibraryProvider {
 
     const runAuthenticatedSessionRefresh = async (bundleForAuth) => {
       assertBindingAndIdentityStillCurrent();
-      if (typeof beforeReauth === "function") {
-        await beforeReauth();
-      }
-      const auth = await this.authenticateHautSession(bundleForAuth, binding);
+      beforeReauth?.();
+      const auth = await this.authenticateVerifiedSchoolSession(bundleForAuth, binding);
       assertBindingAndIdentityStillCurrent();
-      if (typeof beforeReauth === "function") {
-        await beforeReauth();
-      }
-      const authSno = String(auth?.userInfo?.userNo || "").trim();
-      if (initialStudentNo && authSno && authSno !== initialStudentNo) {
-        throw new ContractError(
-          "CONSENT_WITHDRAWN",
-          "学校重登返回的学号与当前退座任务所属不可变学号不一致"
-        );
-      }
+      beforeReauth?.();
+      requireVerifiedSchoolSubject(auth.userInfo, initialStudentNo);
       return auth;
     };
 
     const dispatchAuthorizedWrite = async (pathAndQuery) => {
       assertBindingAndIdentityStillCurrent();
-      if (typeof beforeEachExternalWrite === "function") {
-        await beforeEachExternalWrite({ pathAndQuery });
-      }
+      assertCurrentSchoolWrite();
+      beforeEachExternalWrite?.({ pathAndQuery });
       return this.wslibGetJson(pathAndQuery, rawToken);
     };
 
     const credBundle = this.parseCredentialBundle(decryptedSecret, binding);
-    let rawToken = credBundle.raw_token;
-    if (!rawToken) {
-      const auth = await runAuthenticatedSessionRefresh(credBundle);
-      rawToken = auth.rawToken;
-    }
+    let { rawToken } = await runAuthenticatedSessionRefresh(credBundle);
 
     const callWslibWriteWithReauth = async (pathAndQuery) => {
       try {
         return await dispatchAuthorizedWrite(pathAndQuery);
       } catch (err) {
-        if (err?.code === "CONSENT_WITHDRAWN") {
+        if (isSchoolWriteBlocked(err)) {
           throw err;
         }
         if (err?.code === "SCHOOL_AUTH_EXPIRED" || /401|过期/.test(String(err?.message || ""))) {
@@ -1765,7 +1804,7 @@ export class HautLibraryProvider {
         );
       }
     } catch (err) {
-      if (err?.code === "CONSENT_WITHDRAWN") {
+      if (isSchoolWriteBlocked(err)) {
         throw err;
       }
       cancelHttpFailed = true;
@@ -1778,7 +1817,7 @@ export class HautLibraryProvider {
           `/seatbook/user/signoff?bookingid=${encodeURIComponent(targetBookingId)}`
         );
       } catch (err) {
-        if (err?.code === "CONSENT_WITHDRAWN") {
+        if (isSchoolWriteBlocked(err)) {
           throw err;
         }
         signOffJson = null;
@@ -2153,6 +2192,7 @@ export class HautLibraryProvider {
     nowInstant,
     allowDateFallbackToToday = false,
     assertStillAuthorized = null,
+    assertLiveWriteAuthorized: assertLiveAuthorization = null,
     isStillAuthorized = null,
     onBeforeExternalWrite = null,
     onAfterExternalWrite = null
@@ -2166,13 +2206,9 @@ export class HautLibraryProvider {
 
     // Check window at fire time in Asia/Shanghai
     const rules = this.getRules();
+    const fireMs = new Date(nowInstant).getTime();
     const fireLocalTime = formatLocalTimeInShanghai(nowInstant);
-    if (fireLocalTime < rules.window_start || fireLocalTime >= rules.window_end_exclusive) {
-      throw new ContractError(
-        "BOOKING_WINDOW_CLOSED",
-        `Target execution time ${fireLocalTime} is outside official window [${rules.window_start}, ${rules.window_end_exclusive})`
-      );
-    }
+    assertSchoolWriteWindowOpen(rules, fireMs);
 
     if (typeof assertStillAuthorized === "function") {
       assertStillAuthorized();
@@ -2218,11 +2254,31 @@ export class HautLibraryProvider {
 
     const credBundle = this.parseCredentialBundle(decryptedSecret, binding);
     if (credBundle.isLiveCredential) {
-      let rawToken = credBundle.raw_token;
-      if (!rawToken) {
-        const auth = await this.authenticateHautSession(credBundle, binding);
-        rawToken = auth.rawToken;
-      }
+      const authorizationDigest = schoolBookingAuthorizationDigest(schoolIntegration, {
+        schoolId: this.schoolId,
+        providerId: this.providerId,
+        nowMs: this.clockNow(fireMs)
+      });
+      if (
+        typeof assertLiveAuthorization !== "function" ||
+        binding.school_id !== this.schoolId ||
+        job.capability !== "AUTHORIZED_AUTOMATION" ||
+        !authorizationDigest ||
+        plan.school_authorization_digest !== authorizationDigest
+      ) throw schoolBookingPermissionRequired();
+      const assertLiveWriteAuthorized = () => {
+        assertLiveAuthorization();
+        assertSchoolWriteWindowOpen(this.getRules(), this.clockNow(fireMs), job.booking_local_date);
+      };
+      assertLiveWriteAuthorized();
+
+      const refreshSession = async (bundle) => {
+        assertLiveWriteAuthorized();
+        const auth = await this.authenticateVerifiedSchoolSession(bundle, binding);
+        assertLiveWriteAuthorized();
+        return auth;
+      };
+      let { rawToken } = await refreshSession(credBundle);
 
       // 旧调用方的回退选项已停用，任何执行都只允许计划绑定的绝对日期。
       const datesToTry = [job.booking_local_date];
@@ -2368,7 +2424,7 @@ export class HautLibraryProvider {
             }
           }
 
-          if (typeof assertStillAuthorized === "function") assertStillAuthorized();
+          assertLiveWriteAuthorized();
           let needWaitOpening = false;
           let hasLockedCandidate = false;
           for (const cand of prewarmed.candidate_seats) {
@@ -2394,17 +2450,15 @@ export class HautLibraryProvider {
                 candidateSeats: prewarmed.candidate_seats,
                 wantedSeats,
                 rawToken,
-                assertStillAuthorized,
+                assertLiveWriteAuthorized,
                 isStillAuthorized,
                 onBeforeExternalWrite,
                 onAfterExternalWrite
               });
             } catch (w0Err) {
+              if (isSchoolWriteBlocked(w0Err)) throw w0Err;
               if (w0Err?.code === "SCHOOL_AUTH_EXPIRED") {
-                const freshAuth = await this.authenticateHautSession(
-                  { ...credBundle, raw_token: "" },
-                  binding
-                );
+                const freshAuth = await refreshSession({ ...credBundle, raw_token: "" });
                 rawToken = freshAuth.rawToken;
                 step = await this.submitCandidateSeatAndVerify({
                   cand,
@@ -2417,7 +2471,7 @@ export class HautLibraryProvider {
                   candidateSeats: prewarmed.candidate_seats,
                   wantedSeats,
                   rawToken,
-                  assertStillAuthorized,
+                  assertLiveWriteAuthorized,
                   isStillAuthorized,
                   onBeforeExternalWrite,
                   onAfterExternalWrite
@@ -2501,11 +2555,9 @@ export class HautLibraryProvider {
           };
         }
       } catch (err) {
+        if (isSchoolWriteBlocked(err)) throw err;
         if (err?.code === "SCHOOL_AUTH_EXPIRED") {
-          const freshAuth = await this.authenticateHautSession(
-            { ...credBundle, raw_token: "" },
-            binding
-          );
+          const freshAuth = await refreshSession({ ...credBundle, raw_token: "" });
           rawToken = freshAuth.rawToken;
         }
       }
@@ -2591,7 +2643,7 @@ export class HautLibraryProvider {
                 }
               }
 
-              if (typeof assertStillAuthorized === "function") assertStillAuthorized();
+              assertLiveWriteAuthorized();
               for (const seat of orderedCandidates.slice(0, 5)) {
                 if (permanentlyOccupiedInWave.has(seat.id)) continue;
                 if ((seatLockedInWave.get(seat.id) || 0) > Date.now()) {
@@ -2615,7 +2667,7 @@ export class HautLibraryProvider {
                   candidateSeats: orderedCandidates,
                   wantedSeats,
                   rawToken,
-                  assertStillAuthorized,
+                  assertLiveWriteAuthorized,
                   isStillAuthorized,
                   onBeforeExternalWrite,
                   onAfterExternalWrite
@@ -2646,18 +2698,16 @@ export class HautLibraryProvider {
             }
           }
         } catch (err) {
-          if (err?.code === "CONSENT_WITHDRAWN" || err?.code === "STORAGE_PERSISTENCE_FAILED") throw err;
+          if (isSchoolWriteBlocked(err)) throw err;
           if (err?.code === "SCHOOL_AUTH_EXPIRED") {
             try {
-              const freshAuth = await this.authenticateHautSession(
-                { ...credBundle, raw_token: "" },
-                binding
-              );
+              const freshAuth = await refreshSession({ ...credBundle, raw_token: "" });
               rawToken = freshAuth.rawToken;
               // 401 已明确拒绝本次请求；续期后在原有有限轮次内重新查询同一目标，
               // 不能刷新成功后因无占位/未开放标记而直接退出。未知提交仍在上层回查。
               continue;
             } catch (reauthErr) {
+              if (isSchoolWriteBlocked(reauthErr)) throw reauthErr;
               lastMsg = reauthErr?.message || lastMsg;
             }
           } else {
