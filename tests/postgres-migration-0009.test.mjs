@@ -123,5 +123,5 @@ recreated=$(psql -h /tmp -U postgres -Atc "SELECT count(*) FROM information_sche
 
 echo "PG_MIGRATION_0009_VERIFIED_OK"
 `;
-  verifyPostgresMigration(t, "0009", script);
+  return verifyPostgresMigration(t, "0009", script);
 });

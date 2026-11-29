@@ -174,5 +174,5 @@ for attempt in 1 2; do
 done
 printf '%s\n' 'PG_MIGRATION_0011_VERIFIED_OK'
 `;
-  verifyPostgresMigration(t, "0011", script);
+  return verifyPostgresMigration(t, "0011", script);
 });

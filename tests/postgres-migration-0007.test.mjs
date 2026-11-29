@@ -59,5 +59,5 @@ recreated=$(psql -h /tmp -U postgres -Atc "SELECT count(*) FROM information_sche
 [ "$recreated" = "10" ] || { echo "FAIL: recreated $recreated tables rather than 10"; exit 1; }
 echo "PG_MIGRATION_0007_VERIFIED_OK"
 `;
-  verifyPostgresMigration(t, "0007", script);
+  return verifyPostgresMigration(t, "0007", script);
 });

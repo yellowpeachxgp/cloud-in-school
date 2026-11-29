@@ -135,5 +135,5 @@ EOSQL
     [ "$RESTORED" = "DELETED|2026-11-10 04:00:00" ]
     echo "PG_MIGRATION_0004_VERIFIED_OK"
   `;
-  verifyPostgresMigration(t, "0004", pgVerifyScript, 30_000);
+  return verifyPostgresMigration(t, "0004", pgVerifyScript, 30_000);
 });

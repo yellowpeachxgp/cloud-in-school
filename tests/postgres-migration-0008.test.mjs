@@ -148,5 +148,5 @@ recreated=$(psql -h /tmp -U postgres -Atc "SELECT count(*) FROM campus_graph_pla
 
 echo "PG_MIGRATION_0008_VERIFIED_OK"
 `;
-  verifyPostgresMigration(t, "0008", script);
+  return verifyPostgresMigration(t, "0008", script);
 });
