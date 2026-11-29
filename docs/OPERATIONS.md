@@ -1,9 +1,9 @@
 # Campus Cloud Operations & Deployment Runbook
 
-## 1. Deployment Topology (`103.236.61.117`)
+## 1. Deployment Topology (`【已停用的历史后端地址】`)
 
 - Domestic Campus Cloud runs via Docker Compose (`docker-compose.yml`) bound to `127.0.0.1:18080` (API) and `127.0.0.1:18081` (Operations Console) behind OpenResty TLS reverse proxy (`campus.yellowpeachxgp.com`).
-- XPEACH SSO runs on `40.160.138.219` (`sso.xpeach.codes/t/acme`).
+- XPEACH SSO runs on `【已停用的历史公网入口】` (`sso.xpeach.codes/t/acme`).
 
 ## 2. Emergency School Kill-Switch
 

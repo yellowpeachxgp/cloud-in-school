@@ -3,8 +3,8 @@
 - **审计日期**: 2026-11-02
 - **审计范围**:
   1. Android 客户端 (`yellowpeachxgp/day-in-school`, Room v6, Android Keystore AES-256-GCM, WebView Navigation Guard, Parcel Hub OTP Blacklist, Plugin Host v2)
-  2. 国内 Campus Cloud 服务端 (`yellowpeachxgp/cloud-in-school`, `103.236.61.117`, `127.0.0.1:18180–18183`, OpenResty, PostgreSQL `cloud_in_school`)
-  3. XPEACH SSO 身份与钱包集成边界 (`40.160.138.219`, `https://sso.xpeach.codes/t/acme`, OIDC Confidential BFF + S256 PKCE, Zero-SSO-Change)
+  2. 国内 Campus Cloud 服务端 (`yellowpeachxgp/cloud-in-school`, `【已停用的历史后端地址】`, `127.0.0.1:18180–18183`, OpenResty, PostgreSQL `cloud_in_school`)
+  3. XPEACH SSO 身份与钱包集成边界 (`【已停用的历史公网入口】`, `https://sso.xpeach.codes/t/acme`, OIDC Confidential BFF + S256 PKCE, Zero-SSO-Change)
   4. 统一扩展插件生态 (`dis-extension/v2`, `dis-plugin/v2`, `dis-campus-plugin/v1`, Ed25519 Signature, Zip-Slip Guard, Sandboxed Command Broker)
 
 ---
@@ -20,15 +20,15 @@
 | **RT-FIN-01** | 钱包并发扣费与重试幂等 (`PAY-001..020`) | 针对同一已确认预约单并发发起 `100` 次扣款请求；模拟预约确认后余额不足；模拟超额退款与单人自批退款 | 1) `100` 并发下凭确定性幂等键 `dis:reservation:<orderUUID>:debit:v1` 精确只扣款 `1` 次 (`0.10 🍑`)<br>2) 预约确认后余额不足标记为 `PAYMENT_DUE`，绝不取消已成功的图书馆座位<br>3) 单人自批退款与超额退款均被拒绝 (`409 CONFLICT`) | Critical | **PASS** |
 | **RT-CRED-01** | 凭据加密、OTP 短信过滤与 DLP 脱敏 | 1) 检查数据库与日志是否出现明文校园密码、`CASTGC`、`JSESSIONID`、`Bearer` Token<br>2) 向 Parcel Hub 注入银行/登录验证码短信 `【工商银行】您的登录验证码为 384920` | 1) 校园凭据经 KMS AES-256-GCM 信封加密存储，仅在持有短期 `CredentialAccessPermit` 时内存解密；日志由 `redactSensitiveFields` 强制脱敏为 `[REDACTED]`<br>2) 验证码短信被 `OTP_BLACKLIST_KEYWORDS` 100% 过滤返回 `null` | High | **PASS** |
 | **RT-PLUG-01** | 插件签名绕过、篡改与 Zip-Slip 路径穿越 | 1) 安装包含 `../etc/passwd` 路径条目的插件包<br>2) 修改插件代码但保留原签名<br>3) 调用未在 Manifest 声明的权限或网络域名 | 1) 立即拦截并抛出 `400 PLUGIN_ARCHIVE_UNSAFE_PATH`<br>2) SHA-256 文件摘要与 Ed25519 签名校验失败 (`400 PLUGIN_SIGNATURE_INVALID`)<br>3) Broker 拒绝未声明权限 (`403 PLUGIN_PERMISSION_DENIED`) | High | **PASS** |
-| **RT-INFRA-01** | 主机端口暴露、进程权限与 Git 历史扫描 | 1) 扫描 `103.236.61.117` 监听端口与 systemd 进程权限<br>2) 扫描 `/etc/cloud-in-school/cloud.env` 权限<br>3) 扫描双仓库 Git 历史 | 1) `18180–18183` 仅绑定 `127.0.0.1`，全部以无登录权限账号 `discloud:discloud` 运行<br>2) `/etc/cloud-in-school/cloud.env` 权限为 `640 root:discloud`<br>3) `day-in-school` 与 `cloud-in-school` Git 历史零私钥、零明文密码、零 Cookie 泄露 | High | **PASS** |
+| **RT-INFRA-01** | 主机端口暴露、进程权限与 Git 历史扫描 | 1) 扫描 `【已停用的历史后端地址】` 监听端口与 systemd 进程权限<br>2) 扫描 `/etc/cloud-in-school/cloud.env` 权限<br>3) 扫描双仓库 Git 历史 | 1) `18180–18183` 仅绑定 `127.0.0.1`，全部以无登录权限账号 `discloud:discloud` 运行<br>2) `/etc/cloud-in-school/cloud.env` 权限为 `640 root:discloud`<br>3) `day-in-school` 与 `cloud-in-school` Git 历史零私钥、零明文密码、零 Cookie 泄露 | High | **PASS** |
 
 ---
 
 ## 二、审计发现与闭环修复记录
 
 1. **发现项 `AUD-01` (Low)**: `apps/console/src/main.mjs` 初版在独立启动时默认监听 `0.0.0.0`。
-   - **修复**: 修改为默认监听 `process.env.HOST || "127.0.0.1"` (Commit `e82ad61`)，并在 `103.236.61.117` 上由 `ss -tlnp` 实测确认为 `127.0.0.1:18181`。
-2. **发现项 `AUD-02` (Info)**: `103.236.61.117` 上 `18080` 端口已被既有 Mailcow 容器占用。
+   - **修复**: 修改为默认监听 `process.env.HOST || "127.0.0.1"` (Commit `e82ad61`)，并在 `【已停用的历史后端地址】` 上由 `ss -tlnp` 实测确认为 `127.0.0.1:18181`。
+2. **发现项 `AUD-02` (Info)**: `【已停用的历史后端地址】` 上 `18080` 端口已被既有 Mailcow 容器占用。
    - **修复**: 将 Campus Cloud 服务端口段迁移至 `127.0.0.1:18180–18183`，与既有生产服务完全隔离。
 
 ---
