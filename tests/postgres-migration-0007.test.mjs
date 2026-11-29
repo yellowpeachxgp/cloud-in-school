@@ -1,33 +1,8 @@
 import test from "node:test";
-import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import path from "node:path";
-import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
-
-function findLocalDockerWithPostgres() {
-  for (const bin of ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "docker"]) {
-    try {
-      const images = execFileSync(bin, ["images", "--format", "{{.Repository}}:{{.Tag}}"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000 });
-      if (images.split(/\r?\n/).includes("postgres:17-alpine")) return bin + "|postgres:17-alpine";
-      if (images.split(/\r?\n/).includes("postgres:15-alpine")) return bin + "|postgres:15-alpine";
-    } catch {}
-  }
-  return null;
-}
+import { verifyPostgresMigration } from "./helpers/postgres-migration.mjs";
 
 test("PostgreSQL migration 0007: CT-03 ledger/duty/repair invariants and repeatable up/down", (t) => {
-  const found = findLocalDockerWithPostgres();
-  if (!found) {
-    t.skip("Local offline postgres Docker image not available on this host");
-    return;
-  }
-  const [dockerBin, pgImage] = found.split("|");
-  const migrationsDir = path.join(REPO_ROOT, "packages/db/migrations");
   const script = String.raw`
-set -eu
-initdb -D /tmp/pgdata >/dev/null
-pg_ctl -D /tmp/pgdata -o "-k /tmp" -w start >/dev/null
-trap 'pg_ctl -D /tmp/pgdata -m immediate stop >/dev/null 2>&1 || true' EXIT
 psql -h /tmp -U postgres -v ON_ERROR_STOP=1 -f /migrations/0001_initial_campus_cloud.sql >/dev/null
 psql -h /tmp -U postgres -v ON_ERROR_STOP=1 -f /migrations/0005_community_groups.sql >/dev/null
 psql -h /tmp -U postgres -v ON_ERROR_STOP=1 -f /migrations/0007_ledger_dorm_collaboration.sql >/dev/null
@@ -84,6 +59,5 @@ recreated=$(psql -h /tmp -U postgres -Atc "SELECT count(*) FROM information_sche
 [ "$recreated" = "10" ] || { echo "FAIL: recreated $recreated tables rather than 10"; exit 1; }
 echo "PG_MIGRATION_0007_VERIFIED_OK"
 `;
-  const out = execFileSync(dockerBin, ["run", "--rm", "--network", "none", "--user", "postgres", "-v", migrationsDir + ":/migrations:ro", pgImage, "sh", "-c", script], { encoding: "utf8", timeout: 60_000 });
-  assert.ok(out.includes("PG_MIGRATION_0007_VERIFIED_OK"), "Unexpected PostgreSQL output: " + out);
+  verifyPostgresMigration(t, "0007", script);
 });

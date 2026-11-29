@@ -1,31 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
-
-function findLocalDockerWithPostgres17() {
-  const candidates = ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "docker"];
-  for (const bin of candidates) {
-    try {
-      const images = execFileSync(bin, ["images", "--format", "{{.Repository}}:{{.Tag}}"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-        timeout: 5_000
-      });
-      if (images.split(/\r?\n/).includes("postgres:17-alpine")) {
-        return bin;
-      }
-      if (images.split(/\r?\n/).includes("postgres:15-alpine")) {
-        return `${bin}|postgres:15-alpine`;
-      }
-    } catch {
-      // Try next candidate
-    }
-  }
-  return null;
-}
+import { verifyPostgresMigration } from "./helpers/postgres-migration.mjs";
 
 test("SQLite Real CHECK Enforcement: naive DELETED->DELETION_REQUESTED keeping deleted_at violates compound CHECK, while reversible audit-archive conversion satisfies it", () => {
   const db = new DatabaseSync(":memory:");
@@ -70,21 +46,8 @@ test("SQLite Real CHECK Enforcement: naive DELETED->DELETION_REQUESTED keeping d
   db.close();
 });
 
-test("PostgreSQL 17 Real Engine Integration (Item #4): 0001+0004 UP -> valid DELETED+deleted_at + compound CHECK -> prechecked 0004 DOWN block & confirmed reversible DOWN -> re-UP restoration", (t) => {
-  const found = findLocalDockerWithPostgres17();
-  if (!found) {
-    t.skip("Local offline postgres Docker image not available on this host");
-    return;
-  }
-  const [dockerBin, pgImage = "postgres:17-alpine"] = found.split("|");
-  const migrationsDir = path.join(REPO_ROOT, "packages/db/migrations");
-
+test("PostgreSQL 迁移 0004：真实约束、回滚阻断、可逆回滚和重新上行", (t) => {
   const pgVerifyScript = `
-    set -eu
-    initdb -D /tmp/pgdata >/dev/null
-    pg_ctl -D /tmp/pgdata -o "-k /tmp" -w start >/dev/null
-    trap 'pg_ctl -D /tmp/pgdata -m immediate stop >/dev/null 2>&1 || true' EXIT
-
     # 1. Create legacy 3-value public.cloud_users + compound CHECK + custom-named status check + separate audit.cloud_users schema
     psql -h /tmp -U postgres -v ON_ERROR_STOP=1 <<'EOSQL' >/dev/null
       CREATE SCHEMA audit;
@@ -170,26 +133,7 @@ EOSQL
     psql -h /tmp -U postgres -v ON_ERROR_STOP=1 -f /migrations/0004_cloud_users_status_check_forward.sql >/dev/null
     RESTORED=$(psql -h /tmp -U postgres -tAc "SELECT status || '|' || to_char(deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') FROM public.cloud_users WHERE id = '11111111-1111-1111-1111-111111111111';")
     [ "$RESTORED" = "DELETED|2026-11-10 04:00:00" ]
-    echo "PG17_VERIFIED_OK"
+    echo "PG_MIGRATION_0004_VERIFIED_OK"
   `;
-
-  const out = execFileSync(
-    dockerBin,
-    [
-      "run",
-      "--rm",
-      "--network",
-      "none",
-      "--user",
-      "postgres",
-      "-v",
-      `${migrationsDir}:/migrations:ro`,
-      pgImage,
-      "sh",
-      "-c",
-      pgVerifyScript
-    ],
-    { encoding: "utf8", timeout: 30_000 }
-  );
-  assert.ok(out.includes("PG17_VERIFIED_OK"), `Unexpected PostgreSQL output: ${out}`);
+  verifyPostgresMigration(t, "0004", pgVerifyScript, 30_000);
 });
