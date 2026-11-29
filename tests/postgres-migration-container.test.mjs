@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { inspect } from "node:util";
 import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
 import {
   postgresMigrationReceiptRoot,
@@ -24,7 +25,7 @@ async function containerExists(docker, id) {
     await runPostgresDockerCommand(docker, ["container", "inspect", "--format", "{{.Id}}", id]);
     return true;
   } catch (error) {
-    if (error.status === 1 && String(error.stderr).trimEnd().endsWith("No such container: " + id)) return false;
+    if (error.status === 1 && error.category === "not-found") return false;
     throw error;
   }
 }
@@ -90,7 +91,7 @@ test("PostgreSQL 迁移容器：创建回执缺失时按精确归属回收", asy
   }
   try {
     await assert.rejects(() => runPostgresMigrationContainer(runtime, version, "", { execute }),
-      /Docker create 未返回完整的容器 ID/);
+      (error) => error.phase === "create" && error.category === "invalid-response");
     assert.ok(createdId);
     assert.deepEqual(removedIds, [createdId]);
     assert.equal(await containerExists(runtime.docker, createdId), false);
@@ -100,32 +101,92 @@ test("PostgreSQL 迁移容器：创建回执缺失时按精确归属回收", asy
   }
 });
 
-test("PostgreSQL 迁移容器：创建结果不可确认时显式失败并保留收据", async (t) => {
+test("PostgreSQL 迁移容器：创建失败诊断脱敏并保留待核对收据", async (t) => {
   const runtime = { docker: "fixture-docker", image: "postgres:17-alpine" };
   const receiptRoot = fixtureFiles(t);
   const version = "unknown-create";
-  const lostResponse = new Error("模拟 Docker 创建命令结束时连接中断");
+  const syntheticMount = path.posix.join("/", "synthetic", "r0-3-private-mount");
+  const argvMarker = "r0-3-private-argv";
   let name;
-  function execute(_docker, args) {
+  function execute(_docker, args, options) {
     if (args[0] === "create") {
       name = args[args.indexOf("--name") + 1];
-      throw lostResponse;
+      return runPostgresDockerCommand(process.execPath, [
+        "--input-type=commonjs", "-e", "process.stderr.write(process.argv[1]); process.exit(42);",
+        syntheticMount, argvMarker
+      ], options);
     }
     assert.deepEqual(args.slice(0, 2), ["container", "inspect"]);
     assert.equal(args.at(-1), name);
-    throw new Error("模拟 Docker 查无容器");
+    throw new Error("模拟 Docker 查询异常 " + syntheticMount);
   }
   await assert.rejects(() => runPostgresMigrationContainer(runtime, version, "", { receiptRoot, execute }), (error) => {
     assert.ok(error instanceof AggregateError);
     assert.match(error.message, /迁移容器待核对/);
-    assert.equal(error.errors[0], lostResponse);
     assert.ok(error.message.includes("name=" + name));
+    const [create, lookup] = error.errors;
+    assert.equal(create.phase, "create");
+    assert.equal(create.status, 42);
+    assert.equal(create.category, "command-failed");
+    assert.equal(lookup.phase, "inspect");
+    assert.equal(lookup.status, null);
+    assert.equal(lookup.category, "command-failed");
+    const rendered = inspect(error, { showHidden: true, depth: 5 });
+    assert.ok(!rendered.includes(syntheticMount) && !rendered.includes(argvMarker) &&
+      !rendered.includes(process.execPath) && !rendered.includes(REPO_ROOT),
+    "容器错误泄漏命令、参数或绝对路径");
     return true;
   });
   const directory = path.join(receiptRoot, version);
   const entries = readdirSync(directory);
   assert.equal(entries.length, 1);
   assert.equal(JSON.parse(readFileSync(path.join(directory, entries[0]), "utf8")).name, name);
+});
+
+test("PostgreSQL 迁移容器：隔离清理的七天规则保留过期产物收据", async (t) => {
+  const campus = path.join(fixtureFiles(t), "campus");
+  const branch = path.join("test", "cis-r0-3-expiry");
+  const worktree = path.join(campus, "build", "cloud-in-school", branch);
+  const receiptRoot = postgresMigrationReceiptRoot(campus, worktree);
+  assert.ok(receiptRoot === path.join(campus, "artifacts", "cloud-in-school", branch, "postgres-migration-receipts"),
+    "收据应存放于当前分支产物目录");
+  const version = "expiry";
+  const runtime = { docker: "fixture-docker", image: "postgres:17-alpine" };
+  await assert.rejects(() => runPostgresMigrationContainer(runtime, version, "", {
+    receiptRoot,
+    execute(_docker, args) {
+      assert.ok(args[0] === "create" || args[0] === "container");
+      throw new Error("模拟 Docker 创建结果未确认");
+    }
+  }), /迁移容器待核对/);
+
+  const directory = path.join(receiptRoot, version);
+  const entries = readdirSync(directory);
+  assert.equal(entries.length, 1);
+  const receiptFile = path.join(directory, entries[0]);
+  const before = readFileSync(receiptFile, "utf8");
+  const oldDate = new Date(Date.now() - 9 * 86_400_000);
+  const gitFile = path.join(worktree, ".git");
+  const logDir = path.join(campus, "logs", "cloud-in-school", branch);
+  const logFile = path.join(logDir, "expired.log");
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(gitFile, "isolated worktree fixture");
+  writeFileSync(logFile, "isolated log fixture");
+  for (const file of [gitFile, logFile, receiptFile]) utimesSync(file, oldDate, oldDate);
+
+  // 仅给清理脚本传入新建的校园夹具根，隔离实际校园环境变量。
+  const output = await runPostgresDockerCommand("env", [
+    "-i", "PATH=" + process.env.PATH, "CIS_CAMPUS_ROOT=" + campus, "bash", path.join(REPO_ROOT, "tools/devbox/cis-clean")
+  ]);
+  assert.ok(output.includes("CIS_CLEAN_WORKTREES_REMOVED=1") && output.includes("CIS_CLEAN_LOGS_REMOVED=1"),
+    "默认清理应处理两个过期对照项");
+  assert.equal(existsSync(worktree), false);
+  assert.equal(existsSync(logFile), false);
+  assert.ok(existsSync(receiptFile), "待核对产物收据须跨过期清理保留");
+  assert.equal(readFileSync(receiptFile, "utf8"), before);
+  assert.equal(statSync(receiptFile).mode & 0o777, 0o600);
+  t.diagnostic("隔离过期清理移除工作树和日志各 1 项，九天前的产物收据保留");
 });
 
 test("PostgreSQL 迁移容器：不返回的进程有界失败，收据跨次确认迟到容器", async (t) => {
@@ -156,7 +217,7 @@ test("PostgreSQL 迁移容器：不返回的进程有界失败，收据跨次确
   }), (error) => {
     assert.match(error.message, /state=pending-verification/);
     assert.match(error.message, /收据=hung-create\//);
-    assert.equal(error.errors[0].code, "ETIMEDOUT");
+    assert.equal(error.errors[0].category, "deadline");
     return true;
   });
   const elapsedMs = Math.floor(performance.now() - startedAt);
@@ -218,6 +279,77 @@ test("PostgreSQL 迁移容器：不返回的进程有界失败，收据跨次确
   }
 });
 
+test("PostgreSQL 迁移容器：受控进程中止后按预写收据回收迟到容器", async (t) => {
+  const runtime = await postgresMigrationRuntime(t);
+  if (!runtime) return;
+  const version = "aborted-create";
+  const receiptRoot = postgresMigrationReceiptRoot();
+  const dispatch = path.join(fixtureFiles(t), "dispatch");
+  const worker = [
+    "import { writeFileSync } from 'node:fs';",
+    "const [moduleUrl, docker, image, version, dispatch] = process.argv.slice(1);",
+    "const { runPostgresDockerCommand, runPostgresMigrationContainer } = await import(moduleUrl);",
+    "await runPostgresMigrationContainer({ docker, image }, version, '', {",
+    "  execute(command, args, options) {",
+    "    if (args[0] !== 'create') return runPostgresDockerCommand(command, args, options);",
+    "    const name = args[args.indexOf('--name') + 1];",
+    "    const owner = args[args.indexOf('--label') + 1].split('=')[1];",
+    "    writeFileSync(dispatch, JSON.stringify({ name, owner }), { mode: 0o600, flush: true });",
+    "    process.kill(process.pid, 'SIGKILL');",
+    "  }",
+    "});"
+  ].join("\n");
+  await assert.rejects(() => runPostgresDockerCommand(process.execPath, [
+    "--input-type=module", "-e", worker, new URL("./helpers/postgres-migration.mjs", import.meta.url).href,
+    runtime.docker, runtime.image, version, dispatch
+  ], { deadlineMs: 10_000 }), (error) => error.status === null && error.category === "signalled");
+
+  assert.ok(existsSync(dispatch), "受控子进程须在中止前交出创建身份");
+  const { name, owner } = JSON.parse(readFileSync(dispatch, "utf8"));
+  const directory = path.join(receiptRoot, version);
+  const receiptFile = path.join(directory, owner + ".json");
+  assert.ok(existsSync(receiptFile), "中止的创建须保留预写收据");
+  const receipt = readFileSync(receiptFile, "utf8");
+  assert.deepEqual(JSON.parse(receipt), { name, owner, state: "pending-verification" });
+  assert.equal(statSync(receiptFile).mode & 0o777, 0o600);
+  await assert.rejects(() => runPostgresMigrationContainer(runtime, version, "", {
+    execute(docker, args, options) {
+      assert.deepEqual(args.slice(0, 2), ["container", "inspect"]);
+      assert.equal(args.at(-1), name);
+      return runPostgresDockerCommand(docker, args, options);
+    }
+  }), /迁移容器待核对/);
+  assert.equal(readFileSync(receiptFile, "utf8"), receipt);
+
+  // 用已交出的身份模拟服务端晚于调用进程中止才登记。
+  const lateId = (await runPostgresDockerCommand(runtime.docker, [
+    "create", "--pull=never", "--name", name, "--label", "cis.cloud-in-school.pg-migration-owner=" + owner,
+    "--network", "none", "--tmpfs", "/var/lib/postgresql/data", "--user", "postgres", runtime.image, "true"
+  ])).trim();
+  let nextId;
+  const removedIds = [];
+  try {
+    const output = await runPostgresMigrationContainer(runtime, version, "echo PG_ABORT_RECOVERED_OK", {
+      async execute(docker, args, options) {
+        const result = await runPostgresDockerCommand(docker, args, options);
+        if (args[0] === "create") nextId = result.trim();
+        if (args[0] === "rm") removedIds.push(args.at(-1));
+        return result;
+      }
+    });
+    assert.match(output, /PG_ABORT_RECOVERED_OK/);
+    assert.ok(nextId);
+    assert.deepEqual(removedIds, [lateId, nextId]);
+    assert.equal(await containerExists(runtime.docker, lateId), false);
+    assert.equal(await containerExists(runtime.docker, nextId), false);
+    assert.deepEqual(readdirSync(directory), []);
+    t.diagnostic("受控子进程中止后预写收据保留，迟到容器按完整 ID 回收");
+  } finally {
+    await removeFixture(runtime.docker, lateId);
+    await removeFixture(runtime.docker, nextId);
+  }
+});
+
 test("PostgreSQL 迁移容器：创建遇到同名冲突时保留归属标签不同的容器", async (t) => {
   const runtime = await postgresMigrationRuntime(t);
   if (!runtime) return;
@@ -234,7 +366,7 @@ test("PostgreSQL 迁移容器：创建遇到同名冲突时保留归属标签不
     if (args[0] === "start") {
       // 两次创建都经过收据流程。同名请求复用名称，由运行器分配独立归属标签。
       await assert.rejects(() => runPostgresMigrationContainer(runtime, version, "", { name: holderName }),
-        (error) => error.status === 1 && String(error.stderr).includes("already in use"));
+        (error) => error.status === 1 && error.category === "name-conflict");
       assert.equal(await containerExists(docker, holderId), true);
     }
     return runPostgresDockerCommand(docker, args, options);
@@ -274,7 +406,7 @@ test("PostgreSQL 迁移容器：无网络和主机端口，脚本非零退出后
   ].join("\n");
   try {
     await assert.rejects(() => runPostgresMigrationContainer(runtime, "script-failure", sqlScript, { execute }),
-      (error) => error.status === 17);
+      (error) => error.phase === "start" && error.status === 17 && error.category === "command-failed");
     assert.ok(createdId);
     assert.equal(await containerExists(runtime.docker, createdId), false);
   } finally {
