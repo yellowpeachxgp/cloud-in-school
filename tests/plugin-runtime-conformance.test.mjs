@@ -5,6 +5,10 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { REPO_ROOT, loadHostApiMatrix } from "../packages/contracts/src/index.mjs";
+import {
+  validateBarePluginManifestSchema,
+  validatePluginManifestContract
+} from "../contracts/validation/plugin-extension-v2.mjs";
 import { parsePluginHostApiV2 } from "../tools/contract-ci/contract-utils.mjs";
 import {
   SUPPORTED_UI_SLOTS,
@@ -14,7 +18,6 @@ import {
 import {
   RUNTIME_VALIDATION_CODES,
   runtimeHostApiEntry,
-  runtimeValidationCodeForSchemaIssue,
   validatePluginRuntimeSchema
 } from "../packages/plugin-sdk/src/runtime-contract.mjs";
 import { PLUGIN_INIT_TEMPLATES } from "../packages/plugin-sdk/src/templates.mjs";
@@ -46,20 +49,9 @@ function readFixtureText(fileName) {
   throw new Error("shared contract fixture is missing: " + fileName);
 }
 
-// 这两类限制由严格 JSON 解析器和运行时语义校验分别判定。
-const lexicalFailures = new Set([
-  "invalid-runtime_schema_invalid-duplicate-top-level-key.json",
-  "invalid-runtime_schema_invalid-overlong-number-literal.json"
-]);
-const semanticFailureCodes = new Set([
-  RUNTIME_VALIDATION_CODES.HOST_API_RANGE_INVALID,
-  RUNTIME_VALIDATION_CODES.HOST_API_OUT_OF_RANGE,
-  RUNTIME_VALIDATION_CODES.PATH_UNSAFE
-]);
-
-test("W6 契约：共享夹具逐件比对 Schema 结构与 SDK 最终错误码", () => {
+test("W6 契约：全部共享夹具逐件对照正式入口和 SDK 错误码", () => {
   const files = fixtureFiles();
-  assert.ok(files.length >= 58, "共享夹具数量不足：" + files.length);
+  assert.ok(files.length >= 72, "共享夹具缺失：" + files.length);
   assert.ok(files.some((file) => file.group === "valid"), "缺少正例");
   assert.ok(files.some((file) => file.group === "invalid"), "缺少反例");
 
@@ -67,22 +59,51 @@ test("W6 契约：共享夹具逐件比对 Schema 结构与 SDK 最终错误码"
     const expected = fixtureExpectation(name);
     assert.equal(group, expected.valid ? "valid" : "invalid", name);
     const manifestText = fs.readFileSync(path.join(FIXTURE_ROOT, group, name), "utf8");
-    const rejectsWithExpectedCode = (error) => error.detail?.runtime_validation_code === expected.code;
-
-    if (lexicalFailures.has(name)) {
-      assert.throws(() => parsePluginManifestJson(manifestText), rejectsWithExpectedCode, name);
-    } else {
-      const [firstIssue] = validatePluginRuntimeSchema(parsePluginManifestJson(manifestText));
-      const actualSchemaCode = firstIssue ? runtimeValidationCodeForSchemaIssue(firstIssue) : null;
-      const expectedSchemaCode = semanticFailureCodes.has(expected.code) ? null : expected.code;
-      assert.equal(actualSchemaCode, expectedSchemaCode, name + " 的 Schema 判定");
-    }
-    if (expected.valid) {
+    const verdict = validatePluginManifestContract(manifestText);
+    assert.deepEqual({ valid: verdict.valid, code: verdict.code }, expected, name);
+    if (verdict.valid) {
       assert.equal(validatePluginManifest(manifestText).plugin_id, "org.example.runtime-fixture", name);
     } else {
-      assert.throws(() => validatePluginManifest(manifestText), rejectsWithExpectedCode, name);
+      assert.throws(
+        () => validatePluginManifest(manifestText),
+        (error) => error.detail?.runtime_validation_code === verdict.code,
+        name
+      );
     }
   }
+});
+
+test("W6 契约：源词法和宿主版本由正式入口判定", () => {
+  const sources = [
+    "duplicate-top-level-key",
+    "decimal-integer-min-host-api",
+    "exponent-integer-min-host-api",
+    "overlong-number-literal",
+    "overlong-number-token-in-range"
+  ];
+  for (const file of sources) {
+    const text = readFixtureText("invalid-runtime_schema_invalid-" + file + ".json");
+    const verdict = validatePluginManifestContract(text);
+    assert.equal(verdict.phase, "json_source", file);
+  }
+  const text = readFixtureText("invalid-runtime_host_api_out_of_range-host-api-out-of-range.json");
+  const parsed = JSON.parse(text);
+  assert.deepEqual(validateBarePluginManifestSchema(parsed), []);
+  assert.equal(validatePluginManifestContract(text).phase, "host_api");
+  const options = { hostApiVersion: parsed.min_host_api };
+  assert.equal(validatePluginManifestContract(text, options).valid, true);
+  assert.equal(validatePluginManifest(text, options).plugin_id, "org.example.runtime-fixture");
+});
+
+test("W6 契约：继承属性不能满足 SDK 的必填字段", () => {
+  const value = JSON.parse(readFixtureText("valid-minimal.json"));
+  const { plugin_id: pluginId, ...otherFields } = value;
+  const inherited = Object.assign(Object.create({ plugin_id: pluginId }), otherFields);
+  assert.throws(
+    () => validatePluginManifest(inherited),
+    (error) => error.detail?.runtime_validation_code === RUNTIME_VALIDATION_CODES.SCHEMA_INVALID &&
+      error.detail?.missingProperty === "plugin_id"
+  );
 });
 
 test("W6-00 parity gaps: legacy enum, ECMAScript whitespace, integer caps, and strict lexical JSON", () => {
@@ -140,11 +161,12 @@ test("W6 契约：SDK 六个槽位及保留槽位逐项匹配权威矩阵", () =
 });
 
 test("W6 契约：旧版 SDK 清单适配后满足 v2 Schema", () => {
-  const legacy = validatePluginManifest({
-    schema_version: "dis-campus-plugin/v1",
-    package_id: "org.example.legacy-fixture",
-    school_name: "旧版测试包"
-  });
+  const fromHostApiFixture = JSON.parse(readFixtureText(
+    "invalid-runtime_schema_invalid-cloud-v1-with-draft-hostapi.json"
+  ));
+  const { hostApi, ...pureV1 } = fromHostApiFixture;
+  assert.ok(hostApi);
+  const legacy = validatePluginManifest(JSON.stringify(pureV1));
   assert.equal(legacy.schema_version, "dis-extension/v2");
   assert.equal(legacy.legacy_schema_version, "dis-campus-plugin/v1");
   assert.equal(legacy.plugin_id, "org.example.legacy-fixture");

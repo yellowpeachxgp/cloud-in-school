@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://campus.yellowpeachxgp.com/schemas/plugin-extension-v2.schema.json",
   "title": "Day in School dis-extension/v2 Plugin Manifest",
-  "description": "云端 SDK 与 Android 的 snake_case 插件清单结构。dis-plugin/v2 为兼容别名。旧版 dis-campus-plugin/v1 由原有适配器处理，适配后的清单可用 legacy_schema_version 标记来源。运行时在结构校验外还校验 JSON 源文本、当前宿主版本、产物路径和签名。",
+  "description": "云端 SDK 与 Android 的 snake_case 插件清单结构。dis-plugin/v2 为兼容别名。旧版清单由各宿主适配，适配后的清单可用 legacy_schema_version 标记来源。校验原始清单时还须执行 x-dis-validation 声明的规则。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -174,9 +174,7 @@
             "maxLength": 240
           },
           "artifact_path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 240
+            "$ref": "#/$defs/safe_relative_artifact_path"
           }
         }
       }
@@ -193,9 +191,7 @@
         ],
         "properties": {
           "path": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 240
+            "$ref": "#/$defs/safe_relative_artifact_path"
           },
           "sha256": {
             "type": "string",
@@ -234,6 +230,59 @@
           "maxLength": 128
         }
       }
+    }
+  },
+  "x-dis-validation": {
+    "entryPoint": "../validation/plugin-extension-v2.mjs",
+    "jsonSource": {
+      "rejectDuplicateKeys": true,
+      "maxNumberLiteralLength": 64,
+      "integerLiteralFields": {
+        "root": [
+          "min_host_api",
+          "max_host_api"
+        ],
+        "arrayItems": {
+          "entry_artifacts": [
+            "size_bytes"
+          ]
+        }
+      }
+    },
+    "hostApi": {
+      "minimumField": "min_host_api",
+      "maximumField": "max_host_api",
+      "defaultVersion": 2,
+      "requireOrderedRange": true,
+      "requireCurrentInRange": true
+    },
+    "legacyCloudInput": {
+      "schemaVersion": "dis-campus-plugin/v1",
+      "allowedFields": [
+        "schema_version",
+        "package_id",
+        "plugin_id",
+        "school_name",
+        "name",
+        "version",
+        "min_host_api",
+        "max_host_api",
+        "permissions",
+        "allowed_origins",
+        "ui_slots",
+        "commands",
+        "entry_artifacts",
+        "signature"
+      ]
+    }
+  },
+  "$defs": {
+    "safe_relative_artifact_path": {
+      "description": "包含非空白字符的相对产物路径。拒绝绝对路径、盘符、空字符和连续两个点。",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(?![/\\\\])(?![a-zA-Z]:)(?![\\s\\S]*\\.\\.)(?![\\s\\S]*\\u0000)[\\s\\S]*\\S[\\s\\S]*$"
     }
   }
 }

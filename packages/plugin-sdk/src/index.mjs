@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ContractError, DEFAULT_SCHOOL_ID, loadPermissionCatalog, parseJsonWithNumberLiterals } from "../../contracts/src/index.mjs";
+import { ContractError, DEFAULT_SCHOOL_ID, loadPermissionCatalog } from "../../contracts/src/index.mjs";
 import {
   canonicalizeJson,
   signPluginManifest,
@@ -9,9 +9,13 @@ import {
   sha256Hex
 } from "../../crypto/src/index.mjs";
 import {
+  legacyCloudProjectionIssue,
+  parsePluginManifestSource
+} from "../../../contracts/validation/plugin-extension-v2.mjs";
+import {
   RUNTIME_UI_SLOTS,
   RUNTIME_VALIDATION_CODES,
-  assertPluginRuntimeSchema,
+  assertPluginRuntimeContract,
   pluginManifestValidationError
 } from "./runtime-contract.mjs";
 
@@ -21,21 +25,10 @@ export const PLUGIN_PACKAGE_SECURITY_TRUSTED = "TRUSTED";
 export const PLUGIN_PACKAGE_SECURITY_COMPROMISED = "COMPROMISED";
 export const PLUGIN_INSTALLATION_QUARANTINED = "QUARANTINED";
 
-const PLUGIN_MANIFEST_JSON_PARSE_OPTIONS = Object.freeze({
-  rejectDuplicateKeys: true,
-  maxNumberLiteralLength: 64
-});
-
-/**
- * Parse plugin manifest source text with the same strict lexical boundaries as
- * Android's canonical JSON parser: duplicate object keys are rejected and any
- * number literal longer than 64 characters is rejected before validation.
- * Generic API JSON parsing remains intentionally unchanged; this strict mode is
- * scoped to plugin-manifest ingress.
- */
+// 保留源数字记号，同时拒绝重复键与过长数字记号。
 export function parsePluginManifestJson(jsonText) {
   try {
-    return parseJsonWithNumberLiterals(jsonText, PLUGIN_MANIFEST_JSON_PARSE_OPTIONS);
+    return parsePluginManifestSource(jsonText);
   } catch (error) {
     throw pluginManifestValidationError(
       RUNTIME_VALIDATION_CODES.SCHEMA_INVALID,
@@ -45,10 +38,19 @@ export function parsePluginManifestJson(jsonText) {
 }
 
 export function adaptLegacyCampusManifest(rawManifest) {
-  if (!rawManifest || typeof rawManifest !== "object") {
-    throw new ContractError("BAD_REQUEST", "Manifest must be an object");
+  if (!rawManifest || typeof rawManifest !== "object" || Array.isArray(rawManifest)) {
+    throw pluginManifestValidationError(RUNTIME_VALIDATION_CODES.SCHEMA_INVALID, "清单必须是 JSON 对象");
   }
-  if (rawManifest.schema_version === "dis-campus-plugin/v1") {
+  if (Object.hasOwn(rawManifest, "schema_version") && rawManifest.schema_version === "dis-campus-plugin/v1") {
+    const issue = legacyCloudProjectionIssue(rawManifest);
+    if (issue) {
+      throw pluginManifestValidationError(RUNTIME_VALIDATION_CODES.SCHEMA_INVALID, issue.message, {
+        schema_path: issue.path,
+        schema_keyword: issue.keyword
+      });
+    }
+    // 投影只读取清单自己的字段。
+    rawManifest = { ...rawManifest };
     return {
       schema_version: "dis-extension/v2",
       legacy_schema_version: "dis-campus-plugin/v1",
@@ -108,41 +110,10 @@ export function assertSafeRelativeArtifactPath(relPath) {
   return normalized;
 }
 
-function assertManifestArtifactPath(artifactPath) {
-  try {
-    assertSafeRelativeArtifactPath(artifactPath);
-  } catch (error) {
-    throw pluginManifestValidationError(
-      RUNTIME_VALIDATION_CODES.PATH_UNSAFE,
-      error.message,
-      { artifact_path: artifactPath }
-    );
-  }
-}
-
-export function validatePluginManifest(rawManifest, { hostApiVersion = 2 } = {}) {
+export function validatePluginManifest(rawManifest, { hostApiVersion } = {}) {
   const parsedInput = typeof rawManifest === "string" ? parsePluginManifestJson(rawManifest) : rawManifest;
   const manifest = adaptLegacyCampusManifest(parsedInput);
-
-  // 先按权威 Schema 校验清单结构，再检查宿主版本、权限和相对路径。
-  assertPluginRuntimeSchema(manifest);
-
-  const minHost = manifest.min_host_api;
-  const maxHost = manifest.max_host_api;
-  if (minHost > maxHost) {
-    throw pluginManifestValidationError(
-      RUNTIME_VALIDATION_CODES.HOST_API_RANGE_INVALID,
-      `Plugin host API range is inverted [${minHost}..${maxHost}]`,
-      { min_host_api: minHost, max_host_api: maxHost }
-    );
-  }
-  if (hostApiVersion < minHost || hostApiVersion > maxHost) {
-    throw pluginManifestValidationError(
-      RUNTIME_VALIDATION_CODES.HOST_API_OUT_OF_RANGE,
-      `Plugin requires host API [${minHost}..${maxHost}], current host is ${hostApiVersion}`,
-      { min_host_api: minHost, max_host_api: maxHost, current_host_api: hostApiVersion }
-    );
-  }
+  assertPluginRuntimeContract(manifest, hostApiVersion);
 
   // The runtime schema carries the current permission enum; this second check
   // keeps the SDK honest if the runtime schema and permission catalog drift.
@@ -173,23 +144,6 @@ export function validatePluginManifest(rawManifest, { hostApiVersion = 2 } = {})
         RUNTIME_VALIDATION_CODES.SLOT_UNKNOWN,
         `Unsupported UI extension slot '${slot.slot_id}'`,
         { slot_id: slot.slot_id, runtime_slots: [...SUPPORTED_UI_SLOTS] }
-      );
-    }
-  }
-
-  for (const command of manifest.commands) {
-    if (command.artifact_path !== undefined) {
-      assertManifestArtifactPath(command.artifact_path);
-    }
-  }
-
-  for (const art of manifest.entry_artifacts || []) {
-    assertManifestArtifactPath(art.path);
-    if (!/^[a-f0-9]{64}$/.test(art.sha256)) {
-      throw pluginManifestValidationError(
-        RUNTIME_VALIDATION_CODES.DIGEST_INVALID,
-        `Invalid lowercase sha256 digest declaration for ${art.path}`,
-        { artifact_path: art.path }
       );
     }
   }
@@ -1152,7 +1106,7 @@ export class PluginRegistryAndBroker {
         );
       }
       if (Object.keys(commandHandlers || {}).length > 0) {
-        this.commandHandlersByPackage.set(key, { ...commandHandlers });
+        this.commandHandlersByPackage.set(key, new Map(Object.entries(commandHandlers)));
       }
       return existingPackage.manifest;
     }
@@ -1200,7 +1154,7 @@ export class PluginRegistryAndBroker {
     };
     this.packages.set(key, record);
     if (Object.keys(commandHandlers || {}).length > 0) {
-      this.commandHandlersByPackage.set(key, { ...commandHandlers });
+      this.commandHandlersByPackage.set(key, new Map(Object.entries(commandHandlers)));
     }
 
     const list = this.versionsByPlugin.get(pluginId) || [];
@@ -1752,8 +1706,8 @@ export class PluginRegistryAndBroker {
       );
     }
 
-    const commandHandlers = this.commandHandlersByPackage.get(pluginPackageKey(pluginId, inst.active_version)) || {};
-    const handler = commandHandlers[commandName];
+    const commandHandlers = this.commandHandlersByPackage.get(pluginPackageKey(pluginId, inst.active_version));
+    const handler = commandHandlers?.get(commandName);
     if (cmdSpec.type && !DECLARATIVE_COMMAND_TYPES.has(cmdSpec.type)) {
       throw new ContractError(
         "PLUGIN_COMMAND_UNSUPPORTED",

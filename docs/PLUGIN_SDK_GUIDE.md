@@ -51,6 +51,8 @@
 
 清单源文本按 Android CanonicalJson 的严格词法边界解析：重复对象键拒绝，任何数字面量超过 64 个字符也拒绝。该严格模式只作用于插件清单入口（含 CLI 与 `loadPluginDirectory`），不改变通用 API JSON 请求体解析。
 
+正式入口 `validatePluginManifestContract` 在 `contracts/validation/plugin-extension-v2.mjs`，直接接收清单 JSON 文本，并读取 Schema 声明的 `x-dis-validation`。标准 Schema 校验结构及安全相对路径。重复键、数字记号和宿主版本区间由正式入口补齐。云端 v1 在适配前检查原始字段，混入 `hostApi` 或 `uiContributions` 时拒绝。两种校验在门禁中分别逐件出具判定。详见 [插件清单正式校验](../contracts/validation/README.md)。
+
 ## 3. 六个运行时 UI 槽位
 
 权威列表来自 `contracts/compatibility/host-api-matrix.yaml`；云端和 Android 各自打包同名运行时便利镜像，并在测试中逐项与契约矩阵比对。当前状态必须诚实区分「描述符可解析」与「宿主界面已渲染」：

@@ -698,6 +698,36 @@ test("AC-17: third-party commands are declarative, never echo payloads, and reje
   assert.equal(outsideResult.body.error.code, "PLUGIN_PERMISSION_DENIED");
 });
 
+test("W6 首审：宿主命令只查对应插件版本的显式处理器", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const session = createUserSession(app, "w6_explicit_handler_registry");
+  const keyPair = generateEd25519KeyPair();
+  const commandName = "toString";
+  const registered = "org.example.w6-explicit-handler";
+  const unregistered = "org.example.w6-no-matching-handler";
+  const missingRegistry = "org.example.w6-no-handler-registry";
+
+  for (const [pluginId, commandHandlers] of [
+    [registered, { [commandName]: () => ({ origin: "host" }) }],
+    [unregistered, { otherCommand: () => ({ origin: "other" }) }],
+    [missingRegistry, {}]
+  ]) {
+    const { manifest, artifactMap } = signedPlugin({ keyPair, pluginId, command: { name: commandName } });
+    app.pluginBroker.registerPluginPackage({
+      manifest, artifactMap, publicKeyBase64: keyPair.publicKeyBase64, commandHandlers
+    });
+    app.pluginBroker.installPluginForUser(session.user.id, pluginId);
+  }
+
+  const invoke = (pluginId) => app.pluginBroker.invokePluginCommand({
+    userId: session.user.id, pluginId, commandName
+  });
+  assert.deepEqual((await invoke(registered)).output, { origin: "host" });
+  for (const pluginId of [unregistered, missingRegistry]) {
+    await assert.rejects(() => invoke(pluginId), (error) => error.code === "PLUGIN_COMMAND_UNSUPPORTED");
+  }
+});
+
 test("AC-18: consecutive failures auto-disable only the failing plugin and admin kill switch is immediate", async () => {
   const app = createCampusCloudApp({ requireAdminAccess: false });
   const userSession = createUserSession(app, "w601a_failure_user");

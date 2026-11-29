@@ -2,6 +2,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  validateBarePluginManifestSchema,
+  validatePluginManifestContract
+} from "../../contracts/validation/plugin-extension-v2.mjs";
+import {
   CONTRACT_STATUSES,
   parseEndpointInventory,
   parseOpenApiOperations,
@@ -1100,18 +1104,50 @@ assert(fs.existsSync(validFixtureDir), "contracts/fixtures/plugins/valid must ex
 assert(fs.existsSync(invalidFixtureDir), "contracts/fixtures/plugins/invalid must exist");
 const validFixtures = fs.readdirSync(validFixtureDir).filter((name) => name.endsWith(".json"));
 const invalidFixtures = fs.readdirSync(invalidFixtureDir).filter((name) => name.endsWith(".json"));
-assert(validFixtures.length >= 10, "plugin contract fixtures must include at least 10 valid cases");
-assert(invalidFixtures.length >= 48, "plugin contract fixtures must include at least 48 invalid cases");
-for (const name of validFixtures) {
-  assert(name.startsWith("valid-"), "valid plugin fixture has invalid name prefix: " + name);
-}
-for (const name of invalidFixtures) {
-  assert(/^invalid-runtime_[a-z_]+-.+\.json$/.test(name), "invalid plugin fixture does not encode a runtime validation code: " + name);
-}
+assert(validFixtures.length >= 12, "插件契约缺少正例");
+assert(invalidFixtures.length >= 60, "插件契约缺少反例");
 assert(
   new Set([...validFixtures, ...invalidFixtures]).size === validFixtures.length + invalidFixtures.length,
-  "plugin fixture names must be unique across valid/invalid groups"
+  "共享夹具文件名必须唯一"
 );
+
+// 这份清单仅用于区分 bare Schema 的证据。正式入口对每个文件都必须给出预期结论。
+const bareSchemaAccepts = new Set([
+  "invalid-runtime_host_api_out_of_range-host-api-out-of-range.json",
+  "invalid-runtime_host_api_range_invalid-host-range-inverted.json",
+  "invalid-runtime_schema_invalid-duplicate-top-level-key.json",
+  "invalid-runtime_schema_invalid-decimal-integer-min-host-api.json",
+  "invalid-runtime_schema_invalid-exponent-integer-min-host-api.json",
+  "invalid-runtime_schema_invalid-overlong-number-token-in-range.json"
+]);
+for (const name of bareSchemaAccepts) {
+  assert(invalidFixtures.includes(name), "缺少验证 bare Schema 限制的反例 " + name);
+}
+
+for (const [dir, names, valid] of [
+  [validFixtureDir, validFixtures, true],
+  [invalidFixtureDir, invalidFixtures, false]
+]) {
+  for (const name of names.sort()) {
+    const invalidName = /^invalid-(runtime_[a-z_]+)-.+\.json$/.exec(name);
+    assert(valid ? name.startsWith("valid-") : invalidName, "夹具所在分组或错误码有误 " + name);
+    const expectedCode = valid ? null : invalidName[1];
+    const source = fs.readFileSync(path.join(dir, name), "utf8");
+    const verdict = validatePluginManifestContract(source);
+    assert(verdict.valid === valid && verdict.code === expectedCode,
+      name + " 的正式契约判定有误，预期 " + (expectedCode ?? "通过") + "，实得 " + (verdict.code ?? "通过"));
+
+    const bareAccepted = validateBarePluginManifestSchema(JSON.parse(source)).length === 0;
+    assert(bareAccepted === (valid || bareSchemaAccepts.has(name)), name + " 的 bare Schema 判定有误");
+    console.log("[PLUGIN-CONTRACT] " + name +
+      " bare=" + (bareAccepted ? "通过" : "拒绝") +
+      " 正式=" + (verdict.code ?? "通过") +
+      " 阶段=" + (verdict.phase ?? "通过"));
+  }
+}
+console.log("[PLUGIN-CONTRACT PASS] 共 " + (validFixtures.length + invalidFixtures.length) + " 个夹具，" +
+  validFixtures.length + " 个正例，" + invalidFixtures.length + " 个反例");
+
 assert(
   catalogErrorCodes.has("PLUGIN_COMMAND_UNSUPPORTED"),
   "error catalog must register PLUGIN_COMMAND_UNSUPPORTED"

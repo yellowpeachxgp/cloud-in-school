@@ -1,0 +1,10 @@
+{
+  "schema_version": "dis-campus-plugin/v1",
+  "package_id": "org.example.legacy-fixture",
+  "school_name": "\u65e7\u7248\u6d4b\u8bd5\u5305",
+  "version": "1.0.0",
+  "hostApi": {
+    "min": 1,
+    "max": 2
+  }
+}
