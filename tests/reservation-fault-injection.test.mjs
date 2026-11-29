@@ -6,9 +6,7 @@ import path from "node:path";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { HautLibraryProvider } from "../packages/school-spi/src/index.mjs";
 import { seedSyntheticSchoolAuthorization } from "./helpers/school-booking-authorization.mjs";
-
 async function setupBoundUser(app, nowMs) {
-  seedSyntheticSchoolAuthorization(app);
   const user = app.store.findOrCreateCloudUser({
     issuer: "https://sso.xpeach.codes/t/acme",
     subject: `sub_fault_${Math.random().toString(36).slice(2, 9)}`,
@@ -49,7 +47,7 @@ async function setupBoundUser(app, nowMs) {
     },
     nowMs
   });
-
+  seedSyntheticSchoolAuthorization(app);
   return { authHeaders, consentId, bindingId, cloudUserId: user.id };
 }
 
@@ -2385,7 +2383,6 @@ test("Fault Injection 19 (Cloud P1 #1 — Rebinding School Identity A->B->A Inva
       requireAdminAccess: false,
       storeOptions: { snapshotPath, requireDurableSnapshot: true }
     });
-
     seedSyntheticSchoolAuthorization(app);
     const user = app.store.findOrCreateCloudUser({
       issuer: "https://sso.xpeach.codes/t/acme",
@@ -2603,7 +2600,7 @@ test("Fault Injection 19 (Cloud P1 #1 — Rebinding School Identity A->B->A Inva
       "FIRE",
       Date.parse("2026-11-22T07:00:02+08:00")
     );
-    assert.equal(fireB.job.state, "CONFIRMED");
+    assert.equal(fireB.job.state, "CONFIRMED", fireB.job.last_error_code || undefined);
     assert.equal(addbookingCalls[addbookingCalls.length - 1].rawToken, "tok_live_student_B_refreshed_session_002");
     assert.ok(fireB.next_job_id, "Same-student multi-day rollover must succeed");
     assert.equal(app.store.reservationJobs.get(fireB.next_job_id).student_no, "20240002");

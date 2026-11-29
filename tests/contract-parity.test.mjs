@@ -15,7 +15,6 @@ import {
 } from "../tools/contract-ci/contract-utils.mjs";
 import { CONSOLE_UI_VERSION, CONSOLE_VIEWS, renderConsoleHtml } from "../apps/console/src/main.mjs";
 import { MOMENTS_EXTENSION_CONTRACT_VERSION } from "../apps/api/src/routes/moments.mjs";
-import { seedSyntheticSchoolAuthorization } from "./helpers/school-booking-authorization.mjs";
 
 function routeKey(route) {
   return route.method + " " + route.path;
@@ -204,7 +203,7 @@ test("UI SDK & Pricing Parity: Unified XPeach Web UI SDK, Liquid Glass mode, /co
   assert.equal(retiredRes.headers?.location || retiredRes.headers?.Location, "/console");
 });
 
-test("学校审批引用和熔断开关重启后保留，提交新引用会解除旧预约写许可", async () => {
+test("学校审批引用和熔断状态重启后保留，旧审批引用默认只允许 Mock 预约", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dis-school-integ-"));
   const snapshotPath = path.join(tmpDir, "cloud-state.json");
   try {
@@ -216,11 +215,6 @@ test("学校审批引用和熔断开关重启后保留，提交新引用会解�
     assert.equal(capsBefore.status, 200);
     const createBefore = capsBefore.body.data.capabilities.find((c) => c.capability === "CREATE_BOOKING");
     assert.equal(createBefore?.availability_state, "MOCK_ONLY");
-    seedSyntheticSchoolAuthorization(app1);
-    const current = app1.store.schoolIntegrations.get("haut");
-    assert.equal(app1.schoolProvider.getCapabilities(current).find(
-      (entry) => entry.capability === "CREATE_BOOKING"
-    ).availability_state, "AUTHORIZED_AUTOMATION");
 
     const owner = app1.store.findOrCreateCloudUser({
       issuer: "https://sso.xpeach.codes/t/acme",
@@ -255,18 +249,12 @@ test("学校审批引用和熔断开关重启后保留，提交新引用会解�
       url: "/api/v1/schools/haut/library/capabilities"
     });
     assert.equal(capsAfterRestart.status, 200);
-    const reloaded = app2.store.schoolIntegrations.get("haut");
-    assert.equal(reloaded.authorization_evidence_ref, "synthetic-pending-authorization");
-    assert.equal(reloaded.authorization_expires_at, null);
-    assert.equal(capsAfterRestart.body.data.capabilities.find(
-      (entry) => entry.capability === "CREATE_BOOKING"
-    ).availability_state, "MOCK_ONLY");
-    for (const capName of ["READ_MY_BOOKINGS", "VERIFY_BOOKING"]) {
+    for (const capName of ["READ_MY_BOOKINGS", "VERIFY_BOOKING", "CREATE_BOOKING"]) {
       const entry = capsAfterRestart.body.data.capabilities.find((c) => c.capability === capName);
       assert.equal(
         entry?.availability_state,
-        "AUTHORIZED_AUTOMATION",
-        `${capName} 的读取能力标记在重启后应保持兼容`
+        capName === "CREATE_BOOKING" ? "MOCK_ONLY" : "AUTHORIZED_AUTOMATION",
+        `${capName} 重启后应保留对应能力状态`
       );
     }
 

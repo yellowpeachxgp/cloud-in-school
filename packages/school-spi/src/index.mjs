@@ -2233,7 +2233,7 @@ export class HautLibraryProvider {
       const authorizationDigest = schoolBookingAuthorizationDigest(schoolIntegration, {
         schoolId: this.schoolId,
         providerId: this.providerId,
-        nowMs: Math.max(nowInstant.getTime(), Date.now())
+        nowMs: Math.max(new Date(nowInstant).getTime(), Date.now())
       });
       if (
         typeof assertLiveWriteAuthorized !== "function" ||

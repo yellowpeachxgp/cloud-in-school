@@ -8,7 +8,6 @@ import { HautLibraryProvider } from '../packages/school-spi/src/index.mjs';
 import { DeterministicMockSchoolBackend } from '../apps/mock-school/src/main.mjs';
 import { scanDueScheduleEvents } from '../apps/scheduler/src/main.mjs';
 import { seedSyntheticSchoolAuthorization } from './helpers/school-booking-authorization.mjs';
-
 const scenarioNames = { CONFIRM: '确认成功', TIMEOUT_AMBIGUOUS: '超时后权威回查', LIVE_ADAPTER: '实际学校接口适配层', LIVE_EXPIRED_AT_FIRE: '执行瞬间登录失效', LIVE_COLD_EXPIRED_DURING_QUERY: '未能预热且查询中登录失效' };
 
 for (const mode of ['CONFIRM', 'TIMEOUT_AMBIGUOUS', 'LIVE_ADAPTER', 'LIVE_EXPIRED_AT_FIRE', 'LIVE_COLD_EXPIRED_DURING_QUERY']) {

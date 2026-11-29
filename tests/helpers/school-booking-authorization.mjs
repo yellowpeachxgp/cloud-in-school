@@ -28,5 +28,5 @@ export function syntheticProviderWriteContext(job, plan) {
     providerId: "school.haut.library",
     nowMs: Date.now()
   });
-  return { job, plan, schoolIntegration, assertLiveWriteAuthorized() {} };
+  return { schoolIntegration, assertLiveWriteAuthorized() {} };
 }

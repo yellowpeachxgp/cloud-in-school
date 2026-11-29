@@ -2,11 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { DeterministicMockSchoolBackend } from "../apps/mock-school/src/main.mjs";
-import {
-  seedSyntheticSchoolAuthorization,
-  syntheticProviderWriteContext
-} from "./helpers/school-booking-authorization.mjs";
-
+import { seedSyntheticSchoolAuthorization, syntheticProviderWriteContext } from "./helpers/school-booking-authorization.mjs";
 function setupBoundUser(app, nowMs) {
   const user = app.store.findOrCreateCloudUser({
     issuer: "https://sso.xpeach.codes/t/acme",
@@ -436,8 +432,10 @@ test("HautLibraryProvider: Stops immediately on readback failure (never writes c
   };
 
   const res1 = await provider.executeMockOrAuthorizedCreate({
-    ...syntheticProviderWriteContext(job, plan),
+    job,
+    plan,
     binding,
+    ...syntheticProviderWriteContext(job, plan),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z") // 08:05:00 CST
   });
@@ -471,8 +469,10 @@ test("HautLibraryProvider: Stops immediately on readback failure (never writes c
   };
 
   const res2 = await provider.executeMockOrAuthorizedCreate({
-    ...syntheticProviderWriteContext(job, plan),
+    job,
+    plan,
     binding,
+    ...syntheticProviderWriteContext(job, plan),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z")
   });
@@ -674,8 +674,10 @@ test("P2 Regression: Plan slot_window (14:00-18:00) overrides school open hours 
   };
 
   const execFullDay = await provider.executeMockOrAuthorizedCreate({
-    ...syntheticProviderWriteContext(job1418, plan1418),
+    job: job1418,
+    plan: plan1418,
     binding,
+    ...syntheticProviderWriteContext(job1418, plan1418),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z")
   });
@@ -1076,11 +1078,10 @@ test("High-Risk Regression: Same binding_id/consent_id snapshot omitting auth_ve
 test("P1 Race Regression: Concurrent revocation during in-flight query blocks addbooking write and preserves CANCELLED state (never overwritten with RESULT_UNKNOWN)", async () => {
   const { createCampusCloudApp } = await import("../apps/api/src/app.mjs");
   const app = createCampusCloudApp({ requireAdminAccess: false });
-  seedSyntheticSchoolAuthorization(app);
   const createMs = Date.parse("2026-11-10T06:00:00+08:00");
   const { authHeaders: userHeaders } = setupBoundUser(app, createMs);
   const fakeJwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIyMzEwNDAxMDA4ODgifQ.signature_long_enough_for_live_cred_check";
-
+  seedSyntheticSchoolAuthorization(app);
   const cRes = await app.inject({
     method: "POST",
     url: "/api/v1/me/consents",

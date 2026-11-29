@@ -765,6 +765,7 @@ export class TripleScheduleEngine {
           ) {
             return;
           }
+          const credentialRef = binding.credential_ref;
           const decrypted = this._decryptBindingCredential(job, binding, Date.now());
           const prewarmRes = await this.schoolProvider.prewarmJobTargetSeats({
             job,
@@ -784,7 +785,8 @@ export class TripleScheduleEngine {
               prewarmRes.auth,
               decrypted,
               Date.now(),
-              prewarmAuthVer
+              prewarmAuthVer,
+              credentialRef
             );
           }
           if (prewarmRes?.prewarmed) {
@@ -895,13 +897,16 @@ export class TripleScheduleEngine {
     authResult,
     oldSecret,
     nowMs = Date.now(),
-    expectedAuthVersion = null
+    expectedAuthVersion = null,
+    expectedCredentialRef = null
   ) {
     if (!binding || !authResult?.rawToken) return false;
     const liveBind = this.store.schoolBindings?.get?.(binding.id) || binding;
     if (!liveBind || liveBind.revoked_at || liveBind.status === "REVOKED") {
       return false;
     }
+    // 较早启动的预热、复检或提交回查不能覆盖后来完成的同学号续签。
+    if (expectedCredentialRef !== null && liveBind.credential_ref !== expectedCredentialRef) return false;
     const liveUser = this.store.users?.get?.(liveBind.cloud_user_id) || null;
     if (liveUser && liveUser.status && liveUser.status !== "ACTIVE") {
       return false;
@@ -1479,6 +1484,7 @@ export class TripleScheduleEngine {
           // Proceed if wallet check encounters transient network issue
         }
         if (binding.credential_ref && typeof this.schoolProvider.parseCredentialBundle === "function") {
+          const credentialRef = binding.credential_ref;
           let decrypted = null;
           try {
             decrypted = this._decryptBindingCredential(job, binding, nowMs);
@@ -1521,7 +1527,8 @@ export class TripleScheduleEngine {
                     prewarmRes.auth,
                     decrypted,
                     nowMs,
-                    job.auth_version
+                    job.auth_version,
+                    credentialRef
                   );
                 }
                 if (
@@ -1546,7 +1553,8 @@ export class TripleScheduleEngine {
                   authRes,
                   decrypted,
                   nowMs,
-                  job.auth_version
+                  job.auth_version,
+                  credentialRef
                 );
               }
             } catch {
@@ -1582,6 +1590,7 @@ export class TripleScheduleEngine {
           return { job, event };
         }
         if (binding.credential_ref && typeof this.schoolProvider.parseCredentialBundle === "function") {
+          const credentialRef = binding.credential_ref;
           let decrypted = null;
           try {
             decrypted = this._decryptBindingCredential(job, binding, nowMs);
@@ -1618,7 +1627,8 @@ export class TripleScheduleEngine {
                     prewarmRes.auth,
                     decrypted,
                     nowMs,
-                    job.auth_version
+                    job.auth_version,
+                    credentialRef
                   );
                 }
                 if (
@@ -1643,7 +1653,8 @@ export class TripleScheduleEngine {
                   authRes,
                   decrypted,
                   nowMs,
-                  job.auth_version
+                  job.auth_version,
+                  credentialRef
                 );
               }
             } catch (err) {
@@ -1682,6 +1693,8 @@ export class TripleScheduleEngine {
         if (liveSchoolIntegration?.kill_switch === true) {
           return this._abortJobForKillSwitch(job, event, nowMs);
         }
+        const credentialRef = binding.credential_ref;
+        const credentialAtStart = this.store.encryptedCredentials.get(credentialRef);
         let decryptedSecret;
         try {
           decryptedSecret = this._decryptBindingCredential(job, binding, nowMs);
@@ -1781,7 +1794,6 @@ export class TripleScheduleEngine {
           }
         };
 
-        const credentialRef = binding.credential_ref;
         const planGeneration = plan.generation;
         const consentPolicyVersion = consent.policy_version;
         const assertLiveWriteAuthorized = () => {
@@ -1830,6 +1842,7 @@ export class TripleScheduleEngine {
             !consent.scope_list.includes("LIBRARY_SEAT_RESERVATION") ||
             !consent.scope_list.includes("CREDENTIAL_ESCROW") ||
             !credential ||
+            credential !== credentialAtStart ||
             credential.revoked_at ||
             credential.binding_id !== binding.id ||
             credential.school_id !== job.school_id ||
@@ -1843,13 +1856,10 @@ export class TripleScheduleEngine {
         let hasUnresolvedInFlightWrite = false;
         let activeAttempt = null;
         let dispatchBeforeIntent = null;
+        let assertDispatchAuthorized = assertStillAuthorized;
 
         const onBeforeExternalWrite = async (targetInfo = {}) => {
-          // Kill-switch MUST be re-checked immediately before persisting the
-          // dispatch intent (and again inside assertStillAuthorized right
-          // before the provider issues the actual write).
-          assertKillSwitchOff();
-          assertStillAuthorized();
+          assertDispatchAuthorized();
           const attempt = this.store.createReservationAttempt({
             job_id: job.id,
             plan_id: job.plan_id,
@@ -1957,7 +1967,8 @@ export class TripleScheduleEngine {
           if (
             !this.schoolProvider.mockBackend &&
             this.schoolProvider.parseCredentialBundle?.(decryptedSecret, binding)?.isLiveCredential !== false
-          ) assertLiveWriteAuthorized();
+          ) assertDispatchAuthorized = assertLiveWriteAuthorized;
+          assertDispatchAuthorized();
           submitRes = await this.schoolProvider.executeMockOrAuthorizedCreate({
             job,
             plan,
@@ -1966,7 +1977,7 @@ export class TripleScheduleEngine {
             decryptedSecret,
             nowInstant: new Date(nowMs),
             allowDateFallbackToToday: Boolean(options.allowDateFallbackToToday),
-            assertStillAuthorized,
+            assertStillAuthorized: assertDispatchAuthorized,
             assertLiveWriteAuthorized,
             isStillAuthorized,
             onBeforeExternalWrite,
@@ -2033,7 +2044,9 @@ export class TripleScheduleEngine {
             binding,
             { rawToken: submitRes.rawToken },
             decryptedSecret,
-            nowMs
+            nowMs,
+            job.auth_version,
+            credentialRef
           );
         }
 

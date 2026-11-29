@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { scanDueScheduleEvents } from "../apps/scheduler/src/main.mjs";
+import { ContractError } from "../packages/contracts/src/index.mjs";
 import { HautLibraryProvider } from "../packages/school-spi/src/index.mjs";
 import {
   syntheticProviderWriteContext,
@@ -20,7 +22,7 @@ async function prepareBooking(t, integration, extraPlan = {}) {
   const schoolProvider = new HautLibraryProvider({ allowSandboxFallback: false });
   t.mock.method(schoolProvider, "parseCredentialBundle", () => ({
     isLiveCredential: true,
-    raw_token: "synthetic-school-session"
+    raw_token: randomUUID()
   }));
   const prewarm = t.mock.method(schoolProvider, "prewarmJobTargetSeats", async () => null);
   t.mock.method(schoolProvider, "fetchActiveBookings", async () => []);
@@ -57,7 +59,7 @@ async function prepareBooking(t, integration, extraPlan = {}) {
   assert.equal(binding.status, 201);
   const bindingId = binding.body.data.id;
   const complete = await post(`/api/v1/school-bindings/${bindingId}/complete`, {
-    consent_id: consentId, delegated_secret: "synthetic-delegation"
+    consent_id: consentId, delegated_secret: randomUUID()
   });
   assert.equal(complete.status, 200);
   const created = await post("/api/v1/reservation-plans", {
@@ -163,6 +165,9 @@ test("W0-11 初检和复检后撤权、授权到期或变更同意范围时，FI
     ["撤销托管凭据授权范围", ({ consent }) => {
       consent.scope_list = ["LIBRARY_SEAT_RESERVATION"];
     }, null],
+    ["计划引用的策略版本变化", ({ plan }) => {
+      plan.policy_version = "synthetic-older-policy";
+    }, "SCHOOL_PERMISSION_REQUIRED"],
     ["校园账号绑定实体变更", ({ app, binding }) => {
       app.store.schoolBindings.set(binding.id, { ...binding, student_no: "2030000102" });
     }, null]
@@ -221,11 +226,57 @@ test("W0-11 School SPI 缺少当次授权校验时，即使有学校记录也拒
     schoolProvider.executeMockOrAuthorizedCreate({
       ...syntheticProviderWriteContext(job, plan),
       assertLiveWriteAuthorized: undefined,
+      job,
+      plan,
       binding,
       nowInstant: new Date(fireAt)
     }),
     { code: "SCHOOL_PERMISSION_REQUIRED" }
   );
   assert.equal(candidate.mock.callCount(), 0);
+  expectNoSchoolWrite(fixture);
+});
+
+test("W0-11 会话更新期间撤销学校授权，候选座位重试不再派发", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const { app, job, schoolProvider, write, outbound } = fixture;
+  write.mock.mockImplementation(async () => {
+    throw new ContractError("SCHOOL_AUTH_EXPIRED", "合成适配器拒绝旧会话");
+  });
+  const reauthenticate = t.mock.method(schoolProvider, "authenticateHautSession", async () => {
+    app.store.schoolIntegrations.get("haut").authorization_evidence_ref = null;
+    return { rawToken: randomUUID() };
+  });
+
+  await fixture.runFire();
+  await fixture.runFire(fireAt + 1_000);
+  assert.equal(job.last_error_code, "SCHOOL_PERMISSION_REQUIRED");
+  assert.equal(reauthenticate.mock.callCount(), 1);
+  assert.equal(write.mock.callCount(), 1, "许可撤销之后的写入次数应为 0");
+  assert.equal(outbound.mock.callCount(), 0);
+  assert.equal(app.store.reservationOrders.size, 0);
+});
+
+test("W0-11 审批登记覆盖引用时，原学校许可仍不能用于旧计划", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const { app } = fixture;
+  const owner = app.store.findOrCreateCloudUser({
+    issuer: "https://test.invalid", subject: "synthetic-booking-admin", role: "owner"
+  });
+  const session = app.identity.issueDeviceSession(owner, "合成审批设备");
+  const approval = await app.inject({
+    method: "POST",
+    url: "/api/v1/admin/schools/haut/authorization-approval",
+    headers: { authorization: `Bearer ${session.access_token}` },
+    body: {
+      authorization_evidence_ref: "synthetic-unverified-evidence",
+      secondary_approver_ref: "synthetic-new-reviewer"
+    }
+  });
+  assert.equal(approval.status, 200);
+  assert.equal(app.store.schoolIntegrations.get("haut").authorization_expires_at, null);
+  await fixture.runFire();
+  assert.equal(fixture.job.last_error_code, "SCHOOL_PERMISSION_REQUIRED");
+  assert.equal(fixture.providerEntry.mock.callCount(), 0);
   expectNoSchoolWrite(fixture);
 });
