@@ -117,12 +117,18 @@ export function createMeRoutes(ctx) {
   } = ctx;
 
   return [
-  route("GET", "/api/v1/me", "getMyProfile", "bearer", async ({ auth }) => {
+  route("GET", "/api/v1/me", "getMyProfile", "bearer", async ({ auth, query, nowMs }) => {
+    const includePrecondition = query.get("include_logout_all_precondition");
+    if (includePrecondition !== null && includePrecondition !== "false" && includePrecondition !== "true") {
+      throw new ContractError("BAD_REQUEST", "include_logout_all_precondition 必须是布尔值");
+    }
+    const precondition = includePrecondition === "true" ? identity.readLogoutAllPrecondition(auth, nowMs) : null;
     const user = store.users.get(auth.cloudUserId);
     const wallet = await financeService.getWalletSnapshot(auth.cloudUserId);
     return {
       status: 200,
       code: "PROFILE_OK",
+      ...(precondition ? { headers: { "cache-control": "no-store" } } : {}),
       data: {
         cloud_user_id: user.id,
         sso_issuer: user.issuer,
@@ -139,7 +145,8 @@ export function createMeRoutes(ctx) {
         peach_used_formatted: wallet.peach_used_formatted,
         peach_wallet: user.peach_wallet || null,
         roles: auth.roles,
-        status: user.status
+        status: user.status,
+        ...(precondition ? { logout_all_precondition: precondition } : {})
       }
     };
   }),

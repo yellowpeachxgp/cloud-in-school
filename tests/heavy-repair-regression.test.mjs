@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { DeterministicMockSchoolBackend } from "../apps/mock-school/src/main.mjs";
 import {
@@ -114,6 +117,198 @@ test("REPAIR-1: web logout revokes sessions only; explicit unlink still halts; b
   assert.equal(bindObj.status, "REVOKED", "explicit unlink must revoke binding");
   const unlinkAudit = [...app.store.auditEvents].reverse().find((e) => e.action === "REVOKE_ALL_USER_SESSIONS");
   assert.equal(unlinkAudit.detail.unlink_xpeach, true);
+});
+
+function logoutStateFingerprint(store) {
+  const fields = [
+    "users", "deviceSessions", "schoolBindings", "encryptedCredentials", "consents",
+    "reservationPlans", "reservationJobs", "scheduleEvents", "schoolReservations", "syncUserStates"
+  ];
+  const state = fields.map((field) => [...store[field]]);
+  state.push(store.auditEvents.filter((event) => [
+    "REVOKE_SESSION_FAMILY", "REVOKE_ALL_USER_SESSIONS", "HALT_ALL_PLANS_AND_BINDINGS"
+  ].includes(event.action)));
+  return crypto.createHash("sha256").update(JSON.stringify(state)).digest("hex");
+}
+
+async function readLogoutPrecondition(app, headers, nowMs) {
+  const profile = await app.inject({
+    method: "GET", url: "/api/v1/me?include_logout_all_precondition=true", headers, nowMs
+  });
+  assert.equal(profile.status, 200);
+  assert.equal(profile.headers["cache-control"], "no-store");
+  const precondition = profile.body.data.logout_all_precondition;
+  assert.equal(typeof precondition === "string" && /^[a-f0-9]{64}$/.test(precondition), true);
+  return precondition;
+}
+
+test("W0-11 受保护的普通换号只退出已确认的设备家族", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const nowMs = Date.parse("2026-11-15T09:00:00+08:00");
+  const { user, session, authHeaders } = setupBoundUser(app, nowMs);
+  const { binding, plan } = await bindAndPlan(app, { authHeaders }, nowMs, { targetDate: "2026-11-15" });
+  const newer = app.identity.issueDeviceSession(user, "第二个合成设备会话", null, 1, nowMs + 1, "MOBILE_APP");
+  const newerHeaders = { authorization: `Bearer ${newer.access_token}` };
+  const body = { expected_family_id: session.family_id };
+  const before = logoutStateFingerprint(app.store);
+  const differentFamily = await app.inject({
+    method: "POST", url: "/api/v1/auth/logout", headers: newerHeaders, body, nowMs: nowMs + 2
+  });
+  assert.equal(differentFamily.status, 409);
+  assert.equal(differentFamily.body.error.code, "CONFLICT");
+  assert.equal(logoutStateFingerprint(app.store), before);
+
+  const scoped = await app.inject({
+    method: "POST", url: "/api/v1/auth/logout", headers: authHeaders, body, nowMs: nowMs + 3
+  });
+  assert.equal(scoped.status, 200);
+  assert.equal(scoped.body.code, "LOGGED_OUT");
+  assert.equal(scoped.body.data.family_id, session.family_id);
+  assert.ok([...app.store.deviceSessions.values()].find((row) => row.family_id === session.family_id).revoked_at);
+  assert.equal((await app.inject({ method: "GET", url: "/api/v1/me", headers: newerHeaders, nowMs: nowMs + 4 })).status, 200);
+  assert.equal(app.store.schoolBindings.get(binding.id).revoked_at, null);
+  assert.equal(app.store.reservationPlans.get(plan.id).enabled, true);
+});
+
+test("W0-11 轮换后的旧世代无法完成受保护退出", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const nowMs = Date.parse("2026-11-15T09:00:00+08:00");
+  const { session, authHeaders } = setupBoundUser(app, nowMs);
+  const beforeRotation = await readLogoutPrecondition(app, authHeaders, nowMs);
+  const rotation = await app.inject({
+    method: "POST", url: "/api/v1/auth/refresh", body: { refresh_token: session.refresh_token }, nowMs: nowMs + 1
+  });
+  assert.equal(rotation.status, 200);
+  const rotatedHeaders = { authorization: `Bearer ${rotation.body.data.access_token}` };
+  const before = logoutStateFingerprint(app.store);
+  for (const [url, body] of [
+    ["/api/v1/auth/logout", { expected_family_id: session.family_id }],
+    ["/api/v1/auth/logout-all", { logout_all_precondition: beforeRotation, unlink_xpeach: true }]
+  ]) {
+    const obsolete = await app.inject({ method: "POST", url, headers: authHeaders, body, nowMs: nowMs + 2 });
+    assert.equal(obsolete.status, 401);
+    assert.equal(obsolete.body.error.code, "CLOUD_AUTH_REQUIRED");
+    assert.equal(logoutStateFingerprint(app.store), before);
+  }
+  const adopted = await app.inject({
+    method: "POST", url: "/api/v1/auth/logout-all", headers: rotatedHeaders,
+    body: { logout_all_precondition: beforeRotation, unlink_xpeach: true }, nowMs: nowMs + 3
+  });
+  assert.equal(adopted.status, 409);
+  assert.equal(adopted.body.error.code, "CONFLICT");
+  assert.equal(logoutStateFingerprint(app.store), before);
+  const latest = await app.inject({
+    method: "POST", url: "/api/v1/auth/logout", headers: rotatedHeaders,
+    body: { expected_family_id: session.family_id }, nowMs: nowMs + 4
+  });
+  assert.equal(latest.status, 200);
+});
+
+test("W0-11 全局退出前置条件覆盖新会话、同绑定续签和计划世代", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false });
+  const nowMs = Date.parse("2026-11-15T09:00:00+08:00");
+  const { user, authHeaders } = setupBoundUser(app, nowMs);
+  const { binding, plan } = await bindAndPlan(app, { authHeaders }, nowMs, { targetDate: "2026-11-15" });
+
+  async function assertStateConflict(precondition, time) {
+    const before = logoutStateFingerprint(app.store);
+    const response = await app.inject({
+      method: "POST", url: "/api/v1/auth/logout-all", headers: authHeaders, nowMs: time,
+      body: { logout_all_precondition: precondition, unlink_xpeach: true }
+    });
+    assert.equal(response.status, 409);
+    assert.equal(response.body.error.code, "CONFLICT");
+    assert.equal(logoutStateFingerprint(app.store), before);
+  }
+
+  const defaultProfile = await app.inject({ method: "GET", url: "/api/v1/me", headers: authHeaders, nowMs });
+  assert.equal(defaultProfile.status, 200);
+  assert.equal(Object.hasOwn(defaultProfile.body.data, "logout_all_precondition"), false);
+  const initial = await readLogoutPrecondition(app, authHeaders, nowMs + 1);
+  app.identity.issueDeviceSession(user, "另一台合成设备", null, 1, nowMs + 2, "MOBILE_APP");
+  await assertStateConflict(initial, nowMs + 3);
+
+  const beforeRenewal = await readLogoutPrecondition(app, authHeaders, nowMs + 4);
+  const liveBinding = app.store.schoolBindings.get(binding.id);
+  const oldCredential = liveBinding.credential_ref;
+  const bindingVersion = liveBinding.auth_version;
+  const renewal = await app.inject({
+    method: "POST", url: `/api/v1/school-bindings/${binding.id}/complete`, headers: authHeaders, nowMs: nowMs + 5
+  });
+  assert.equal(renewal.status, 200);
+  assert.equal(liveBinding.auth_version, bindingVersion);
+  assert.notEqual(liveBinding.credential_ref, oldCredential);
+  await assertStateConflict(beforeRenewal, nowMs + 6);
+
+  const beforePlanChange = await readLogoutPrecondition(app, authHeaders, nowMs + 7);
+  const currentPlan = app.store.reservationPlans.get(plan.id);
+  const previousGeneration = currentPlan.generation;
+  const change = await app.inject({
+    method: "PATCH", url: `/api/v1/reservation-plans/${plan.id}`, headers: authHeaders, nowMs: nowMs + 8,
+    body: { candidate_seats: ["02桌 T座"] }
+  });
+  assert.equal(change.status, 200);
+  assert.ok(currentPlan.generation > previousGeneration);
+  await assertStateConflict(beforePlanChange, nowMs + 9);
+
+  const job = app.store.reservationJobs.get(plan.job_id);
+  job.state = "CONFIRMED";
+  job.external_execution_state = "SCHOOL_CONFIRMED";
+  const evidenceHash = crypto.createHash("sha256").update("合成预约回执").digest("hex");
+  app.store.schoolReservations.set(job.id, {
+    id: crypto.randomUUID(), job_id: job.id, school_id: job.school_id,
+    external_booking_id: "CONTRACT-TEST", official_status: "CONFIRMED", evidence_sha256: evidenceHash
+  });
+  const fresh = await readLogoutPrecondition(app, authHeaders, nowMs + 10);
+  const confirmed = await app.inject({
+    method: "POST", url: "/api/v1/auth/logout-all", headers: authHeaders, nowMs: nowMs + 11,
+    body: { logout_all_precondition: fresh, unlink_xpeach: true }
+  });
+  assert.equal(confirmed.status, 200);
+  assert.equal(confirmed.body.data.unlinked_xpeach, true);
+  assert.ok([...app.store.deviceSessions.values()].filter((row) => row.cloud_user_id === user.id).every((row) => row.revoked_at));
+  assert.equal(app.store.schoolBindings.get(binding.id).status, "REVOKED");
+  assert.equal(app.store.reservationPlans.get(plan.id).enabled, false);
+  assert.ok(app.store.encryptedCredentials.get(liveBinding.credential_ref).revoked_at);
+  assert.equal(app.store.schoolReservations.get(job.id).evidence_sha256, evidenceHash);
+  assert.equal(app.store.reservationJobs.get(job.id).school_cancellation_state, "MANUAL_ACTION_REQUIRED");
+  assert.ok(app.store.auditEvents.some((event) => event.outcome === "USER_LOGOUT_ALL_UNLINK"));
+});
+
+test("W0-11 受保护的全局解绑只在同一耐久提交成功后改变状态", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cis-test-bound-logout-"));
+  const options = {
+    requireAdminAccess: false,
+    storeOptions: { snapshotPath: path.join(dir, "state.json"), requireDurableSnapshot: true }
+  };
+  const app = createCampusCloudApp(options);
+  t.after(() => {
+    clearTimeout(app.store._snapshotFlushTimer);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const nowMs = Date.parse("2026-11-15T09:00:00+08:00");
+  const { session, authHeaders } = setupBoundUser(app, nowMs);
+  const { binding, plan } = await bindAndPlan(app, { authHeaders }, nowMs, { targetDate: "2026-11-15" });
+  const precondition = await readLogoutPrecondition(app, authHeaders, nowMs + 1);
+  const before = logoutStateFingerprint(app.store);
+  const request = {
+    method: "POST", url: "/api/v1/auth/logout-all", headers: authHeaders, nowMs: nowMs + 2,
+    body: { logout_all_precondition: precondition, unlink_xpeach: true }
+  };
+  app.store._persistFaultInject = "tmp_write";
+  const failed = await app.inject(request);
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.error.code, "STORAGE_PERSISTENCE_FAILED");
+  assert.equal(logoutStateFingerprint(app.store), before);
+
+  app.store._persistFaultInject = null;
+  const persisted = await app.inject(request);
+  assert.equal(persisted.status, 200);
+  const reopened = createCampusCloudApp(options);
+  t.after(() => clearTimeout(reopened.store._snapshotFlushTimer));
+  assert.equal(reopened.store.schoolBindings.get(binding.id).status, "REVOKED");
+  assert.equal(reopened.store.reservationPlans.get(plan.id).enabled, false);
+  assert.ok([...reopened.store.deviceSessions.values()].find((row) => row.family_id === session.family_id).revoked_at);
 });
 
 // ---------------------------------------------------------------------------

@@ -328,6 +328,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 存储未提交或提交耐久性未知。提交未知时保留原操作并先核验状态。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/auth/logout-all:
     post:
       operationId: logoutAllSessions
@@ -369,6 +375,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 存储未提交或提交耐久性未知。提交未知时保留原操作并先核验状态。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/me:
     get:
       operationId: getMyProfile
