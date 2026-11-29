@@ -1755,6 +1755,7 @@ export class TripleScheduleEngine {
         const fireAtMs = new Date(job.fire_at).getTime();
         const rawExpiresAtMs = new Date(job.expires_at).getTime();
         const effectiveExpiresAtMs = Math.max(rawExpiresAtMs, fireAtMs + 1800 * 1000);
+        const hasMissedFireDeadline = (timeMs) => timeMs > effectiveExpiresAtMs;
         if (!options.manualExecuteNow && nowMs < fireAtMs) {
           throw new ContractError("BOOKING_WINDOW_CLOSED", "Cannot execute FIRE before target time T");
         }
@@ -1776,7 +1777,7 @@ export class TripleScheduleEngine {
             throw new ContractError(verdict.code, verdict.message, verdict.detail);
           }
         }
-        if (options.manualExecuteNow ? isPastBookingDate : nowMs > effectiveExpiresAtMs) {
+        if (options.manualExecuteNow ? isPastBookingDate : hasMissedFireDeadline(nowMs)) {
           event.status = "MISSED_WINDOW";
           event.actual_at = new Date(nowMs).toISOString();
           this.casJobState(jobId, job.state_version, "EXPIRED", { last_error_code: "MISSED_WINDOW" });
@@ -1843,6 +1844,9 @@ export class TripleScheduleEngine {
           assertStillAuthorized();
           const liveNowMs = this._schoolWriteTime(nowMs);
           this._assertSchoolWriteAuthorization(job, plan, liveNowMs, job.booking_local_date);
+          if (hasMissedFireDeadline(liveNowMs)) {
+            throw new SchoolWriteAuthorizationError("MISSED_WINDOW", "已超过预约计划的执行期限");
+          }
 
           const user = this.store.users.get(job.cloud_user_id);
           if (
@@ -2115,8 +2119,9 @@ export class TripleScheduleEngine {
 
         if (submitRes.outcome === "FAILED") {
           const blockedBySchoolPermission = submitRes.errorCode === "SCHOOL_PERMISSION_REQUIRED";
-          const blockedBeforeWrite = ["SCHOOL_PERMISSION_REQUIRED", "SCHOOL_AUTH_EXPIRED", "BOOKING_WINDOW_CLOSED"]
-            .includes(submitRes.errorCode);
+          const missedFireDeadline = submitRes.errorCode === "MISSED_WINDOW";
+          const blockedBeforeWrite = missedFireDeadline ||
+            ["SCHOOL_PERMISSION_REQUIRED", "SCHOOL_AUTH_EXPIRED", "BOOKING_WINDOW_CLOSED"].includes(submitRes.errorCode);
           const externalExecutionState = blockedBeforeWrite && !wasDispatched
             ? "NOT_DISPATCHED"
             : "SCHOOL_REJECTED";
@@ -2152,14 +2157,14 @@ export class TripleScheduleEngine {
             }
             return { job, event };
           }
-          event.status = "FAILED";
+          event.status = missedFireDeadline ? "MISSED_WINDOW" : "FAILED";
           event.actual_at = ts;
           if (blockedBeforeWrite) event.diagnostic_code = submitRes.errorCode;
           if (blockedBySchoolPermission) {
             plan.enabled = false;
             plan.user_intent_state = "NEEDS_RECONFIRMATION";
           }
-          this.casJobState(jobId, executingStateVersion, "FAILED", {
+          this.casJobState(jobId, executingStateVersion, missedFireDeadline ? "EXPIRED" : "FAILED", {
             external_execution_state: externalExecutionState,
             last_error_code: submitRes.errorCode || "SCHOOL_REJECTED",
             last_diagnostic_message: submitRes.diagnosticMessage || null

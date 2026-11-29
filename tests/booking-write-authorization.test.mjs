@@ -489,3 +489,111 @@ test("W0-11 候选查询或退避跨过窗口时，截止后零新增写入", as
     assert.equal(fixture.outbound.mock.callCount(), 0);
   });
 });
+
+test("W0-11 校方日窗仍开放时，FIRE 计划截止只包含最后一个毫秒", async (t) => {
+  for (const offset of [0, 1]) {
+    await t.test(offset === 0 ? "最后一毫秒派发后继续确认" : "截止后一毫秒不派发", async (subtest) => {
+      const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization());
+      const { app, job, schoolProvider, write } = fixture;
+      const deadline = Date.parse(job.expires_at);
+      assert.ok(deadline + 1 < closing);
+      // 旧版任务仍按原规则享有从 FIRE 开始的 30 分钟宽限。
+      if (offset === 0) job.expires_at = job.fire_at;
+      const querySeats = schoolProvider.fetchLiveRegionSeats.bind(schoolProvider);
+      subtest.mock.method(schoolProvider, "fetchLiveRegionSeats", async (...args) => {
+        const result = await querySeats(...args);
+        fixture.setClock(deadline + offset);
+        return result;
+      });
+      const bookingId = randomUUID();
+      write.mock.mockImplementation(async () => {
+        fixture.setClock(deadline + 1);
+        return { code: 200, bookingid: bookingId };
+      });
+      subtest.mock.method(schoolProvider, "fetchActiveBookings", async () => write.mock.callCount() ? [{
+        bookingId, seatId: 2, seatName: "01", regionId: 1, regionName: "模拟阅览室",
+        startDate: `${targetDate} 09:00:00`, endDate: `${targetDate} 18:00:00`
+      }] : []);
+
+      const result = await fixture.runFire(deadline - 1);
+      assert.equal(fixture.outbound.mock.callCount(), 0);
+      if (offset === 0) {
+        assert.equal(write.mock.callCount(), 1);
+        assert.equal(job.state, "CONFIRMED");
+        assert.equal(result.schoolReservation.external_booking_id, bookingId);
+        const attempt = app.store.latestAttemptForJob(job.id);
+        assert.equal(attempt.external_execution_state, "SCHOOL_CONFIRMED");
+        assert.equal(attempt.external_booking_id, bookingId);
+      } else {
+        assert.equal(job.state, "EXPIRED");
+        assert.equal(job.last_error_code, "MISSED_WINDOW");
+        assert.equal(result.event.status, "MISSED_WINDOW");
+        assert.equal(app.store.reservationAttempts.size, 0);
+        expectNoSchoolWrite(fixture);
+      }
+    });
+  }
+});
+
+test("W0-11 计划截止发生在派发意图落盘后时，审计保留且学校写入为零", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const { app, job } = fixture;
+  const deadline = Date.parse(job.expires_at);
+  const flush = app.store.flushSnapshotStrictSync.bind(app.store);
+  t.mock.method(app.store, "flushSnapshotStrictSync", () => {
+    flush();
+    if (job.external_execution_state === "DISPATCH_INTENT") fixture.setClock(deadline + 1);
+  });
+  const result = await fixture.runFire(deadline);
+  assert.equal(result.event.status, "MISSED_WINDOW");
+  assert.equal(job.state, "EXPIRED");
+  assert.equal(app.store.reservationAttempts.size, 1);
+  const attempt = app.store.latestAttemptForJob(job.id);
+  assert.equal(attempt.external_execution_state, "NOT_DISPATCHED");
+  assert.equal(attempt.raw_response_code, "MISSED_WINDOW");
+  expectNoSchoolWrite(fixture);
+});
+
+test("W0-11 候选退避或续签跨过计划截止后，学校写入只保留截止前的一次", async (t) => {
+  for (const renewSession of [false, true]) {
+    await t.test(renewSession ? "续签后越过截止" : "退避后越过截止", async (subtest) => {
+      const fixture = await prepareBooking(subtest, syntheticSchoolAuthorization());
+      const { app, job, schoolProvider, write } = fixture;
+      const deadline = Date.parse(job.expires_at);
+      let renewCount = 0;
+      if (renewSession) {
+        const authenticate = schoolProvider.authenticateHautSession.bind(schoolProvider);
+        subtest.mock.method(schoolProvider, "authenticateHautSession", async (bundle, binding, options) => {
+          if (bundle.raw_token) return authenticate(bundle, binding, options);
+          renewCount++;
+          fixture.setClock(deadline + 1);
+          return { rawToken: randomUUID(), userInfo: { userNo: studentNo } };
+        });
+      }
+      write.mock.mockImplementation(async () => {
+        if (renewSession) throw new ContractError("SCHOOL_AUTH_EXPIRED", "合成会话需要续签");
+        fixture.setClock(deadline + 1);
+        return { code: 1122, msg: "本座位已锁定 请稍后再试" };
+      });
+      const result = await fixture.runFire(deadline);
+      assert.equal(result.event.status, "MISSED_WINDOW");
+      assert.equal(job.state, "EXPIRED");
+      assert.equal(renewCount, Number(renewSession));
+      assert.equal(write.mock.callCount(), 1);
+      assert.equal(app.store.reservationAttempts.size, 1);
+      assert.equal(app.store.reservationOrders.size, 0);
+      assert.equal(fixture.outbound.mock.callCount(), 0);
+    });
+  }
+});
+
+test("W0-11 立即执行的真实派发同样受计划截止限制", async (t) => {
+  const fixture = await prepareBooking(t, syntheticSchoolAuthorization());
+  const { app, job } = fixture;
+  const nowMs = Date.parse(job.expires_at) + 1;
+  fixture.setClock(nowMs);
+  const result = await app.reservationEngine.runScheduleEvent(job.id, "FIRE", nowMs, { manualExecuteNow: true });
+  assert.equal(result.event.status, "MISSED_WINDOW");
+  assert.equal(fixture.providerEntry.mock.callCount(), 0);
+  expectNoSchoolWrite(fixture);
+});
