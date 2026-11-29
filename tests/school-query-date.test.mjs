@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HautLibraryProvider } from '../packages/school-spi/src/index.mjs';
-
+import { syntheticProviderWriteContext } from './helpers/school-booking-authorization.mjs';
 const target = '2030-01-02';
 function provider() {
   const p = new HautLibraryProvider();
@@ -71,11 +71,11 @@ test('已有预热缓存的自习室或座号与偏好不符时，到点也不�
         plan_generation: 1, target_local_date: target, region_id: 8, region_name: mismatch === 'region' ? '其他自习室' : '指定自习室',
         start_full: `${target} 07:30:00`, end_full: `${target} 22:00:00`,
         candidate_seats: [{ id: 18, seat_name: mismatch === 'seat' ? '101' : '01' }], expires_at: new Date(now.getTime() + 60000).toISOString() } };
-    try {
-      await p.executeMockOrAuthorizedCreate({ job,
-        plan: { area_name: '指定自习室', candidate_seats: ['01'], generation: 1 },
-        binding: { id: 'isolated-binding', student_no: 'isolated-student', status: 'DELEGATED_ACTIVE' }, nowInstant: now });
-    } catch (error) { assert.equal(error.code, 'CONSENT_WITHDRAWN'); }
+    const plan = { area_name: '指定自习室', candidate_seats: ['01'], generation: 1 };
+    const binding = { id: 'isolated-binding', school_id: 'haut', student_no: 'isolated-student', status: 'DELEGATED_ACTIVE' };
+    await assert.rejects(p.executeMockOrAuthorizedCreate({
+      job, plan, binding, ...syntheticProviderWriteContext(job, plan, p, binding.student_no), nowInstant: now
+    }), { code: 'CONSENT_WITHDRAWN' });
     assert.equal(writes, 0);
     assert.equal(job.prewarmed_targets, null);
   }

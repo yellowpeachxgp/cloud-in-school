@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { HautLibraryProvider } from "../packages/school-spi/src/index.mjs";
-
+import { authorizeSyntheticHistoricalPlan, seedSyntheticSchoolAuthorization, syntheticCancellationProvider } from "./helpers/school-booking-authorization.mjs";
 async function setupBoundUser(app, nowMs) {
   const user = app.store.findOrCreateCloudUser({
     issuer: "https://sso.xpeach.codes/t/acme",
@@ -47,7 +47,7 @@ async function setupBoundUser(app, nowMs) {
     },
     nowMs
   });
-
+  seedSyntheticSchoolAuthorization(app, app.store.schoolBindings.get(bindingId).student_no);
   return { authHeaders, consentId, bindingId, cloudUserId: user.id };
 }
 
@@ -337,10 +337,10 @@ test("Fault Injection 3: Crash recovery after DISPATCH_INTENT transitions to RES
 });
 
 test("Fault Injection 4: School cancellation strictly requires exact external_booking_id (never guesses via fetchCurrentActiveBooking) and records CANCEL_RESULT_UNKNOWN on timeout", async () => {
-  const provider = new HautLibraryProvider({});
+  const provider = syntheticCancellationProvider(new HautLibraryProvider());
   let currentBookingQueried = false;
   let cancelCalledWith = null;
-  provider.authenticateHautSession = async () => ({ rawToken: "tok_cancel_test" });
+  provider.authenticateHautSession = async (bundle) => ({ rawToken: bundle.raw_token, userInfo: { userNo: bundle.student_no } });
   provider.fetchCurrentActiveBooking = async () => {
     currentBookingQueried = true;
     return { bookingId: "99999999" };
@@ -592,7 +592,7 @@ test("Fault Injection 6 (P1 Durable Pre-Write Flush): DISPATCH_INTENT is synchro
 });
 
 test("Fault Injection 7 (P1 Authoritative School Cancellation): When cancel & signoff both fail or list is incomplete, cancelLiveSeatBooking returns CANCEL_RESULT_UNKNOWN (never false SCHOOL_CANCELLED)", async () => {
-  const provider = new HautLibraryProvider({});
+  const provider = syntheticCancellationProvider(new HautLibraryProvider());
 
   // Scenario A: cancel & signoff both fail (code 500), and crrentbooking/mybookingInProgress return empty -> must NOT claim SCHOOL_CANCELLED!
   provider.wslibGetJson = async (pathAndQuery) => {
@@ -1141,7 +1141,7 @@ test("Fault Injection 11 (Prewarm Missing Metadata & Date Mismatch, Legacy Auth 
     }
     return { code: 200 };
   };
-  const cancelRes = await app.reservationEngine.cancelConfirmedOrActiveJob(jobId);
+  const cancelRes = await app.reservationEngine.cancelConfirmedOrActiveJob(jobId, Date.parse(fireRes.job.fire_at));
   assert.equal(cancelRes.job.school_cancellation_state, "CANCEL_RESULT_UNKNOWN");
   assert.equal(cancelRes.live_cancel.cancelled, false);
 
@@ -1165,7 +1165,7 @@ test("Fault Injection 11 (Prewarm Missing Metadata & Date Mismatch, Legacy Auth 
 });
 
 test("Fault Injection 12 (Strict Cancellation Readback Formats): Malformed crrentbooking / mybookingInProgress / bookinglist responses or missing explicit cancelled record MUST return CANCEL_RESULT_UNKNOWN", async () => {
-  const provider = new HautLibraryProvider({});
+  const provider = syntheticCancellationProvider(new HautLibraryProvider());
   const secret = JSON.stringify({
     student_no: "2026990101",
     raw_token: "tok_cancel_strict_format_0123456789_abcdef"
@@ -1284,7 +1284,7 @@ test("Fault Injection 12 (Strict Cancellation Readback Formats): Malformed crren
 });
 
 test("Fault Injection 13 (P2 Cancellation Terminal Whitelist): Intermediate '取消处理中', '取消失败', unknown/defaulted codes, and code/label contradictions stay CANCEL_RESULT_UNKNOWN", async () => {
-  const provider = new HautLibraryProvider({});
+  const provider = syntheticCancellationProvider(new HautLibraryProvider());
   const secret = JSON.stringify({
     student_no: "2026990101",
     raw_token: "tok_cancel_terminal_whitelist_0123456789"
@@ -1460,11 +1460,11 @@ test("Fault Injection 14 (Restart State Preservation, Paginated Cancel on mybook
   assert.equal(app.store.reservationPlans.get(planId).user_intent_state, "REVOKED");
 
   // 5. cancelLiveSeatBooking bounded pagination on /seatbook/user/mybookinghis (total=45, target on page 2) + 401 re-auth
-  const provider = new HautLibraryProvider({});
+  const provider = syntheticCancellationProvider(new HautLibraryProvider());
   let reauthed = false;
-  provider.authenticateHautSession = async () => {
-    reauthed = true;
-    return { rawToken: "tok_fresh_cancel_reauth_0123456789" };
+  provider.authenticateHautSession = async (bundle) => {
+    reauthed ||= !bundle.raw_token;
+    return { rawToken: bundle.raw_token || "tok_fresh_cancel_reauth_0123456789", userInfo: { userNo: bundle.student_no } };
   };
   const page1Rows = Array.from({ length: 20 }, (_, i) => ({
     id: String(70000001 + i),
@@ -2383,7 +2383,7 @@ test("Fault Injection 19 (Cloud P1 #1 — Rebinding School Identity A->B->A Inva
       requireAdminAccess: false,
       storeOptions: { snapshotPath, requireDurableSnapshot: true }
     });
-
+    seedSyntheticSchoolAuthorization(app);
     const user = app.store.findOrCreateCloudUser({
       issuer: "https://sso.xpeach.codes/t/acme",
       subject: "sub_fi19_rebind_p1",
@@ -2600,7 +2600,7 @@ test("Fault Injection 19 (Cloud P1 #1 — Rebinding School Identity A->B->A Inva
       "FIRE",
       Date.parse("2026-11-22T07:00:02+08:00")
     );
-    assert.equal(fireB.job.state, "CONFIRMED");
+    assert.equal(fireB.job.state, "CONFIRMED", fireB.job.last_error_code || undefined);
     assert.equal(addbookingCalls[addbookingCalls.length - 1].rawToken, "tok_live_student_B_refreshed_session_002");
     assert.ok(fireB.next_job_id, "Same-student multi-day rollover must succeed");
     assert.equal(app.store.reservationJobs.get(fireB.next_job_id).student_no, "20240002");
@@ -3119,7 +3119,7 @@ test("Fault Injection 21 (Cloud P1-2 — Async Revocation Inside cancel-seat Pro
         school_cancellation_state: "NOT_REQUESTED",
         external_booking_id: "offline-exact-123"
       };
-      app.store.reservationPlans.set(plan.id, plan);
+      app.store.reservationPlans.set(plan.id, authorizeSyntheticHistoricalPlan(app, job, plan));
       app.store.indexUserScoped("reservationPlans", plan.id, user.id);
       app.store.reservationJobs.set(job.id, job);
       app.store.indexUserScoped("reservationJobs", job.id, user.id);
@@ -3197,8 +3197,8 @@ test("Fault Injection 21 (Cloud P1-2 — Async Revocation Inside cancel-seat Pro
       const { app, req, bindingId, binding, job } = await setupCancelFixture("cancel-reauth-after-401", secret);
       let revoked = false;
       const calls = [];
-      app.schoolProvider.authenticateHautSession = async () => {
-        if (!revoked) {
+      app.schoolProvider.authenticateHautSession = async (bundle) => {
+        if (!bundle.raw_token && !revoked) {
           const r = await req("DELETE", `/api/v1/school-bindings/${bindingId}`, null, 1);
           assert.equal(r.status, 200);
           revoked = true;

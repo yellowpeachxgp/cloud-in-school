@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { DeterministicMockSchoolBackend } from "../apps/mock-school/src/main.mjs";
-
+import { seedSyntheticSchoolAuthorization, syntheticProviderWriteContext } from "./helpers/school-booking-authorization.mjs";
 function setupBoundUser(app, nowMs) {
   const user = app.store.findOrCreateCloudUser({
     issuer: "https://sso.xpeach.codes/t/acme",
@@ -435,7 +435,7 @@ test("HautLibraryProvider: Stops immediately on readback failure (never writes c
     job,
     plan,
     binding,
-    schoolIntegration: { enabled: true, kill_switch: false },
+    ...syntheticProviderWriteContext(job, plan, provider, binding.student_no),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z") // 08:05:00 CST
   });
@@ -472,7 +472,7 @@ test("HautLibraryProvider: Stops immediately on readback failure (never writes c
     job,
     plan,
     binding,
-    schoolIntegration: { enabled: true, kill_switch: false },
+    ...syntheticProviderWriteContext(job, plan, provider, binding.student_no),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z")
   });
@@ -677,7 +677,7 @@ test("P2 Regression: Plan slot_window (14:00-18:00) overrides school open hours 
     job: job1418,
     plan: plan1418,
     binding,
-    schoolIntegration: { enabled: true, kill_switch: false },
+    ...syntheticProviderWriteContext(job1418, plan1418, provider, binding.student_no),
     decryptedSecret: JSON.stringify({ raw_token: fakeJwt }),
     nowInstant: new Date("2026-11-08T00:05:00.000Z")
   });
@@ -1099,7 +1099,7 @@ test("P1 Race Regression: Concurrent revocation during in-flight query blocks ad
     nowMs: createMs
   });
   const bindId = bInit.body.data.id;
-
+  seedSyntheticSchoolAuthorization(app, bInit.body.data.student_no);
   await app.inject({
     method: "POST",
     url: `/api/v1/school-bindings/${bindId}/complete`,

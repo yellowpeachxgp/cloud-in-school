@@ -102,6 +102,9 @@ export function createAdminRoutes(ctx) {
       school.authorization_evidence_ref = body?.authorization_evidence_ref || null;
       school.approver_primary_ref = auth.cloudUserId;
       school.approver_secondary_ref = body.secondary_approver_ref;
+      // 这里仅登记提交人填报的引用，不能把既有生效许可转给新引用。
+      school.capability_status = "MOCK_ONLY";
+      school.authorization_expires_at = null;
       school.updated_at = new Date().toISOString();
       await redisBuffer.invalidate("schools");
       store.recordAudit({
@@ -110,7 +113,7 @@ export function createAdminRoutes(ctx) {
         action: "APPROVE_SCHOOL_AUTHORIZATION",
         resource_kind: "school_integration",
         resource_ref: params.schoolId,
-        outcome: school.authorization_evidence_ref ? "AUTHORIZED_AUTOMATION" : "MOCK_ONLY"
+        outcome: "MOCK_ONLY"
       });
       store.flushSnapshotStrictSync?.();
       return { status: 200, code: "SCHOOL_AUTHORIZATION_APPROVED", data: school };
