@@ -3,16 +3,15 @@
 > 状态：W6-00 运行时规范事实源 + W6-01b 开发者工具事实源。本文只描述**当前两端实际实现**的 snake_case
 > `dis-extension/v2` 与 `dis-plugin` CLI 的真实行为，不把尚未完成的契约面或插件能力写成已实现。
 >
-> **契约边界（必须读懂）**：CT-01 当前独占两仓 `contracts/**`。因此
-> `contracts/schemas/plugin-extension-v2.schema.json`、
-> `contracts/compatibility/host-api-matrix.yaml` 和
-> `contracts/fixtures/plugins/` 的字面收敛**不在本切片内**，AC-01…AC-03 的契约面验收仍需
-> CT-01 合并后的后续微切片。本切片使用且不伪装为契约共享夹具的运行时文件是：
+> **契约边界（必须读懂）**：cloud-in-school/contracts 是唯一权威。W6 契约面微切片已经把
+> `contracts/schemas/plugin-extension-v2.schema.json` 收敛为运行时 snake_case 事实形，云端 SDK 直接读取该契约 Schema；
+> `contracts/compatibility/host-api-matrix.yaml` 的 host_api 2 只列 6 个实装槽位；
+> `contracts/fixtures/plugins/` 是云端与 Android 测试直接读取的共享夹具。
+> 运行时只保留经过测试逐项对照的便利镜像：
 >
-> - `packages/plugin-sdk/schema/plugin-extension-v2-runtime.schema.json`（运行时 Schema）
-> - `packages/plugin-sdk/runtime/host-api-matrix.json`（运行时 host API 事实源）
-> - `packages/plugin-sdk/test-fixtures/runtime-plugin-manifests/`（云端运行时测试夹具）
-> - Android `core/school-packages/src/test/resources/runtime-plugin-manifest-fixtures/`（同名运行时测试夹具）
+> - `packages/plugin-sdk/runtime/host-api-matrix.json`（host API 2 槽位运行时镜像，不是第二权威）
+>
+> W6-00 的非 contracts 清单 Schema 与两端测试夹具镜像已迁移删除，不能再引用为 AC-01…AC-03 证据。
 
 ## 1. 支持边界：声明式，不执行插件代码
 
@@ -52,9 +51,11 @@
 
 清单源文本按 Android CanonicalJson 的严格词法边界解析：重复对象键拒绝，任何数字面量超过 64 个字符也拒绝。该严格模式只作用于插件清单入口（含 CLI 与 `loadPluginDirectory`），不改变通用 API JSON 请求体解析。
 
+正式入口 `validatePluginManifestContract` 在 `contracts/validation/plugin-extension-v2.mjs`，直接接收清单 JSON 文本，并读取 Schema 声明的 `x-dis-validation`。标准 Schema 校验结构及安全相对路径。重复键、数字记号和宿主版本区间由正式入口补齐。云端 v1 在适配前检查原始字段，混入 `hostApi` 或 `uiContributions` 时拒绝。两种校验在门禁中分别逐件出具判定。详见 [插件清单正式校验](../contracts/validation/README.md)。
+
 ## 3. 六个运行时 UI 槽位
 
-权威运行时列表来自 `packages/plugin-sdk/runtime/host-api-matrix.json`；Android 使用同名运行时资源并在测试中逐项比对。当前状态必须诚实区分「描述符可解析」与「宿主界面已渲染」：
+权威列表来自 `contracts/compatibility/host-api-matrix.yaml`；云端和 Android 各自打包同名运行时便利镜像，并在测试中逐项与契约矩阵比对。当前状态必须诚实区分「描述符可解析」与「宿主界面已渲染」：
 
 | 槽位 | 设计含义 / 预定渲染位置 | 当前实现状态 |
 |---|---|---|
@@ -64,6 +65,8 @@
 | `parcel.cards` | 快递卡片区 | 云端可解析；示例 parcel-station 使用；Android 已接入快递 Hub 卡片区 |
 | `parcel.providers` | 快递来源/Provider 区 | 云端可解析；Android 已接入快递来源区 |
 | `settings.entries` | 设置页扩展入口 | 云端可解析；Android 已接入设置首页扩展入口 |
+
+`community.boards` 按 D2 登记为保留槽位，清单声明它时返回 `runtime_slot_unknown`。
 
 W6-02 已落地槽位数量上限、尺寸约束和停用/错误占位；W6-05 的端到端测试继续使用这些公开槽位，不为示例插件增加宿主特例。
 

@@ -1,23 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { REPO_ROOT } from "../packages/contracts/src/index.mjs";
+import { REPO_ROOT, loadHostApiMatrix } from "../packages/contracts/src/index.mjs";
+import {
+  validateBarePluginManifestSchema,
+  validatePluginManifestContract
+} from "../contracts/validation/plugin-extension-v2.mjs";
+import { parsePluginHostApiV2 } from "../tools/contract-ci/contract-utils.mjs";
 import {
   SUPPORTED_UI_SLOTS,
-  loadPluginDirectory,
+  parsePluginManifestJson,
   validatePluginManifest
 } from "../packages/plugin-sdk/src/index.mjs";
 import {
+  RUNTIME_VALIDATION_CODES,
   runtimeHostApiEntry,
   validatePluginRuntimeSchema
 } from "../packages/plugin-sdk/src/runtime-contract.mjs";
+import { PLUGIN_INIT_TEMPLATES } from "../packages/plugin-sdk/src/templates.mjs";
 
-const FIXTURE_DIR = path.join(
-  REPO_ROOT,
-  "packages/plugin-sdk/test-fixtures/runtime-plugin-manifests"
-);
+const FIXTURE_ROOT = path.join(REPO_ROOT, "contracts/fixtures/plugins");
+const FIXTURE_GROUPS = ["valid", "invalid"];
 
 function fixtureExpectation(fileName) {
   if (fileName.startsWith("valid-")) return { valid: true, code: null };
@@ -27,44 +33,77 @@ function fixtureExpectation(fileName) {
 }
 
 function fixtureFiles() {
-  return fs
-    .readdirSync(FIXTURE_DIR)
-    .filter((name) => name.endsWith(".json"))
-    .sort();
+  return FIXTURE_GROUPS.flatMap((group) =>
+    fs
+      .readdirSync(path.join(FIXTURE_ROOT, group))
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => ({ group, name }))
+  ).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function readFixtureText(fileName) {
-  return fs.readFileSync(path.join(FIXTURE_DIR, fileName), "utf8");
+  for (const group of FIXTURE_GROUPS) {
+    const candidate = path.join(FIXTURE_ROOT, group, fileName);
+    if (fs.existsSync(candidate)) return fs.readFileSync(candidate, "utf8");
+  }
+  throw new Error("shared contract fixture is missing: " + fileName);
 }
 
-test("W6-00 runtime fixtures: SDK conclusions and canonical validation codes are stable", () => {
+test("W6 契约：全部共享夹具逐件对照正式入口和 SDK 错误码", () => {
   const files = fixtureFiles();
-  assert.ok(files.length >= 30, `expected at least 30 runtime fixtures, found ${files.length}`);
-  assert.ok(files.some((name) => name.startsWith("valid-")), "valid fixtures must exist");
-  assert.ok(files.some((name) => name.startsWith("invalid-")), "invalid fixtures must exist");
+  assert.ok(files.length >= 72, "共享夹具缺失：" + files.length);
+  assert.ok(files.some((file) => file.group === "valid"), "缺少正例");
+  assert.ok(files.some((file) => file.group === "invalid"), "缺少反例");
 
-  for (const fileName of files) {
-    const expected = fixtureExpectation(fileName);
-    const manifestText = readFixtureText(fileName);
-    if (expected.valid) {
-      const normalized = validatePluginManifest(manifestText);
-      assert.equal(normalized.plugin_id, "org.example.runtime-fixture", fileName);
-      continue;
+  for (const { group, name } of files) {
+    const expected = fixtureExpectation(name);
+    assert.equal(group, expected.valid ? "valid" : "invalid", name);
+    const manifestText = fs.readFileSync(path.join(FIXTURE_ROOT, group, name), "utf8");
+    const verdict = validatePluginManifestContract(manifestText);
+    assert.deepEqual({ valid: verdict.valid, code: verdict.code }, expected, name);
+    if (verdict.valid) {
+      assert.equal(validatePluginManifest(manifestText).plugin_id, "org.example.runtime-fixture", name);
+    } else {
+      assert.throws(
+        () => validatePluginManifest(manifestText),
+        (error) => error.detail?.runtime_validation_code === verdict.code,
+        name
+      );
     }
-
-    let thrown = null;
-    try {
-      validatePluginManifest(manifestText);
-    } catch (error) {
-      thrown = error;
-    }
-    assert.ok(thrown, `${fileName} must be rejected`);
-    assert.equal(
-      thrown.detail?.runtime_validation_code,
-      expected.code,
-      `${fileName}: expected ${expected.code}, got ${thrown.detail?.runtime_validation_code} (${thrown.message})`
-    );
   }
+});
+
+test("W6 契约：源词法和宿主版本由正式入口判定", () => {
+  const sources = [
+    "duplicate-top-level-key",
+    "decimal-integer-min-host-api",
+    "exponent-integer-min-host-api",
+    "overlong-number-literal",
+    "overlong-number-token-in-range"
+  ];
+  for (const file of sources) {
+    const text = readFixtureText("invalid-runtime_schema_invalid-" + file + ".json");
+    const verdict = validatePluginManifestContract(text);
+    assert.equal(verdict.phase, "json_source", file);
+  }
+  const text = readFixtureText("invalid-runtime_host_api_out_of_range-host-api-out-of-range.json");
+  const parsed = JSON.parse(text);
+  assert.deepEqual(validateBarePluginManifestSchema(parsed), []);
+  assert.equal(validatePluginManifestContract(text).phase, "host_api");
+  const options = { hostApiVersion: parsed.min_host_api };
+  assert.equal(validatePluginManifestContract(text, options).valid, true);
+  assert.equal(validatePluginManifest(text, options).plugin_id, "org.example.runtime-fixture");
+});
+
+test("W6 契约：继承属性不能满足 SDK 的必填字段", () => {
+  const value = JSON.parse(readFixtureText("valid-minimal.json"));
+  const { plugin_id: pluginId, ...otherFields } = value;
+  const inherited = Object.assign(Object.create({ plugin_id: pluginId }), otherFields);
+  assert.throws(
+    () => validatePluginManifest(inherited),
+    (error) => error.detail?.runtime_validation_code === RUNTIME_VALIDATION_CODES.SCHEMA_INVALID &&
+      error.detail?.missingProperty === "plugin_id"
+  );
 });
 
 test("W6-00 parity gaps: legacy enum, ECMAScript whitespace, integer caps, and strict lexical JSON", () => {
@@ -110,32 +149,40 @@ test("W6-00 parity gaps: legacy enum, ECMAScript whitespace, integer caps, and s
   );
 });
 
-test("W6-00 runtime host matrix: SDK slot list is exactly the runtime host_api 2 slot list", () => {
-  const hostEntry = runtimeHostApiEntry(2);
-  assert.ok(hostEntry, "runtime host_api 2 entry must exist");
-  assert.equal(hostEntry.format, "dis-extension/v2");
-  assert.equal(hostEntry.dynamic_code_loading_allowed, false);
-  assert.deepEqual([...SUPPORTED_UI_SLOTS], hostEntry.supported_ui_slots);
-  assert.deepEqual(hostEntry.supported_ui_slots, [
-    "home.cards",
-    "campus.services",
-    "library.actions",
-    "parcel.cards",
-    "parcel.providers",
-    "settings.entries"
-  ]);
+test("W6 契约：SDK 六个槽位及保留槽位逐项匹配权威矩阵", () => {
+  const contract = parsePluginHostApiV2(loadHostApiMatrix());
+  const runtime = runtimeHostApiEntry(2);
+  assert.ok(runtime, "运行时资源缺少 host_api 2");
+  assert.equal(runtime.format, "dis-extension/v2");
+  assert.equal(runtime.dynamic_code_loading_allowed, contract.dynamicCodeLoadingAllowed);
+  assert.deepEqual([...SUPPORTED_UI_SLOTS], contract.supportedUiSlots);
+  assert.deepEqual(runtime.supported_ui_slots, contract.supportedUiSlots);
+  assert.deepEqual(runtime.reserved_ui_slots, contract.reservedUiSlots);
 });
 
-test("W6-01a contract debt: transitional runtime surfaces are explicitly registered outside contracts", () => {
+test("W6 契约：旧版 SDK 清单适配后满足 v2 Schema", () => {
+  const fromHostApiFixture = JSON.parse(readFixtureText(
+    "invalid-runtime_schema_invalid-cloud-v1-with-draft-hostapi.json"
+  ));
+  const { hostApi, ...pureV1 } = fromHostApiFixture;
+  assert.ok(hostApi);
+  const legacy = validatePluginManifest(JSON.stringify(pureV1));
+  assert.equal(legacy.schema_version, "dis-extension/v2");
+  assert.equal(legacy.legacy_schema_version, "dis-campus-plugin/v1");
+  assert.equal(legacy.plugin_id, "org.example.legacy-fixture");
+  assert.deepEqual(validatePluginRuntimeSchema(legacy), []);
+});
+
+test("W6 契约债务台账保留生命周期和 AUTO-022 的结项证据", () => {
   const registryPath = path.join(REPO_ROOT, "packages/plugin-sdk/runtime/contract-debt.json");
   const registry = JSON.parse(fs.readFileSync(registryPath, "utf8"));
   assert.match(registry.authority_notice, /not a contract/);
   assert.match(registry.authority_notice, /cloud-in-school\/contracts/);
   const byId = new Map((registry.debts || []).map((debt) => [debt.id, debt]));
   const expectedStatuses = new Map([
-    ["PLUGIN_RUNTIME_SCHEMA_TRANSITION", "OPEN_CONTRACT_DEBT"],
-    ["PLUGIN_RUNTIME_HOST_MATRIX_TRANSITION", "OPEN_CONTRACT_DEBT"],
-    ["PLUGIN_RUNTIME_FIXTURES_OUTSIDE_CONTRACTS", "OPEN_CONTRACT_DEBT"],
+    ["PLUGIN_RUNTIME_SCHEMA_TRANSITION", "CLOSED_BY_W6_CONTRACT_SURFACE"],
+    ["PLUGIN_RUNTIME_HOST_MATRIX_TRANSITION", "CLOSED_BY_W6_CONTRACT_SURFACE"],
+    ["PLUGIN_RUNTIME_FIXTURES_OUTSIDE_CONTRACTS", "CLOSED_BY_W6_CONTRACT_SURFACE"],
     ["PLUGIN_INSTALL_REQUEST_CONTRACT_DRIFT", "CLOSED_BY_W6_CONTRACT_LIFECYCLE"],
     ["PLUGIN_LIFECYCLE_SECURITY_RUNTIME_EXTENSION", "CLOSED_BY_W6_CONTRACT_LIFECYCLE"],
     ["PLUGIN_COMMAND_INVOKE_CONTRACT_DRIFT", "CLOSED_BY_W6_CONTRACT_LIFECYCLE"]
@@ -153,7 +200,7 @@ test("W6-01a contract debt: transitional runtime surfaces are explicitly registe
     "PLUGIN_RUNTIME_HOST_MATRIX_TRANSITION",
     "PLUGIN_RUNTIME_FIXTURES_OUTSIDE_CONTRACTS"
   ]) {
-    assert.match(byId.get(id).resolution || "", /AUTO-022/, id + " must remain explicitly deferred to AUTO-022");
+    assert.match(byId.get(id).resolution_evidence || "", /AUTO-022/, id + " 必须保留 AUTO-022 的结项证据");
   }
   for (const id of [
     "PLUGIN_INSTALL_REQUEST_CONTRACT_DRIFT",
@@ -164,9 +211,9 @@ test("W6-01a contract debt: transitional runtime surfaces are explicitly registe
     assert.match(byId.get(id).resolution_evidence || "", /Plugin/, id + " must retain closure evidence");
   }
   assert.deepEqual(
-    byId.get("PLUGIN_RUNTIME_SCHEMA_TRANSITION").unregistered_runtime_fields,
+    byId.get("PLUGIN_RUNTIME_SCHEMA_TRANSITION").resolved_contract_fields,
     ["type", "route", "url", "artifact_path"],
-    "declarative command runtime fields must be itemized rather than silently treated as contract-registered"
+    "结项证据必须列出登记后的声明式命令字段"
   );
   assert.deepEqual(
     byId.get("PLUGIN_INSTALL_REQUEST_CONTRACT_DRIFT").unregistered_runtime_fields,
@@ -189,12 +236,27 @@ test("W6-01a contract debt: transitional runtime surfaces are explicitly registe
   );
 });
 
-test("W6-00 examples: both signed reference manifests pass the transitional runtime schema", () => {
+function assertManifestSchema(manifestPath) {
+  const manifest = parsePluginManifestJson(fs.readFileSync(manifestPath, "utf8"));
+  assert.deepEqual(validatePluginRuntimeSchema(manifest), [], manifestPath);
+  const normalized = validatePluginManifest(manifest);
+  assert.equal(normalized.schema_version, "dis-extension/v2");
+
+  const missingPluginId = { ...manifest };
+  delete missingPluginId.plugin_id;
+  const issues = validatePluginRuntimeSchema(missingPluginId);
+  assert.ok(issues.some((issue) => issue.keyword === "required" && issue.missingProperty === "plugin_id"), manifestPath);
+  assert.throws(
+    () => validatePluginManifest(missingPluginId),
+    (error) => error.detail?.runtime_validation_code === RUNTIME_VALIDATION_CODES.SCHEMA_INVALID,
+    manifestPath
+  );
+  return normalized;
+}
+
+test("W6 契约：两份签名示例通过正式 Schema，移除必填字段后拒绝", () => {
   for (const dirName of ["hello-campus-plugin", "parcel-station-plugin"]) {
-    const loaded = loadPluginDirectory(path.join(REPO_ROOT, "examples", dirName));
-    assert.deepEqual(validatePluginRuntimeSchema(loaded.manifest), [], dirName);
-    const normalized = validatePluginManifest(loaded.manifest);
-    assert.equal(normalized.schema_version, "dis-extension/v2");
+    assertManifestSchema(path.join(REPO_ROOT, "examples", dirName, "manifest.json"));
   }
 });
 
@@ -204,24 +266,22 @@ test("W6-00 honest guide: documented CLI, slots, permissions, and boundaries mat
   assert.match(output, /PLUGIN-GUIDE PASS/);
 });
 
-test("W6-00 CLI init: generated manifest passes the transitional runtime schema and semantic validation", async (t) => {
-  const os = await import("node:os");
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "dis-w600-cli-init-"));
+test("W6 契约：CLI init 四种输出通过正式 Schema，移除必填字段后拒绝", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cis-w6-cli-init-"));
   try {
     const cliPath = path.join(REPO_ROOT, "packages/plugin-sdk/bin/dis-plugin.mjs");
-    const keyHome = fs.mkdtempSync(path.join(os.tmpdir(), "dis-w600-keys-"));
-    try {
-      execFileSync("node", [cliPath, "init", tmpDir, "--id", "org.example.w600-runtime"], {
+    const keyHome = path.join(tmpDir, "keyring");
+    for (const template of PLUGIN_INIT_TEMPLATES) {
+      const pluginDir = path.join(tmpDir, template);
+      const pluginId = "org.example.w600-" + template;
+      const args = [cliPath, "init", pluginDir, "--id", pluginId];
+      if (template !== "legacy") args.push("--template", template);
+      execFileSync(process.execPath, args, {
         stdio: "pipe",
         env: { ...process.env, DIS_PLUGIN_KEY_HOME: keyHome }
       });
-    } finally {
-      fs.rmSync(keyHome, { recursive: true, force: true });
+      assert.equal(assertManifestSchema(path.join(pluginDir, "manifest.json")).plugin_id, pluginId);
     }
-    const loaded = loadPluginDirectory(tmpDir);
-    assert.deepEqual(validatePluginRuntimeSchema(loaded.manifest), []);
-    const normalized = validatePluginManifest(loaded.manifest);
-    assert.equal(normalized.plugin_id, "org.example.w600-runtime");
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
