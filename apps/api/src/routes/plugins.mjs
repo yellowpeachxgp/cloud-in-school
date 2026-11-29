@@ -1,7 +1,6 @@
 import { route } from "./route-table.mjs";
-import {
-  ContractError
-} from "../../../../packages/contracts/src/index.mjs";
+import { ContractError } from "../../../../packages/contracts/src/index.mjs";
+import { RUNTIME_VALIDATION_CODES } from "../../../../contracts/validation/plugin-extension-v2.mjs";
 
 export function createPluginsRoutes(ctx) {
   const {
@@ -22,7 +21,13 @@ export function createPluginsRoutes(ctx) {
     if (suppliedPublicKeyBase64 !== undefined && typeof suppliedPublicKeyBase64 !== "string") {
       throw new ContractError("BAD_REQUEST", "public_key_base64 must be a base64 Ed25519 SPKI string when supplied");
     }
-    if (body?.manifest) {
+    if (Object.hasOwn(body ?? {}, "manifest")) {
+      const { manifest } = body;
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+        throw new ContractError("BAD_REQUEST", "插件安装清单必须是 JSON 对象", {
+          runtime_validation_code: RUNTIME_VALIDATION_CODES.SCHEMA_INVALID
+        });
+      }
       const canOverridePublicKey =
         Array.isArray(auth?.roles) &&
         (auth.roles.includes("PLATFORM_OWNER") || auth.roles.includes("ADMIN"));
@@ -35,7 +40,7 @@ export function createPluginsRoutes(ctx) {
       // with the host-configured publisher trust root (or the non-production
       // pinning rule); it never becomes trust input by itself.
       pluginBroker.registerPluginPackage({
-        manifest: body.manifest,
+        manifest,
         artifactMap: body.artifact_map || body.artifact_payloads || {},
         publicKeyBase64: suppliedPublicKeyBase64 ?? null,
         actorUserId: auth.cloudUserId,
