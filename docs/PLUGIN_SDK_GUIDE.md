@@ -372,7 +372,7 @@ JS
 
 `simulate` 应输出六个槽位，`home.cards` 显示「模拟自习卡片」，`showCardData` 的 `output.data_text` 应包含「空位 12」。`doctor` 应全部通过，包括 `signature.verify` 和 `pack.readiness`。`pack` 在 `zip_path` 中给出可取用的 ZIP，最后 `verify` 应报告 `input_kind: "zip"`、`key_source: "keyring"` 和两个已验证的产物。排错时可查 §9 的错误码，或查看 `doctor` JSON 中各检查的状态。
 
-AC‑43 回归从新建的空目录运行上述代码块，核对编辑后的名称、槽位和数据，以及最终 ZIP。正式分发时，云端公开安装入口接收签名清单及产物，Android 可导入 ZIP。两端均由宿主的发布者信任配置决定是否接受。教程密钥仅用于本地验证。
+AC‑43 回归从新建的空目录运行上述代码块，核对编辑后的名称、槽位和数据，以及最终 ZIP。正式分发时，云端公开安装入口接收签名清单及产物。Android 的签名安装器可验证此 ZIP，普通管理页导入入口以对应 Android 版本的功能说明为准。两端均由宿主的发布者信任配置决定是否接受。教程密钥仅用于本地验证。
 
 ## 11. 内置示例与加载可观测性
 
