@@ -125,6 +125,16 @@ errors:
     retryable: true
     user_action: RETRY_WITH_SAME_IDEMPOTENCY_KEY_TO_RECONCILE
     description: 快照提交耐久性待核验；保持原键和原请求，禁止换键重建。
+  - code: PAYLOAD_TOO_LARGE
+    http_status: 413
+    retryable: false
+    user_action: FIX_REQUEST_FIELDS
+    description: 请求体超过网关上限，须减小请求体再提交。
+  - code: SERVER_DRAINING
+    http_status: 503
+    retryable: true
+    user_action: WAIT_FOR_RETRY_AFTER
+    description: 网关正在停机排空，新的写请求在分派前被拒绝。请遵循 Retry-After。
   - code: BAD_REQUEST
     http_status: 400
     retryable: false

@@ -22,9 +22,7 @@ servers:
     description: Local Development & Contract Verification Server
 tags:
   - name: moments
-    description: |
-      寻物招领、闲置教材、物品防丢及公开认领页。
-      x-dis-optional-security 列出接受匿名请求的操作所支持的会话方式。操作描述列出使用会话的场景及各动作的权限。
+    description: 寻物招领、闲置教材、物品防丢及公开认领页。操作描述列出各动作对会话和资源角色的要求。
   - name: system
     description: Health, readiness, and live OpenAPI contract discovery
   - name: auth
@@ -5298,14 +5296,14 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: not_applicable
-      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE]
       summary: 读取校园动态快照
       description: |
         匿名可读。会话有效时按查看者投影。筛选只作用于寻物招领帖。
         受保护联系方式按帖子及认领关系遮蔽，私密留言仅本人、帖主或管理历史无主帖的管理员可见。
         防丢码登记和拾得上报仅归属账号及平台管理员可见，匿名返回空数组。
-      security: []
-      x-dis-optional-security:
+      security:
+        - {}
         - bearerAuth: []
         - webSessionCookie: []
       parameters:
@@ -5362,7 +5360,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 发布寻物或招领帖
       description: |
         需要有效云端会话，发帖账号由会话决定。提供非空 owner_cloud_user_id 时必须等于当前账号。
@@ -5404,7 +5402,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/posts/{postId}/comments:
     post:
       operationId: addMomentsPostComment
@@ -5412,13 +5410,13 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 给寻物招领帖添加留言
       description: |
         匿名可发公开留言。私密标记或约定的私密前缀需要有效云端会话，私密留言按会话投影。
         已登录且被帖主屏蔽的账号不能留言。重复提交可能生成多条留言。
-      security: []
-      x-dis-optional-security:
+      security:
+        - {}
         - bearerAuth: []
         - webSessionCookie: []
       parameters:
@@ -5450,7 +5448,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/posts/{postId}/contact-requests:
     post:
       operationId: createMomentsContactRequest
@@ -5458,7 +5456,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: optional
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 向帖主发起认领申请或追加私信
       description: |
         需要有效云端会话。帖主不能对自己的帖子发起申请，被屏蔽的账号不能发起申请。
@@ -5509,14 +5507,14 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
     get:
       operationId: listMomentsContactRequests
       tags: [moments]
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: not_applicable
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE]
       summary: 查看此帖的认领申请和私信
       description: |
         需要有效云端会话。帖主及管理历史无主帖的管理员可见全部申请，其他账号只见本人申请。
@@ -5550,7 +5548,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: optional
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 处理认领申请或回复私信
       description: |
         需要有效云端会话。帖主或管理历史无主帖的管理员可同意申请，双方可回复。
@@ -5598,7 +5596,7 @@ paths:
         '429':
           $ref: '#/components/responses/RateLimited'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/posts/{postId}/action:
     post:
       operationId: mutateMomentsPost
@@ -5606,7 +5604,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 处理寻物招领帖状态、互动或历史归属
       description: |
         LIKE、FAVORITE、REPORT 可匿名调用，重复请求可累加计数。
@@ -5614,8 +5612,8 @@ paths:
         普通账号通过原始所有权凭证或可信唯一 SSO 绑定认领无主旧帖，
         管理员人工指派须指定有效账号（省略时为本人）并记录非空核验依据。
         帖子已绑定本人时再次认领返回 200。已归属其他账号时返回 409。
-      security: []
-      x-dis-optional-security:
+      security:
+        - {}
         - bearerAuth: []
         - webSessionCookie: []
       parameters:
@@ -5648,7 +5646,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/books:
     post:
       operationId: createMomentsBookListing
@@ -5656,7 +5654,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 发布二手教材挂单
       description: |
         需要有效云端会话，卖家由会话决定。可指定挂单 ID，重复 ID 返回 409，不作为重放处理。
@@ -5690,7 +5688,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/books/{bookId}/action:
     post:
       operationId: mutateMomentsBookListing
@@ -5698,13 +5696,13 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 更新教材挂单状态、点赞或删除
       description: |
         LIKE 可匿名调用，重复调用累加点赞。MARK_SOLD、MARK_AVAILABLE、DELETE 仅卖家本人或平台管理员可调用。
         已删除的挂单再次删除返回 404。
-      security: []
-      x-dis-optional-security:
+      security:
+        - {}
         - bearerAuth: []
         - webSessionCookie: []
       parameters:
@@ -5735,7 +5733,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/isbn-resolve:
     get:
       operationId: resolveMomentsIsbn
@@ -5743,7 +5741,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: not_applicable
-      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE]
       summary: 在本地教材目录按 ISBN、书名或课程查找
       description: 优先取非空 isbn，否则取 keyword。清理搜索词后按子串匹配，未找到时 matched 为 null，仍返回目录。
       security: []
@@ -5778,7 +5776,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 登记或更新物品防丢码
       description: |
         需要有效云端会话，既有标签仅归属账号或平台管理员可更新，其他账号使用该编号返回 409。
@@ -5814,7 +5812,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /api/v1/moments/anti-lost-tags/{tagCode}/report-found:
     post:
       operationId: reportAntiLostTagFound
@@ -5822,7 +5820,7 @@ paths:
       x-dis-status: active
       x-dis-api-version: v1
       x-dis-idempotency: none
-      x-dis-error-codes: [BAD_REQUEST, NOT_FOUND, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      x-dis-error-codes: [BAD_REQUEST, NOT_FOUND, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
       summary: 按防丢码上报拾得线索
       description: |
         允许匿名。有效标签收到线索并向登记失主投递通知。重复调用可新增线索。
@@ -5856,7 +5854,7 @@ paths:
         '413':
           $ref: '#/components/responses/MomentsRequestTooLarge'
         '503':
-          $ref: '#/components/responses/MomentsUnavailable'
+          $ref: '#/components/responses/MomentsWriteUnavailable'
   /claim/{tagCode}:
     get:
       operationId: getAntiLostClaimPage
@@ -6222,12 +6220,40 @@ components:
               - properties:
                   code:
                     const: PAYLOAD_TOO_LARGE
+                  error:
+                    properties:
+                      code:
+                        const: PAYLOAD_TOO_LARGE
     MomentsUnavailable:
-      description: 存储不可写或提交状态待核验时返回 STORAGE_PERSISTENCE_FAILED 或 STORAGE_COMMIT_UNKNOWN。停止接收写入时变更请求返回 SERVER_DRAINING。
+      description: 存储不可写或提交状态待核验，返回 STORAGE_PERSISTENCE_FAILED 或 STORAGE_COMMIT_UNKNOWN。
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/MomentsErrorEnvelope'
+            $ref: '#/components/schemas/MomentsStorageErrorEnvelope'
+    MomentsWriteUnavailable:
+      description: |
+        存储故障返回 STORAGE_PERSISTENCE_FAILED 或 STORAGE_COMMIT_UNKNOWN。
+        停机排空拒绝新的写请求，返回 SERVER_DRAINING 和 Retry-After。排空响应正文为 JSON，现有网关未设置 Content-Type。
+      headers:
+        Retry-After:
+          description: 停机排空响应中的等待秒数。
+          schema:
+            type: integer
+            const: 2
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/MomentsStorageErrorEnvelope'
+              - allOf:
+                  - $ref: '#/components/schemas/MomentsErrorEnvelope'
+                  - properties:
+                      code:
+                        const: SERVER_DRAINING
+                      error:
+                        properties:
+                          code:
+                            const: SERVER_DRAINING
     BadRequest:
       description: Invalid request parameters or schema validation failure
       content:
@@ -6310,6 +6336,16 @@ components:
               type: object
         meta:
           $ref: '#/components/schemas/ResponseMeta'
+    MomentsStorageErrorEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsErrorEnvelope'
+        - properties:
+            code:
+              enum: [STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+            error:
+              properties:
+                code:
+                  enum: [STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
     MomentsSuccessEnvelope:
       type: object
       required: [ok, code, request_id, data, meta]
