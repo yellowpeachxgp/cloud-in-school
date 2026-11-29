@@ -7,7 +7,6 @@ import { REPO_ROOT } from "../../packages/contracts/src/index.mjs";
 const migrationsDir = path.join(REPO_ROOT, "packages/db/migrations");
 const ownerLabel = "cis.cloud-in-school.pg-migration-owner";
 const containerIdPattern = /^[a-f0-9]{64}$/;
-const cleanupWait = new Int32Array(new SharedArrayBuffer(4));
 const startPostgres = [
   "set -eu",
   "initdb -D /tmp/pgdata --auth-local=trust --auth-host=reject >/dev/null",
@@ -28,44 +27,39 @@ export function postgresMigrationRuntime(t) {
   return null;
 }
 
-function inspectOwnedContainer(run, name, owner, timedOut) {
+function inspectOwnedContainer(run, name, owner) {
   const format = '[{{json .Id}},{{json .Name}},{{json (index .Config.Labels "' + ownerLabel + '")}}]';
-  // CLI 超时后，守护进程可能仍在登记容器。仅在名称尚未出现时短暂重查。
-  for (const delay of timedOut ? [0, 100, 400, 1_000] : [0]) {
-    if (delay) Atomics.wait(cleanupWait, 0, 0, delay);
-    let identity;
-    try {
-      identity = JSON.parse(run(["container", "inspect", "--format", format, name]));
-    } catch (error) {
-      if (error.status === 1 && String(error.stderr).trimEnd().endsWith("No such container: " + name)) continue;
-      throw error;
-    }
-    const [id, actualName, actualOwner] = identity;
-    if (actualName !== "/" + name || actualOwner !== owner) return undefined;
-    assert.match(id, containerIdPattern, "Docker inspect 未返回完整的容器 ID");
-    return id;
+  let identity;
+  try {
+    identity = JSON.parse(run(["container", "inspect", "--format", format, name]));
+  } catch (error) {
+    // 查无对象也只说明当前不可见。命令结果未知时必须保留失败。
+    throw new Error("无法确认本次 Docker 创建结果，容器名 " + name, { cause: error });
   }
-  return undefined;
+  const [id, actualName, actualOwner] = identity;
+  if (actualName !== "/" + name || actualOwner !== owner) return undefined;
+  assert.match(id, containerIdPattern, "Docker inspect 未返回完整的容器 ID");
+  return id;
 }
 
 export function runPostgresMigrationContainer({ docker, image }, version, script, timeout = 60_000, execute = execFileSync) {
   const name = "cis-cloud-in-school-r0-3-pg-" + version + "-" + randomUUID();
   const owner = randomUUID();
-  const run = (args, limit = 15_000) => execute(docker, args, {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: limit
-  });
+  const commandOptions = { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+  const run = (args, limit = 15_000) => execute(docker, args, { ...commandOptions, timeout: limit });
 
   let container;
   let operationError;
   try {
-    const created = run([
+    // 等待 Docker 创建命令结束再收尾，创建请求可能在客户端退出后仍由守护进程完成。
+    const created = execute(docker, [
       "create", "--pull=never", "--name", name, "--label", ownerLabel + "=" + owner,
       "--network", "none",
       "--tmpfs", "/var/lib/postgresql/data",
       "--user", "postgres",
       "--volume", migrationsDir + ":/migrations:ro",
       image, "sh", "-c", startPostgres + "\n" + script
-    ]).trim();
+    ], commandOptions).trim();
     assert.match(created, containerIdPattern, "Docker create 未返回完整的容器 ID");
     container = created;
     return run(["start", "--attach", container], timeout);
@@ -75,10 +69,13 @@ export function runPostgresMigrationContainer({ docker, image }, version, script
   } finally {
     try {
       // 创建响应未返回 ID 时，确认精确名称和本次标签后也只按完整 ID 删除。
-      const ownedId = container ?? inspectOwnedContainer(run, name, owner, operationError?.code === "ETIMEDOUT");
+      const ownedId = container ?? inspectOwnedContainer(run, name, owner);
       if (ownedId) run(["rm", "--force", "--volumes", ownedId]);
     } catch (cleanupError) {
-      if (operationError) throw new AggregateError([operationError, cleanupError], "迁移容器操作和清理均失败");
+      if (operationError) {
+        const message = container ? "迁移容器操作和清理均失败" : "Docker 创建结果或清理状态无法确认";
+        throw new AggregateError([operationError, cleanupError], message);
+      }
       throw cleanupError;
     }
   }
