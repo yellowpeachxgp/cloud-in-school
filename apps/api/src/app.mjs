@@ -559,7 +559,7 @@ export function createCampusCloudApp(options = {}) {
   const coreRoutes = createCoreRoutes(ctx);
   const extensionRoutes = createExtensionRoutes(ctx);
   const reservedRoutes = createReservedRoutes();
-  ctx.getCoreRouteCount = () => coreRoutes.length;
+  ctx.getActiveRouteCount = () => coreRoutes.length + extensionRoutes.length;
   const router = createCampusRouter(ctx, { coreRoutes, extensionRoutes, reservedRoutes });
 
   return {

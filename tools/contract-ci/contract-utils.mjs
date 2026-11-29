@@ -166,6 +166,45 @@ export function parseOpenApiOperations(yamlText) {
   return operations;
 }
 
+export function openApiOperationLines(lines, operation) {
+  const start = operation.line - 1;
+  let end = start + 1;
+  while (end < lines.length) {
+    const line = lines[end];
+    const method = line.match(/^    ([a-z]+):\s*$/);
+    if (/^\S|^  \//.test(line) || (method && OPENAPI_HTTP_METHODS.has(method[1]))) break;
+    end += 1;
+  }
+  return lines.slice(start, end);
+}
+
+export function parseOperationSecurity(lines, operation) {
+  const block = openApiOperationLines(lines, operation);
+  const start = block.findIndex((line) => /^      security:/.test(line));
+  if (start === -1) return null;
+  if (/^      security: \[\]\s*$/.test(block[start])) {
+    return { alternatives: [], anonymousLines: [] };
+  }
+  if (!/^      security:\s*$/.test(block[start])) return null;
+
+  const alternatives = [];
+  const anonymousLines = [];
+  for (let index = start + 1; index < block.length; index += 1) {
+    const line = block[index];
+    if (/^\s*(?:#.*)?$/.test(line)) continue;
+    if (!/^ {7}/.test(line)) break;
+    if (/^        - \{\}\s*$/.test(line)) {
+      alternatives.push({});
+      anonymousLines.push(operation.line + index);
+      continue;
+    }
+    const match = line.match(/^        - ([A-Za-z0-9_-]+): \[\]\s*$/);
+    if (!match) return null;
+    alternatives.push({ [match[1]]: [] });
+  }
+  return alternatives.length > 0 ? { alternatives, anonymousLines } : null;
+}
+
 export function parseEndpointInventory(yamlText) {
   const endpoints = [];
   let current = null;
@@ -191,6 +230,8 @@ export function parseEndpointInventory(yamlText) {
     if (operationMatch) current.operationId = operationMatch[1];
     const authMatch = line.match(/^\s*auth:\s*([A-Za-z0-9_]+)\s*$/);
     if (authMatch) current.auth = authMatch[1];
+    const sessionAuthMatch = line.match(/^\s*session_auth:\s*([A-Za-z0-9_]+)\s*$/);
+    if (sessionAuthMatch) current.sessionAuth = sessionAuthMatch[1];
     const ownerMatch = line.match(/^\s*owner:\s*([A-Za-z0-9_-]+)\s*$/);
     if (ownerMatch) current.owner = ownerMatch[1];
     const statusMatch = line.match(/^\s*status:\s*([A-Za-z0-9_-]+)\s*$/);

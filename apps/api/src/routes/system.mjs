@@ -60,7 +60,7 @@ export function createSystemRoutes(ctx) {
     data: {
       openapi: "3.1.2",
       spec_yaml_length: loadOpenApiText().length,
-      registered_operations: ctx.getCoreRouteCount()
+      registered_operations: ctx.getActiveRouteCount()
     }
   }))
   ];

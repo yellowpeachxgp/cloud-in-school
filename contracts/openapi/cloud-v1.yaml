@@ -21,6 +21,8 @@ servers:
   - url: http://127.0.0.1:4100
     description: Local Development & Contract Verification Server
 tags:
+  - name: moments
+    description: 寻物招领、闲置教材、物品防丢及公开认领页。操作描述列出各动作对会话和资源角色的要求。
   - name: system
     description: Health, readiness, and live OpenAPI contract discovery
   - name: auth
@@ -126,14 +128,36 @@ paths:
     get:
       operationId: getOpenApiSpec
       tags: [system]
-      summary: Return the active OpenAPI 3.1.2 contract
+      summary: 读取 OpenAPI 版本和活动路由登记数
       responses:
         '200':
-          description: OpenAPI 3.1.2 JSON document
+          description: 权威 OpenAPI 元数据与运行时的活动路由登记数
           content:
             application/json:
               schema:
                 type: object
+                required: [ok, code, request_id, data, meta]
+                properties:
+                  ok:
+                    const: true
+                  code:
+                    const: OPENAPI_SPEC
+                  request_id:
+                    type: string
+                  data:
+                    type: object
+                    required: [openapi, spec_yaml_length, registered_operations]
+                    properties:
+                      openapi:
+                        const: '3.1.2'
+                      spec_yaml_length:
+                        type: integer
+                        description: 权威 YAML 文本的 UTF-16 代码单元数。
+                      registered_operations:
+                        type: integer
+                        description: 已登记的 active 操作数，包含 Moments 和认领页。
+                  meta:
+                    $ref: '#/components/schemas/ResponseMeta'
   /api/v1/auth/mobile/start:
     post:
       operationId: startMobileAuthTransaction
@@ -5265,13 +5289,660 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '429':
           $ref: '#/components/responses/RateLimited'
+  /api/v1/moments/snapshot:
+    get:
+      operationId: getMomentsSnapshot
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: not_applicable
+      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE]
+      summary: 读取校园动态快照
+      description: |
+        匿名可读。会话有效时按查看者投影。筛选只作用于寻物招领帖。
+        受保护联系方式按帖子及认领关系遮蔽，私密留言仅本人、帖主或管理历史无主帖的管理员可见。
+        防丢码登记和拾得上报仅归属账号及平台管理员可见，匿名返回空数组。
+      security:
+        - {}
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - name: type
+          in: query
+          description: 去除首尾空白并转为大写，有效筛选值为 LOST、FOUND。
+          schema:
+            type: string
+          example: LOST
+        - name: campus
+          in: query
+          description: 按校区名称精确筛选。空值、全部或 ALL 代表所有校区。
+          schema:
+            type: string
+          example: 示例校区
+        - name: keyword
+          in: query
+          description: 对标题、类别、地点和说明做不区分大小写的子串匹配。
+          schema:
+            type: string
+          example: 水壶
+      responses:
+        '200':
+          description: 已按查看者投影的动态快照
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsSnapshotEnvelope'
+              example:
+                ok: true
+                code: MOMENTS_SNAPSHOT_OK
+                request_id: req_demo_moments
+                data:
+                  school_id: haut
+                  updated_at: '2026-01-01T08:00:00Z'
+                  posts: []
+                  book_listings: []
+                  anti_lost_tags: []
+                  isbn_catalog: []
+                meta:
+                  request_id: req_demo_moments
+                  api_version: v1
+                  next_cursor: null
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsUnavailable'
+  /api/v1/moments/posts:
+    post:
+      operationId: createMomentsPost
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 发布寻物或招领帖
+      description: |
+        需要有效云端会话，发帖账号由会话决定。提供非空 owner_cloud_user_id 时必须等于当前账号。
+        可指定帖子 ID。已存在时返回 409，重复提交不会作为成功重放。
+      security:
+        - bearerAuth: []
+        - webSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsCreatePostRequest'
+            example:
+              id: mp_demo_01
+              type: LOST
+              title: 合成水壶
+              campus: 示例校区
+              contact_visibility: ON_REQUEST
+      responses:
+        '201':
+          description: 已创建并投影给发帖账号的帖子
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsCreatedPostEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: 匿名指定所有者或指定其他账号
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/posts/{postId}/comments:
+    post:
+      operationId: addMomentsPostComment
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 给寻物招领帖添加留言
+      description: |
+        匿名可发公开留言。私密标记或约定的私密前缀需要有效云端会话，私密留言按会话投影。
+        已登录且被帖主屏蔽的账号不能留言。重复提交可能生成多条留言。
+      security:
+        - {}
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsPostIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsAddCommentRequest'
+            example:
+              content: 请问水壶是什么颜色
+              is_private_to_initiator: false
+      responses:
+        '201':
+          description: 留言已追加，返回按查看者投影的完整帖子
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsCommentAddedEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/MomentsForbidden'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/posts/{postId}/contact-requests:
+    post:
+      operationId: createMomentsContactRequest
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: optional
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 向帖主发起认领申请或追加私信
+      description: |
+        需要有效云端会话。帖主不能对自己的帖子发起申请，被屏蔽的账号不能发起申请。
+        首次发送创建申请，现有待处理或已同意的会话内追加消息。
+        幂等键按 Idempotency-Key、client_request_id、idempotency_key 的优先级取值。
+        在同一帖子和发送者的会话范围内，有效收据的重放返回 200，确认载荷变化则返回 409。
+        未提供键的重试可能追加消息。已关闭或已结案、发送超频时按当前状态拒绝。
+      security:
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsPostIdPath'
+        - $ref: '#/components/parameters/MomentsIdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsCreateContactRequest'
+            example:
+              message: 我想核对合成物品的外观
+              client_request_id: moments-demo-message-01
+      responses:
+        '200':
+          description: CONTACT_REQUEST_DUPLICATE，返回既有申请的当前投影
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsContactDuplicateEnvelope'
+        '201':
+          description: CONTACT_REQUEST_CREATED 或 CONTACT_MESSAGE_APPENDED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsContactCreatedEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/MomentsForbidden'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+    get:
+      operationId: listMomentsContactRequests
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: not_applicable
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE]
+      summary: 查看此帖的认领申请和私信
+      description: |
+        需要有效云端会话。帖主及管理历史无主帖的管理员可见全部申请，其他账号只见本人申请。
+        未被屏蔽且申请已同意的申请人可见发起人联系方式。没有可见申请时 requests 为空数组。
+      security:
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsPostIdPath'
+      responses:
+        '200':
+          description: 当前查看者可见的申请
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsContactListEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsUnavailable'
+  /api/v1/moments/posts/{postId}/contact-requests/{requestId}/action:
+    post:
+      operationId: handleMomentsContactRequestAction
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: optional
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, RATE_LIMITED, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 处理认领申请或回复私信
+      description: |
+        需要有效云端会话。帖主或管理历史无主帖的管理员可同意申请，双方可回复。
+        帖主或平台管理员可拒绝和屏蔽，参与者或平台管理员可举报。
+        屏蔽撤销该申请人的既有申请权限并隐藏其留言。已同意申请再次同意不会重复发同意通知。
+        回复及同意附言支持幂等键，优先级为 Idempotency-Key、idempotency_key、client_message_id。
+        回复重放返回 CONTACT_MESSAGE_DUPLICATE。同意附言重放仍返回 CONTACT_REQUEST_UPDATED，
+        已确认的载荷冲突返回 409。其他分支无重放保证。
+      security:
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsPostIdPath'
+        - $ref: '#/components/parameters/MomentsRequestIdPath'
+        - $ref: '#/components/parameters/MomentsIdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsContactActionRequest'
+            example:
+              action: REPLY
+              reply_message: 合成回复，约在服务台核对
+              client_message_id: moments-demo-reply-01
+      responses:
+        '200':
+          description: 已更新的申请或回复重复确认
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsContactActionEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/MomentsForbidden'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/posts/{postId}/action:
+    post:
+      operationId: mutateMomentsPost
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 处理寻物招领帖状态、互动或历史归属
+      description: |
+        LIKE、FAVORITE、REPORT 可匿名调用，重复请求可累加计数。
+        RESOLVE、REOPEN、DELETE 需帖主或平台管理员。CLAIM_OWNERSHIP 需登录。
+        普通账号通过原始所有权凭证或可信唯一 SSO 绑定认领无主旧帖，
+        管理员人工指派须指定有效账号（省略时为本人）并记录非空核验依据。
+        帖子已绑定本人时再次认领返回 200。已归属其他账号时返回 409。
+      security:
+        - {}
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsPostIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsPostActionRequest'
+            example:
+              action: RESOLVE
+      responses:
+        '200':
+          description: 更新、认领或删除结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsPostActionEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/MomentsForbidden'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/books:
+    post:
+      operationId: createMomentsBookListing
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 发布二手教材挂单
+      description: |
+        需要有效云端会话，卖家由会话决定。可指定挂单 ID，重复 ID 返回 409，不作为重放处理。
+      security:
+        - bearerAuth: []
+        - webSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsCreateBookRequest'
+            example:
+              id: mb_demo_01
+              title: 合成教材
+              author_publisher: 示例出版社
+              price_yuan: 12
+      responses:
+        '201':
+          description: 已创建的教材挂单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsBookCreatedEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/books/{bookId}/action:
+    post:
+      operationId: mutateMomentsBookListing
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, FORBIDDEN, NOT_FOUND, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 更新教材挂单状态、点赞或删除
+      description: |
+        LIKE 可匿名调用，重复调用累加点赞。MARK_SOLD、MARK_AVAILABLE、DELETE 仅卖家本人或平台管理员可调用。
+        已删除的挂单再次删除返回 404。
+      security:
+        - {}
+        - bearerAuth: []
+        - webSessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsBookIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsBookActionRequest'
+            example:
+              action: MARK_SOLD
+      responses:
+        '200':
+          description: 更新或删除结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsBookActionEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/MomentsForbidden'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/isbn-resolve:
+    get:
+      operationId: resolveMomentsIsbn
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: not_applicable
+      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE]
+      summary: 在本地教材目录按 ISBN、书名或课程查找
+      description: 优先取非空 isbn，否则取 keyword。清理搜索词后按子串匹配，未找到时 matched 为 null，仍返回目录。
+      security: []
+      parameters:
+        - name: isbn
+          in: query
+          schema:
+            type: string
+          example: '0000000000000'
+        - name: keyword
+          in: query
+          schema:
+            type: string
+          example: 合成教材
+      responses:
+        '200':
+          description: 首条匹配条目及完整本地目录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsIsbnEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsUnavailable'
+  /api/v1/moments/anti-lost-tags:
+    post:
+      operationId: upsertAntiLostTag
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 登记或更新物品防丢码
+      description: |
+        需要有效云端会话，既有标签仅归属账号或平台管理员可更新，其他账号使用该编号返回 409。
+        合法编号命中已有标签时更新其登记。缺省或格式不符时分配新编号。请求无重放收据。
+        联系方式默认私密。只有显式选择 PUBLIC_WHEN_LOST 且失主明确挂失时才可能展示于认领页。
+      security:
+        - bearerAuth: []
+        - webSessionCookie: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsUpsertTagRequest'
+            example:
+              tag_code: HAUT-TAG-DEMO01
+              item_name: 合成水壶
+              status: NORMAL
+              contact_visibility: PRIVATE
+      responses:
+        '200':
+          description: 防丢码登记及当前账号可见的报告
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsTagUpsertedEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /api/v1/moments/anti-lost-tags/{tagCode}/report-found:
+    post:
+      operationId: reportAntiLostTagFound
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: none
+      x-dis-error-codes: [BAD_REQUEST, NOT_FOUND, CONFLICT, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN, PAYLOAD_TOO_LARGE, SERVER_DRAINING]
+      summary: 按防丢码上报拾得线索
+      description: |
+        允许匿名。有效标签收到线索并向登记失主投递通知。重复调用可新增线索。
+        仅失主已明确挂失的 LOST 标签可因上报进入 FOUND_REPORTED。
+        确认响应仅包含标签编号、上报编号、提交标记与更新时间。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsTagCodePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MomentsReportFoundRequest'
+            example:
+              found_location: 示例服务台
+              message: 已交服务台登记
+      responses:
+        '200':
+          description: 拾得上报已保存
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MomentsFoundReportedEnvelope'
+        '400':
+          $ref: '#/components/responses/MomentsBadRequest'
+        '404':
+          $ref: '#/components/responses/MomentsNotFound'
+        '409':
+          $ref: '#/components/responses/MomentsConflict'
+        '413':
+          $ref: '#/components/responses/MomentsRequestTooLarge'
+        '503':
+          $ref: '#/components/responses/MomentsWriteUnavailable'
+  /claim/{tagCode}:
+    get:
+      operationId: getAntiLostClaimPage
+      tags: [moments]
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-idempotency: not_applicable
+      x-dis-error-codes: [BAD_REQUEST, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+      summary: 显示防丢码公开认领页
+      description: |
+        扫码或浏览器访问，无需会话。有效标签呈现物品说明及拾得表单，由上报操作接收表单数据。
+        同时满足显式同意公开、失主明确挂失、状态为 LOST 或 FOUND_REPORTED 且存在联系方式时，
+        页面才显示失主名字和联系方式。标签不存在或被停用时返回 404 HTML。
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/MomentsTagCodePath'
+      responses:
+        '200':
+          description: 有效标签的公开认领页面，字符集为 UTF-8
+          content:
+            text/html:
+              schema:
+                type: string
+              example: '<!doctype html><html lang="zh-CN"><title>防丢码认领 · HAUT-TAG-DEMO01</title><h1>合成水壶</h1><p>已登记失主</p></html>'
+        '400':
+          description: 标签编号的 URL 编码无效，返回 BAD_REQUEST
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: 标签不存在、未登记或已停用的 HTML 提示，字符集为 UTF-8
+          content:
+            text/html:
+              schema:
+                type: string
+              example: '<!doctype html><html lang="zh-CN"><title>防丢码认领 · HAUT-TAG-ABSENT</title><h1>未登记或已停用的防丢标签</h1></html>'
+        '503':
+          $ref: '#/components/responses/MomentsUnavailable'
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    webSessionCookie:
+      type: apiKey
+      in: cookie
+      name: dis_web_session
+      description: 有效的 Cloud 网页会话。变更请求沿用现有跨站和 Origin 防护。
   parameters:
+    MomentsPostIdPath:
+      name: postId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: mp_demo_01
+    MomentsRequestIdPath:
+      name: requestId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: mcr_demo_01
+    MomentsBookIdPath:
+      name: bookId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: mb_demo_01
+    MomentsTagCodePath:
+      name: tagCode
+      in: path
+      required: true
+      description: 防丢码，解码后去除首尾空白并转为大写。
+      schema:
+        type: string
+      example: HAUT-TAG-DEMO01
+    MomentsIdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: 私信可选的重放键，优先于正文兼容字段。去除首尾空白。
+      schema:
+        type: string
+      example: moments-demo-message-01
     IdempotencyKeyHeader:
       name: Idempotency-Key
       in: header
@@ -5515,6 +6186,74 @@ components:
         maxLength: 1024
       description: Opaque user-scoped and device-bound sync scan position. The client must pass the exact server-issued token unchanged and must never copy it between devices.
   responses:
+    MomentsBadRequest:
+      description: JSON 解析、路径编码或此操作的请求字段无效，返回 BAD_REQUEST。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/MomentsErrorEnvelope'
+    MomentsForbidden:
+      description: 当前资源角色、屏蔽状态或会话来源校验不允许该操作，返回 FORBIDDEN。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    MomentsNotFound:
+      description: 找不到请求的帖子、私信申请、教材挂单或标签，返回 NOT_FOUND。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    MomentsConflict:
+      description: 标识符已占用、资源状态不允许该操作或幂等键载荷冲突，返回 CONFLICT。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    MomentsRequestTooLarge:
+      description: JSON 请求体超过网关 1.5 MiB 上限，返回 PAYLOAD_TOO_LARGE。
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/MomentsErrorEnvelope'
+              - properties:
+                  code:
+                    const: PAYLOAD_TOO_LARGE
+                  error:
+                    properties:
+                      code:
+                        const: PAYLOAD_TOO_LARGE
+    MomentsUnavailable:
+      description: 存储不可写或提交状态待核验，返回 STORAGE_PERSISTENCE_FAILED 或 STORAGE_COMMIT_UNKNOWN。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/MomentsStorageErrorEnvelope'
+    MomentsWriteUnavailable:
+      description: |
+        存储故障返回 STORAGE_PERSISTENCE_FAILED 或 STORAGE_COMMIT_UNKNOWN。
+        停机排空拒绝新的写请求，返回 SERVER_DRAINING 和 Retry-After。排空响应正文为 JSON，现有网关未设置 Content-Type。
+      headers:
+        Retry-After:
+          description: 停机排空响应中的等待秒数。
+          schema:
+            type: integer
+            const: 2
+      content:
+        application/json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/MomentsStorageErrorEnvelope'
+              - allOf:
+                  - $ref: '#/components/schemas/MomentsErrorEnvelope'
+                  - properties:
+                      code:
+                        const: SERVER_DRAINING
+                      error:
+                        properties:
+                          code:
+                            const: SERVER_DRAINING
     BadRequest:
       description: Invalid request parameters or schema validation failure
       content:
@@ -5570,6 +6309,748 @@ components:
           schema:
             $ref: '#/components/schemas/FeatureNotEnabledErrorEnvelope'
   schemas:
+    MomentsErrorEnvelope:
+      description: 逻辑错误含 meta。请求体或停机边界错误可只提供基础错误字段。
+      type: object
+      required: [ok, code, request_id, error]
+      properties:
+        ok:
+          const: false
+        code:
+          type: string
+        request_id:
+          type: string
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            user_action:
+              type: string
+            retryable:
+              type: boolean
+            detail:
+              type: object
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+    MomentsStorageErrorEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsErrorEnvelope'
+        - properties:
+            code:
+              enum: [STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+            error:
+              properties:
+                code:
+                  enum: [STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]
+    MomentsSuccessEnvelope:
+      type: object
+      required: [ok, code, request_id, data, meta]
+      properties:
+        ok:
+          const: true
+        code:
+          type: string
+        request_id:
+          type: string
+        data:
+          type: object
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+          properties:
+            next_cursor:
+              type: 'null'
+    MomentsCreatePostRequest:
+      type: object
+      required: [title]
+      properties:
+        id:
+          type: string
+          description: 客户端指定时去空白截取前 40 个 UTF-16 代码单元。省略则生成。
+        type:
+          type: string
+          description: 转大写后 FOUND 表示招领。其他值使用 LOST。
+        title:
+          type: string
+          pattern: '\S'
+          description: 去空白后截取前 64 个 UTF-16 代码单元。
+        category:
+          type: string
+        campus:
+          type: string
+        location:
+          type: string
+        description:
+          type: string
+        contact:
+          type: string
+        reward_note:
+          type: string
+        author_name:
+          type: string
+        author_student_no_masked:
+          type: string
+          description: 可选的已脱敏学号。
+        owner_cloud_user_id:
+          type: [string, 'null']
+          description: 非空时仅接受会话自己的云端账号。
+        contact_visibility:
+          type: string
+          description: 转大写后 ON_REQUEST 表示申请后可见。其他值使用 PUBLIC。
+    MomentsAddCommentRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          pattern: '\S'
+          description: 去空白后截取前 240 个 UTF-16 代码单元。以【私密联系发起人】开头视为私密。
+        author_name:
+          type: string
+        contact_hint:
+          type: string
+        is_private_to_initiator:
+          type: boolean
+          default: false
+    MomentsCreateContactRequest:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+          pattern: '\S'
+          description: 去空白后长度须为 1–240 个 UTF-16 代码单元。
+        sender_name:
+          type: string
+        contact_info:
+          type: string
+          description: 可选的申请人联系方式，去空白后截取前 64 个 UTF-16 代码单元。
+        contact_hint:
+          type: string
+          description: contact_info 的兼容字段。
+        client_request_id:
+          type: string
+        idempotency_key:
+          type: string
+    MomentsContactActionRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          description: 转大写后接受 APPROVE、REPLY、REJECT、BLOCK 或 REPORT。
+        reply_message:
+          type: string
+          description: REPLY 的回复或 APPROVE 的可选附言。写入消息时去空白后长度须为 1–240 个 UTF-16 代码单元。
+        message:
+          type: string
+          description: REPLY 的 reply_message 兼容字段。
+        idempotency_key:
+          type: string
+        client_message_id:
+          type: string
+        reason:
+          type: string
+          description: REPORT 的举报原因。
+    MomentsPostActionRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          description: 转大写后接受 DELETE、RESOLVE、REOPEN、LIKE、FAVORITE、REPORT 或 CLAIM_OWNERSHIP。
+        reason:
+          type: string
+          description: 举报原因或管理员人工核验依据的兼容字段。
+        claim_token:
+          type: string
+          writeOnly: true
+          description: 普通账号认领历史无主帖时使用的原始所有权凭证。
+        target_owner_cloud_user_id:
+          type: string
+          description: 管理员人工指派的目标有效账号。
+        verification_note:
+          type: string
+          description: 管理员人工核验依据，去空白后截取前 240 个 UTF-16 代码单元。
+    MomentsCreateBookRequest:
+      type: object
+      required: [title]
+      properties:
+        id:
+          type: string
+          description: 客户端指定时去空白截取前 40 个 UTF-16 代码单元。省略则生成。
+        title:
+          type: string
+          pattern: '\S'
+          description: 去空白后截取前 80 个 UTF-16 代码单元。
+        isbn:
+          type: string
+        author_publisher:
+          type: string
+        course_name:
+          type: string
+        major_track:
+          type: string
+        campus:
+          type: string
+        condition_label:
+          type: string
+        price_yuan:
+          type: number
+          description: 转为数值后限制在 0–500；省略或转换后为零时使用 15。
+        original_price_yuan:
+          type: number
+          description: 转为数值后限制在 0–999；省略或转换后为零时使用 55。
+        delivery_mode:
+          type: string
+        contact:
+          type: string
+        seller_name:
+          type: string
+    MomentsBookActionRequest:
+      type: object
+      required: [action]
+      properties:
+        action:
+          type: string
+          description: 转大写后接受 DELETE、MARK_SOLD、MARK_AVAILABLE 或 LIKE。
+    MomentsUpsertTagRequest:
+      type: object
+      required: [item_name]
+      properties:
+        tag_code:
+          type: string
+          description: 去空白并转为大写。HAUT-TAG- 后须有 4–10 个字母或数字，否则生成新编号。
+        item_name:
+          type: string
+          pattern: '\S'
+          description: 去空白后截取前 48 个 UTF-16 代码单元。
+        category:
+          type: string
+        campus:
+          type: string
+        owner_name:
+          type: string
+        owner_contact:
+          type: string
+        return_note:
+          type: string
+        status:
+          type: string
+          description: 转大写后识别 NORMAL、LOST、FOUND_REPORTED、DISABLED。未先挂失时 FOUND_REPORTED 归为 NORMAL。
+        contact_visibility:
+          type: string
+          description: 转大写后 PUBLIC_WHEN_LOST 表示挂失时同意公开。其他明确提供的值使用 PRIVATE。
+    MomentsReportFoundRequest:
+      type: object
+      required: [found_location]
+      properties:
+        found_location:
+          type: string
+          pattern: '\S'
+          description: 去空白后截取前 80 个 UTF-16 代码单元。
+        finder_name:
+          type: string
+        finder_contact:
+          type: string
+        message:
+          type: string
+    MomentsComment:
+      type: object
+      required: [id, author_name, content, contact_hint, is_private_to_initiator, created_at]
+      properties:
+        id:
+          type: string
+        author_name:
+          type: string
+        content:
+          type: string
+        contact_hint:
+          type: string
+        is_private_to_initiator:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+    MomentsMatchedClue:
+      type: object
+      required: [id, type, title, location, match_score]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [LOST, FOUND]
+        title:
+          type: string
+        location:
+          type: string
+        contact:
+          type: string
+          description: 受保护联系方式在匹配摘要中始终遮蔽。
+        match_score:
+          type: integer
+          minimum: 0
+          maximum: 98
+    MomentsPost:
+      description: 按查看者投影的帖子，包括可见留言与匹配线索。
+      type: object
+      required: [id, type, title, status, comments, matched_clues, viewer_role, is_owner, can_manage, is_legacy_unowned, can_claim_legacy, contact_requests_count, pending_contact_requests_count, has_my_contact_request, my_contact_request_status]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [LOST, FOUND]
+        title:
+          type: string
+        category:
+          type: string
+        campus:
+          type: string
+        location:
+          type: string
+        description:
+          type: string
+        contact:
+          type: string
+          description: 按帖子设置及查看者关系返回实际值或提示。
+        contact_visibility:
+          type: string
+          enum: [PUBLIC, ON_REQUEST]
+        has_protected_contact:
+          type: boolean
+        reward_note:
+          type: string
+        status:
+          type: string
+          enum: [OPEN, RESOLVED, CLOSED]
+        author_name:
+          type: string
+        author_student_no_masked:
+          type: string
+        likes_count:
+          type: integer
+        favorites_count:
+          type: integer
+        reports_count:
+          type: integer
+          description: 仅管理员投影包含。
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        comments:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsComment'
+        matched_clues:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsMatchedClue'
+        viewer_role:
+          type: string
+          enum: [OWNER, ADMIN, AUTHENTICATED, GUEST]
+        is_owner:
+          type: boolean
+        can_manage:
+          type: boolean
+        is_legacy_unowned:
+          type: boolean
+        can_claim_legacy:
+          type: boolean
+        contact_requests_count:
+          type: integer
+        pending_contact_requests_count:
+          type: integer
+        has_my_contact_request:
+          type: boolean
+        my_contact_request_status:
+          type: [string, 'null']
+    MomentsContactMessage:
+      type: object
+      required: [id, sender_role, sender_name, content, created_at]
+      properties:
+        id:
+          type: string
+        sender_role:
+          type: string
+          enum: [OWNER, REQUESTER]
+        sender_name:
+          type: string
+        content:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    MomentsContactThread:
+      type: object
+      required: [id, post_id, sender_name, message, contact_info, status, reply_message, messages, initiator_contact, created_at, updated_at]
+      properties:
+        id:
+          type: string
+        post_id:
+          type: string
+        sender_name:
+          type: string
+        message:
+          type: string
+        contact_info:
+          type: string
+          description: 无查看权限时返回空字符串。
+        status:
+          type: string
+          enum: [PENDING, APPROVED, REJECTED, BLOCKED]
+        reply_message:
+          type: [string, 'null']
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsContactMessage'
+        initiator_contact:
+          type: [string, 'null']
+          description: 会话未批准或查看条件不满足时为 null。
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    MomentsBookListing:
+      type: object
+      required: [id, title, status, is_owner, can_manage, is_legacy_unowned]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        isbn:
+          type: string
+        author_publisher:
+          type: string
+        course_name:
+          type: string
+        major_track:
+          type: string
+        campus:
+          type: string
+        condition_label:
+          type: string
+        price_yuan:
+          type: number
+        original_price_yuan:
+          type: number
+        delivery_mode:
+          type: string
+        contact:
+          type: string
+        seller_name:
+          type: string
+        status:
+          type: string
+          enum: [AVAILABLE, SOLD]
+        likes_count:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        is_owner:
+          type: boolean
+        can_manage:
+          type: boolean
+        is_legacy_unowned:
+          type: boolean
+    MomentsIsbnEntry:
+      type: object
+      required: [isbn, title]
+      properties:
+        isbn:
+          type: string
+        title:
+          type: string
+        author_publisher:
+          type: string
+        course_name:
+          type: string
+        major_track:
+          type: string
+        original_price_yuan:
+          type: number
+    MomentsFinderReport:
+      type: object
+      required: [id, found_location, created_at]
+      properties:
+        id:
+          type: string
+        finder_name:
+          type: string
+        found_location:
+          type: string
+        finder_contact:
+          type: string
+        message:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    MomentsAntiLostTag:
+      description: 仅归属账号或平台管理员可见的防丢码登记投影。
+      type: object
+      required: [tag_code, item_name, status, is_owner, can_manage]
+      properties:
+        id:
+          type: string
+        tag_code:
+          type: string
+        item_name:
+          type: string
+        category:
+          type: string
+        campus:
+          type: string
+        owner_name:
+          type: string
+        owner_contact:
+          type: string
+        return_note:
+          type: string
+        contact_visibility:
+          type: string
+          enum: [PRIVATE, PUBLIC_WHEN_LOST]
+        owner_declared_lost:
+          type: boolean
+        status:
+          type: string
+          enum: [NORMAL, LOST, FOUND_REPORTED, DISABLED]
+        last_finder_report_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        is_owner:
+          type: boolean
+        can_manage:
+          const: true
+        reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsFinderReport'
+    MomentsSnapshot:
+      type: object
+      required: [school_id, updated_at, posts, book_listings, anti_lost_tags, isbn_catalog]
+      properties:
+        school_id:
+          const: haut
+        updated_at:
+          type: string
+          format: date-time
+        posts:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsPost'
+        book_listings:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsBookListing'
+        anti_lost_tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsAntiLostTag'
+        isbn_catalog:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsIsbnEntry'
+    MomentsContactList:
+      type: object
+      required: [post_id, is_owner, can_manage, is_legacy_unowned, requests]
+      properties:
+        post_id:
+          type: string
+        is_owner:
+          type: boolean
+        can_manage:
+          type: boolean
+        is_legacy_unowned:
+          type: boolean
+        requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsContactThread'
+    MomentsDuplicateMessage:
+      type: object
+      required: [duplicated, message]
+      properties:
+        duplicated:
+          const: true
+        message:
+          description: 历史幂等收据缺少消息快照时为 null。
+          oneOf:
+            - $ref: '#/components/schemas/MomentsContactMessage'
+            - type: 'null'
+    MomentsDeleted:
+      type: object
+      required: [deleted_id]
+      properties:
+        deleted_id:
+          type: string
+    MomentsIsbnResult:
+      type: object
+      required: [matched, catalog]
+      properties:
+        matched:
+          oneOf:
+            - $ref: '#/components/schemas/MomentsIsbnEntry'
+            - type: 'null'
+        catalog:
+          type: array
+          items:
+            $ref: '#/components/schemas/MomentsIsbnEntry'
+    MomentsFoundReceipt:
+      description: 公开确认仅含本次上报标识；省去标签状态、人员资料和历史线索。
+      type: object
+      additionalProperties: false
+      required: [tag_code, report_id, report_submitted, updated_at]
+      properties:
+        tag_code:
+          type: string
+        report_id:
+          type: string
+        report_submitted:
+          const: true
+        updated_at:
+          type: string
+          format: date-time
+    MomentsSnapshotEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: MOMENTS_SNAPSHOT_OK
+            data:
+              $ref: '#/components/schemas/MomentsSnapshot'
+    MomentsCreatedPostEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: MOMENTS_POST_CREATED
+            data:
+              $ref: '#/components/schemas/MomentsPost'
+    MomentsCommentAddedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: MOMENTS_COMMENT_ADDED
+            data:
+              $ref: '#/components/schemas/MomentsPost'
+    MomentsContactDuplicateEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: CONTACT_REQUEST_DUPLICATE
+            data:
+              $ref: '#/components/schemas/MomentsContactThread'
+    MomentsContactCreatedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              enum: [CONTACT_REQUEST_CREATED, CONTACT_MESSAGE_APPENDED]
+            data:
+              $ref: '#/components/schemas/MomentsContactThread'
+    MomentsContactListEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: CONTACT_REQUESTS_LISTED
+            data:
+              $ref: '#/components/schemas/MomentsContactList'
+    MomentsContactActionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - oneOf:
+            - properties:
+                code:
+                  const: CONTACT_REQUEST_UPDATED
+                data:
+                  $ref: '#/components/schemas/MomentsContactThread'
+            - properties:
+                code:
+                  const: CONTACT_MESSAGE_DUPLICATE
+                data:
+                  $ref: '#/components/schemas/MomentsDuplicateMessage'
+    MomentsPostActionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - oneOf:
+            - properties:
+                code:
+                  enum: [MOMENTS_POST_UPDATED, MOMENTS_POST_OWNERSHIP_CLAIMED, MOMENTS_POST_OWNERSHIP_ALREADY_BOUND]
+                data:
+                  $ref: '#/components/schemas/MomentsPost'
+            - properties:
+                code:
+                  const: MOMENTS_POST_DELETED
+                data:
+                  $ref: '#/components/schemas/MomentsDeleted'
+    MomentsBookCreatedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: MOMENTS_BOOK_CREATED
+            data:
+              $ref: '#/components/schemas/MomentsBookListing'
+    MomentsBookActionEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - oneOf:
+            - properties:
+                code:
+                  const: MOMENTS_BOOK_UPDATED
+                data:
+                  $ref: '#/components/schemas/MomentsBookListing'
+            - properties:
+                code:
+                  const: MOMENTS_BOOK_DELETED
+                data:
+                  $ref: '#/components/schemas/MomentsDeleted'
+    MomentsIsbnEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: MOMENTS_ISBN_RESOLVED
+            data:
+              $ref: '#/components/schemas/MomentsIsbnResult'
+    MomentsTagUpsertedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: ANTI_LOST_TAG_UPSERTED
+            data:
+              $ref: '#/components/schemas/MomentsAntiLostTag'
+    MomentsFoundReportedEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/MomentsSuccessEnvelope'
+        - properties:
+            code:
+              const: ANTI_LOST_FOUND_REPORTED
+            data:
+              $ref: '#/components/schemas/MomentsFoundReceipt'
     ResponseMeta:
       type: object
       required: [request_id, api_version]

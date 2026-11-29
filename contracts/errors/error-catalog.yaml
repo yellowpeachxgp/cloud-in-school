@@ -125,11 +125,36 @@ errors:
     retryable: true
     user_action: RETRY_WITH_SAME_IDEMPOTENCY_KEY_TO_RECONCILE
     description: 快照提交耐久性待核验；保持原键和原请求，禁止换键重建。
+  - code: PAYLOAD_TOO_LARGE
+    http_status: 413
+    retryable: false
+    user_action: FIX_REQUEST_FIELDS
+    description: 请求体超过网关上限，须减小请求体再提交。
+  - code: SERVER_DRAINING
+    http_status: 503
+    retryable: true
+    user_action: WAIT_FOR_RETRY_AFTER
+    description: 网关正在停机排空，新的写请求在分派前被拒绝。请遵循 Retry-After。
   - code: BAD_REQUEST
     http_status: 400
     retryable: false
     user_action: FIX_REQUEST_FIELDS
     description: Request parameters or JSON body failed schema validation.
+  - code: FORBIDDEN
+    http_status: 403
+    retryable: false
+    user_action: CHECK_PERMISSIONS
+    description: 当前账号或会话不允许对该资源执行请求操作。
+  - code: NOT_FOUND
+    http_status: 404
+    retryable: false
+    user_action: CHECK_RESOURCE_ID
+    description: 找不到请求的资源。
+  - code: RATE_LIMITED
+    http_status: 429
+    retryable: true
+    user_action: WAIT_FOR_RATE_LIMIT_WINDOW
+    description: 请求频率超过当前操作的上限。
   - code: CONFLICT
     http_status: 409
     retryable: false

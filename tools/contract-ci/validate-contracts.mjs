@@ -3,8 +3,10 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   CONTRACT_STATUSES,
+  openApiOperationLines,
   parseEndpointInventory,
   parseOpenApiOperations,
+  parseOperationSecurity,
   partitionByStatus,
   routeKey
 } from "./contract-utils.mjs";
@@ -39,6 +41,11 @@ assert(fs.existsSync(inventoryPath), "contracts/endpoints/endpoint-inventory.yam
 
 const openApiText = fs.readFileSync(openApiPath, "utf8");
 assert(openApiText.startsWith("openapi: 3.1.2"), "OpenAPI version must be >= 3.1.2");
+const lines = openApiText.split(/\r?\n/);
+const openApiOperations = parseOpenApiOperations(openApiText);
+const invText = fs.readFileSync(inventoryPath, "utf8");
+const inventoryOperations = parseEndpointInventory(invText);
+const momentsAnonymousLines = validateMomentsSessionAndBoundaryCodes();
 
 assertYamlDuplicateKeyScannerSelfTest();
 assertStrictYamlParserSelfTest();
@@ -48,7 +55,8 @@ for (const yamlFile of contractYamlFiles) {
   const displayPath = path.relative(rootDir, yamlFile).split(path.sep).join("/");
   const yamlText = fs.readFileSync(yamlFile, "utf8");
   assertNoYamlSyntaxErrors(yamlText, displayPath);
-  assertNoDuplicateYamlMappingKeys(yamlText, displayPath);
+  assertNoDuplicateYamlMappingKeys(yamlText, displayPath,
+    yamlFile === openApiPath ? momentsAnonymousLines : undefined);
 }
 
 function yamlScalar(value) {
@@ -59,7 +67,7 @@ function yamlScalar(value) {
 // keep only the later mapping entry in looser consumers. The contract repositories use a
 // stable block-style YAML subset, so this dependency-free structural scanner validates
 // sibling keys while respecting sequence-item boundaries and block scalar content.
-function analyzeYamlDuplicateKeys(yamlText, label) {
+function analyzeYamlDuplicateKeys(yamlText, label, anonymousSecurityLines = new Set()) {
   const lines = yamlText.split(/\r?\n/);
   const duplicates = [];
   const errors = [];
@@ -387,7 +395,9 @@ function analyzeYamlDuplicateKeys(yamlText, label) {
         index += 1;
         continue;
       }
-      if (containsFlowMappingStart(item.body)) {
+      // 仅已验证的 Moments 安全选项可使用无键的空映射。
+      if (containsFlowMappingStart(item.body) &&
+          !(item.body === "{}" && anonymousSecurityLines.has(info.line))) {
         errors.push(label + ":" + info.line + ": unsupported flow mapping in sequence item; duplicate keys cannot be proven absent");
         index += 1;
         continue;
@@ -471,6 +481,15 @@ function assertYamlDuplicateKeyScannerSelfTest() {
     flowSequenceControl.errors.length > 0,
     "duplicate-key scanner must fail closed on flow mappings in sequence items"
   );
+  const anonymousSecurityYaml = "security:\n  - {}\n  - bearerAuth: []\n";
+  const anonymousSecurity = analyzeYamlDuplicateKeys(anonymousSecurityYaml, "anonymous-security.yaml", new Set([2]));
+  assert(anonymousSecurity.errors.length === 0 && anonymousSecurity.duplicates.length === 0,
+    "合法匿名安全选项的空映射应通过");
+  assert(analyzeYamlDuplicateKeys(anonymousSecurityYaml, "unapproved-empty-map.yaml").errors.length > 0,
+    "未授权位置的空映射须拒绝");
+  const nonEmptySecurity = anonymousSecurityYaml.replace("{}", "{bearerAuth: [], bearerAuth: []}");
+  assert(analyzeYamlDuplicateKeys(nonEmptySecurity, "nonempty-flow-security.yaml", new Set([2])).errors.length > 0,
+    "授权位置仍须拒绝含键的行内映射");
   const indentlessSequenceNegative = analyzeYamlDuplicateKeys(
     "root:\n  additionalProperties: false\n  enum:\n  - KEEP_VISIBLE\n  additionalProperties: true\n",
     "indentless-sequence-negative.yaml"
@@ -664,8 +683,8 @@ function assertNoYamlSyntaxErrors(yamlText, label) {
   );
 }
 
-function assertNoDuplicateYamlMappingKeys(yamlText, label) {
-  const result = analyzeYamlDuplicateKeys(yamlText, label);
+function assertNoDuplicateYamlMappingKeys(yamlText, label, anonymousSecurityLines) {
+  const result = analyzeYamlDuplicateKeys(yamlText, label, anonymousSecurityLines);
   const problems = [...result.errors, ...result.duplicates];
   assert(
     problems.length === 0,
@@ -871,8 +890,6 @@ function assertStrictPathTemplateParameters(lines) {
 }
 
 // Extract paths & methods from OpenAPI YAML, including explicit lifecycle metadata.
-const lines = openApiText.split(/\r?\n/);
-const openApiOperations = parseOpenApiOperations(openApiText);
 const openApiOps = new Map();
 const openApiOperationByKey = new Map();
 const openApiOperationIds = new Set();
@@ -911,8 +928,6 @@ const catalogPermissionIds = new Set(
 
 // Parse endpoint-inventory.yaml. Missing status means active for backward compatibility;
 // planned/reserved entries are contract-only until a future implementation card flips them.
-const invText = fs.readFileSync(inventoryPath, "utf8");
-const inventoryOperations = parseEndpointInventory(invText);
 const invOps = new Map();
 const inventoryOperationByKey = new Map();
 const inventoryOperationIds = new Set();
@@ -968,17 +983,42 @@ for (const status of CONTRACT_STATUSES) {
   }
 }
 
-function operationBlock(operation) {
-  const start = operation.line - 1;
-  let end = lines.length;
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (/^components:\s*$/.test(line) || /^  \//.test(line) || /^    (get|post|patch|delete|put):\s*$/.test(line)) {
-      end = index;
-      break;
-    }
+function validateMomentsSessionAndBoundaryCodes() {
+  const inventoryByKey = new Map(inventoryOperations.map((endpoint) => [routeKey(endpoint), endpoint]));
+  const alternativesByMode = new Map([
+    ["none", []],
+    ["optional", ["", "bearerAuth", "webSessionCookie"]],
+    ["required", ["bearerAuth", "webSessionCookie"]]
+  ]);
+  const anonymousLines = new Set();
+
+  for (const operation of openApiOperations) {
+    if (operation.status !== "active") continue;
+    const isClaimPage = operation.path === "/claim/{tagCode}";
+    if (!isClaimPage && !operation.path.startsWith("/api/v1/moments/")) continue;
+    const key = routeKey(operation);
+    const endpoint = inventoryByKey.get(key);
+    const expected = alternativesByMode.get(endpoint?.sessionAuth);
+    assert(expected, "Moments 端点必须声明有效的 session_auth (" + key + ")");
+
+    const security = parseOperationSecurity(lines, operation);
+    const schemes = security?.alternatives.map((requirement) => Object.keys(requirement)[0] ?? "").sort();
+    assert(schemes && JSON.stringify(schemes) === JSON.stringify(expected),
+      "Moments 的标准 security 必须与端点清单 session_auth 一致 (" + key + ")");
+    for (const line of security.anonymousLines) anonymousLines.add(line);
+
+    const expectedPayloadCode = isClaimPage ? 0 : 1;
+    const expectedDrainingCode = /^(GET|HEAD)$/.test(operation.method) ? 0 : 1;
+    assert(operation.errorCodes.filter((code) => code === "PAYLOAD_TOO_LARGE").length === expectedPayloadCode,
+      "Moments 请求体上限错误码须与运行时分派范围一致 (" + key + ")");
+    assert(operation.errorCodes.filter((code) => code === "SERVER_DRAINING").length === expectedDrainingCode,
+      "Moments 停机排空错误码须仅覆盖写请求 (" + key + ")");
   }
-  return lines.slice(start, end).join("\n");
+  return anonymousLines;
+}
+
+function operationBlock(operation) {
+  return openApiOperationLines(lines, operation).join("\n");
 }
 
 // Validate machine-readable CT metadata. This is deliberately strict only for planned/reserved
