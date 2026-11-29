@@ -6,8 +6,8 @@
 |---|---|---|---|
 | **Android 客户端 (`day-in-school`)** | [`https://github.com/yellowpeachxgp/day-in-school`](https://github.com/yellowpeachxgp/day-in-school) | `main` | `./gradlew testDebugUnitTest assembleDebug assembleRelease` **PASS** |
 | **国内 Campus Cloud (`cloud-in-school`)** | [`https://github.com/yellowpeachxgp/cloud-in-school`](https://github.com/yellowpeachxgp/cloud-in-school) | `main` | `npm run contract:check && npm test` **19 / 19 PASS** |
-| **国内生产服务器 (`103.236.61.117`)** | `/opt/cloud-in-school` (`127.0.0.1:18180–18183`) | `main` | 4 个 systemd 服务 `active`，23 张 PostgreSQL 表就绪 |
-| **XPEACH SSO 服务器 (`40.160.138.219`)** | `/root/APPs/xpeach-sso` (`https://sso.xpeach.codes/t/acme`) | 原分支 (零源码修改) | `day-in-school-cloud` OIDC Client 已注册，S256 PKCE 跨服跳转 `303` 实测通过 |
+| **国内生产服务器 (`【已停用的历史后端地址】`)** | `/opt/cloud-in-school` (`127.0.0.1:18180–18183`) | `main` | 4 个 systemd 服务 `active`，23 张 PostgreSQL 表就绪 |
+| **XPEACH SSO 服务器 (`【已停用的历史公网入口】`)** | `/root/APPs/xpeach-sso` (`https://sso.xpeach.codes/t/acme`) | 原分支 (零源码修改) | `day-in-school-cloud` OIDC Client 已注册，S256 PKCE 跨服跳转 `303` 实测通过 |
 
 ---
 

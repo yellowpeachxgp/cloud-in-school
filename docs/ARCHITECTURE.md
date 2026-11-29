@@ -3,9 +3,9 @@
 ## 1. Domain Boundaries & Trust Zones
 
 - **Zone A (Public Client Edge)**: Android App (`day-in-school`) & Operations Console (`apps/console`).
-- **Zone B (Domestic Campus Cloud Core — `103.236.61.117`)**: `apps/api`, `apps/scheduler`, `apps/worker-school`, `packages/db`, `packages/crypto`.
+- **Zone B (Domestic Campus Cloud Core — `【已停用的历史后端地址】`)**: `apps/api`, `apps/scheduler`, `apps/worker-school`, `packages/db`, `packages/crypto`.
 - **Zone C (Isolated Finance Bridge)**: `apps/finance-bridge` & `packages/finance` — the only component authorized to hold `SSO_INTERNAL_SERVICE_KEY` and call XPEACH SSO `/api/v1/users/:uuid/peach/adjust`.
-- **Zone D (XPEACH SSO — `40.160.138.219`)**: Unmodified identity provider (`https://sso.xpeach.codes/t/acme`) and 🍑 wallet ledger.
+- **Zone D (XPEACH SSO — `【已停用的历史公网入口】`)**: Unmodified identity provider (`https://sso.xpeach.codes/t/acme`) and 🍑 wallet ledger.
 
 ## 2. ADR-005 Triple-Schedule State Machine
 
