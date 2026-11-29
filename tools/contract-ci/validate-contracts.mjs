@@ -1160,8 +1160,12 @@ const bareSchemaAccepts = new Set([
   "invalid-runtime_schema_invalid-exponent-integer-min-host-api.json",
   "invalid-runtime_schema_invalid-overlong-number-token-in-range.json"
 ]);
-for (const name of bareSchemaAccepts) {
-  assert(invalidFixtures.includes(name), "缺少验证 bare Schema 限制的反例 " + name);
+const invalidJsonSources = new Set([
+  "invalid-runtime_schema_invalid-unicode-escape-signed-hex.json",
+  "invalid-runtime_schema_invalid-unicode-escape-nonascii-digit.json"
+]);
+for (const name of [...bareSchemaAccepts, ...invalidJsonSources]) {
+  assert(invalidFixtures.includes(name), "缺少原文与 bare Schema 判定用的反例 " + name);
 }
 
 for (const [dir, names, valid] of [
@@ -1177,10 +1181,24 @@ for (const [dir, names, valid] of [
     assert(verdict.valid === valid && verdict.code === expectedCode,
       name + " 的正式契约判定有误，预期 " + (expectedCode ?? "通过") + "，实得 " + (verdict.code ?? "通过"));
 
-    const bareAccepted = validateBarePluginManifestSchema(JSON.parse(source)).length === 0;
-    assert(bareAccepted === (valid || bareSchemaAccepts.has(name)), name + " 的 bare Schema 判定有误");
+    let bareInput;
+    try {
+      bareInput = JSON.parse(source);
+    } catch (error) {
+      assert(error instanceof SyntaxError, name + " 的标准 JSON 解码出现非词法错误");
+    }
+    assert((bareInput === undefined) === invalidJsonSources.has(name), name + " 的标准 JSON 解码结论有误");
+
+    let bareResult = "未进入";
+    if (bareInput === undefined) {
+      assert(verdict.phase === "json_source", name + " 须由正式入口的原文词法校验拒绝");
+    } else {
+      const bareAccepted = validateBarePluginManifestSchema(bareInput).length === 0;
+      assert(bareAccepted === (valid || bareSchemaAccepts.has(name)), name + " 的 bare Schema 判定有误");
+      bareResult = bareAccepted ? "通过" : "拒绝";
+    }
     console.log("[PLUGIN-CONTRACT] " + name +
-      " bare=" + (bareAccepted ? "通过" : "拒绝") +
+      " bare=" + bareResult +
       " 正式=" + (verdict.code ?? "通过") +
       " 阶段=" + (verdict.phase ?? "通过"));
   }
