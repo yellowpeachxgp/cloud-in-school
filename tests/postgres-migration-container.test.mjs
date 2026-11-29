@@ -36,6 +36,11 @@ async function removeFixture(docker, id) {
   }
 }
 
+function isPendingLookupFailure(error, category) {
+  return error instanceof AggregateError && error.message.includes("迁移容器待核对") &&
+    error.errors.length === 1 && error.errors[0].phase === "inspect" && error.errors[0].category === category;
+}
+
 test("PostgreSQL 迁移容器：超过旧窗口的真实创建在硬截止内完成并回收", async (t) => {
   const runtime = await postgresMigrationRuntime(t);
   if (!runtime) return;
@@ -242,7 +247,7 @@ test("PostgreSQL 迁移容器：不返回的进程有界失败，收据跨次确
       inspectScope(args);
       return runPostgresDockerCommand(docker, args, options);
     }
-  }), /迁移容器仍待核对/);
+  }), (error) => isPendingLookupFailure(error, "not-found"));
   assert.equal(readFileSync(file, "utf8"), receipt);
 
   await assert.rejects(() => runPostgresMigrationContainer(runtime, version, "", {
@@ -250,7 +255,7 @@ test("PostgreSQL 迁移容器：不返回的进程有界失败，收据跨次确
       inspectScope(args);
       return JSON.stringify(["a".repeat(64), "/" + name, "fixture-foreign-owner"]);
     }
-  }), /迁移容器仍待核对/);
+  }), (error) => isPendingLookupFailure(error, "owner-mismatch"));
   assert.equal(readFileSync(file, "utf8"), receipt);
 
   // 在超时失败以后才登记目标，复用收据的真实名称和标签。
@@ -318,7 +323,7 @@ test("PostgreSQL 迁移容器：受控进程中止后按预写收据回收迟到
       assert.equal(args.at(-1), name);
       return runPostgresDockerCommand(docker, args, options);
     }
-  }), /迁移容器待核对/);
+  }), (error) => isPendingLookupFailure(error, "not-found"));
   assert.equal(readFileSync(receiptFile, "utf8"), receipt);
 
   // 用已交出的身份模拟服务端晚于调用进程中止才登记。
