@@ -591,11 +591,20 @@ export function simulateMigration0004OnCatalog(
 const DATA_DELETE_MAP_FIELDS = Object.freeze([
   "users", "userRoles", "userSsoRoles", "authTransactions", "exchangeTickets",
   "deviceSessions", "schoolIntegrations", "schoolBindings", "encryptedCredentials",
-  "consents", "reservationPlans", "reservationJobs", "scheduleEvents",
+  "consents", "operationsSchoolGrants", "reservationPlans", "reservationJobs", "scheduleEvents",
   "schoolReservations", "reservationAttempts", "reservationOrders", "financeOperations",
   "refundRequests", "parcels", "parcelEvents", "parcelSourceConnections",
-  "parcelSyncJobs", "pluginInstallations", "campusContent", "groups", "groupMembers",
-  "groupInvites", "notifications", "priceQuotes", "idempotencyRecords"
+  "parcelSyncJobs", "installedPlugins", "pluginPublishers", "pluginVersions",
+  "pluginInstallations", "pluginPermissionGrants", "pluginStorageEntries",
+  "pluginCacheEntries", "pluginRuntimeStates", "campusContent", "groups", "groupMembers",
+  "groupInvites", "availabilityShares", "busyBlocks", "meetingPolls", "pollOptions",
+  "pollVotes", "confirmedGroupEvents", "ledgerEntries", "ledgerBalanceRevisions", "settlements",
+  "dutyRotas", "dutyTasks", "dutySwaps", "repairTickets", "repairTicketRevisions", "repairReviews",
+  "notifications", "priceQuotes", "idempotencyRecords", "campusGraphPlaces", "placeReports",
+  "placeReportFlags", "placeStatusSubscriptions", "placeStatusAggregates",
+  "syncUserStates", "syncDevices", "syncBlobs", "syncMutations", "syncBlobAntiResurrection",
+  "syncCursors", "syncTransferUsage", "syncRateWindows", "contentPackSubmissions",
+  "contentPackReviews", "contentPackVersions", "contentPackRateWindows"
 ]);
 const DATA_DELETE_ARRAY_FIELDS = Object.freeze(["outboxEvents", "auditEvents"]);
 
@@ -852,11 +861,15 @@ export class CloudDatabaseStore {
     pricingMicropeach = DEFAULT_RESERVATION_PRICE_MICROPEACH,
     adminSsoSubjects = null,
     snapshotFs = fs,
-    onPersistStage = null
+    onPersistStage = null,
+    onSyncCiphertextSweepEvent = null,
+    syncCiphertextSweepRetryBaseMs = 500
   } = {}) {
     this.snapshotPath = snapshotPath;
     this.snapshotFs = snapshotFs;
     this.onPersistStage = onPersistStage;
+    this.onSyncCiphertextSweepEvent = onSyncCiphertextSweepEvent;
+    this.syncCiphertextSweepRetryBaseMs = Math.max(25, Number(syncCiphertextSweepRetryBaseMs) || 500);
     this.storageCommitUnknown = false;
     this.requireDurableSnapshot = Boolean(requireDurableSnapshot);
     this.pricingMicropeach = pricingMicropeach;
@@ -879,6 +892,7 @@ export class CloudDatabaseStore {
     // School & Credentials & Consents
     this.schoolIntegrations = new Map(); // school_id -> integration config
     this.schoolBindings = new Map(); // bindingId -> binding
+    this.operationsSchoolGrants = new Map(); // grantId -> explicit per-school operations authorization
     this.encryptedCredentials = new Map(); // credId -> encrypted record
     this.consents = new Map(); // consentId -> consent
 
@@ -901,8 +915,15 @@ export class CloudDatabaseStore {
     this.parcelSourceConnections = new Map(); // connectionId -> connection
     this.parcelSyncJobs = new Map(); // jobId -> sync job
 
-    // Plugins
-    this.pluginInstallations = new Map(); // `${userId}:${pluginId}` -> installation
+    // Plugins (W6-01a SQL 0011 durable model mirrored by the snapshot store)
+    this.installedPlugins = new Map(); // plugin_id -> legacy 0002 signed registry root row
+    this.pluginPublishers = new Map(); // publisherId -> trusted publisher/public key metadata
+    this.pluginVersions = new Map(); // `${pluginId}@${version}` -> signed immutable version record
+    this.pluginInstallations = new Map(); // `${userId}:${schoolId}:${pluginId}` -> installation
+    this.pluginPermissionGrants = new Map(); // `${installationId}:${permission}` -> grant/revocation row
+    this.pluginStorageEntries = new Map(); // `${installationId}:${namespace}:${key}` -> scoped storage row
+    this.pluginCacheEntries = new Map(); // `${installationId}:${namespace}:${key}` -> disposable cache row
+    this.pluginRuntimeStates = new Map(); // pluginId -> failure/kill-switch runtime state
 
     // Cloud-Controlled Campus Channels, Clubs & Dynamic Content
     this.campusContent = new Map();
@@ -912,6 +933,93 @@ export class CloudDatabaseStore {
     this.groups = new Map(); // groupId -> group
     this.groupMembers = new Map(); // memberId -> membership-period record
     this.groupInvites = new Map(); // inviteId -> invite
+
+    // Availability & time polls (W4-02): privacy-minimized blocks and collaboration state
+    this.availabilityShares = new Map(); // memberId -> TTL-bounded share metadata/tombstone
+    this.busyBlocks = new Map(); // busyBlockId -> quantized time block only (never title/reason)
+    this.meetingPolls = new Map(); // pollId -> deadline-bound group time poll
+    this.pollOptions = new Map(); // optionId -> quantized poll time window
+    this.pollVotes = new Map(); // voteId -> one vote per (poll, membership period)
+    this.confirmedGroupEvents = new Map(); // confirmedEventId -> terminal group event
+
+    // Ledger & dorm collaboration (W4-03): append-only integer-fen postings,
+    // settlement acknowledgements, deterministic duty projections, swaps, and repairs.
+    this.ledgerEntries = new Map(); // entryId -> immutable posting + deterministic shares
+    this.ledgerBalanceRevisions = new Map(); // groupId -> monotonic balance revision row
+    this.settlements = new Map(); // settlementId -> two-party out-of-band confirmation record
+    this.dutyRotas = new Map(); // rotaId -> rotation schedule and generation cursor
+    this.dutyTasks = new Map(); // taskId -> projected duty occurrence
+    this.dutySwaps = new Map(); // swapId -> immutable swap/cover audit record
+    this.repairTickets = new Map(); // repairId -> informal group repair coordination record
+    this.repairTicketRevisions = new Map(); // revisionId -> immutable repair metadata edit audit row
+    this.repairReviews = new Map(); // reviewId -> one-time reporter review
+
+    // Place Status (W4-04): bootstrap Campus Graph snapshot, immutable user
+    // observations, flags, subscriptions, and aggregate revision state.
+    this.campusGraphPlaces = new Map(); // placeRef -> coarse graph entity
+    this.placeReports = new Map(); // reportId -> immutable observation + moderation eligibility
+    this.placeReportFlags = new Map(); // flagId -> review request
+    this.placeStatusSubscriptions = new Map(); // subscriptionId -> caller-owned subscription
+    this.placeStatusAggregates = new Map(); // school|placeRef|metric -> revision/state
+
+    // Content package catalog (W5-02): immutable review/version metadata. Artifact
+    // bytes are content-addressed sidecar media, never inline JSON snapshot strings.
+    this.contentPackSubmissions = new Map(); // submissionId -> immutable candidate metadata + review lifecycle
+    this.contentPackReviews = new Map(); // submissionId -> exactly one review decision row
+    this.contentPackVersions = new Map(); // `${packId}@${version}` -> immutable published/retired version metadata
+    this.contentPackRateWindows = new Map(); // `${cloudUserId}:${kind}:${windowStart}` -> fixed-window request count
+
+    // E2EE sync (W4-11): ciphertext-only current blobs, metadata-only mutation
+    // history, device-bound cursors, consent lifecycle state, quotas, and minimal
+    // anti-resurrection markers.  No plaintext or key material is representable here.
+    this.syncUserStates = new Map(); // cloudUserId -> per-user sequence/compaction/consent state
+    this.syncDevices = new Map(); // `${cloudUserId}:${deviceId}` -> immutable device registration/revocation
+    this.syncBlobs = new Map(); // `${cloudUserId}:${blobId}` -> current ciphertext or tombstone metadata
+    this.syncMutations = new Map(); // `${cloudUserId}:${changeSequence}` -> metadata-only causal mutation row
+    this.syncBlobAntiResurrection = new Map(); // `${cloudUserId}:${blobId}` -> permanent closed-id marker
+    this.syncCursors = new Map(); // cursorId -> hashed opaque device-bound cursor
+    this.syncTransferUsage = new Map(); // usageId -> rolling ingress/egress byte accounting row
+    this.syncRateWindows = new Map(); // `${cloudUserId}:${kind}:${windowStart}` -> fixed-window rate counter
+
+    // W4-11 review fix: ciphertext NEVER enters the monolithic JSON snapshot.
+    // Content-addressed sidecar files (${snapshotPath}.ciphertext/<shard>/<sha256>.bin)
+    // carry the bytes with their own write-fsync-rename-dirsync publish protocol, so
+    // the V8 single-string ceiling of one JSON document can never cap sync below the
+    // per-account quota.  In ephemeral mode (no snapshotPath) ciphertext stays in a
+    // memory-sidecar map instead of the rows, keeping one code path in the service.
+    this.syncCiphertextMemory = new Map(); // digest -> Buffer (ephemeral mode only)
+    this.syncCiphertextDir = snapshotPath ? `${snapshotPath}.ciphertext` : null;
+    this._syncCiphertextTmpSeq = 0;
+
+    // W5-02 artifact bytes follow the same boundary as ciphertext: content-addressed
+    // sidecar files in durable mode and memory-only media in ephemeral tests.
+    this.contentPackArtifactMemory = new Map(); // digest -> Buffer (ephemeral mode only)
+    this.contentPackArtifactDir = snapshotPath ? `${snapshotPath}.content-artifacts` : null;
+    this._contentPackArtifactTmpSeq = 0;
+    // Directory entries of deleted sidecar files are durable only after the
+    // shard-directory fsync succeeds. If that fsync reports failure, the volatile
+    // name may already be gone; remembering the shard is the only way a retry can
+    // still flush the deletion instead of mistaking volatile absence for durable
+    // erasure. The counters are operator-visible health, never payload data.
+    this.syncCiphertextPendingDeleteFsync = new Set(); // shardDir -> deletion durability uncertain
+    this.syncCiphertextSweepMetrics = {
+      attempts: 0,
+      successes: 0,
+      failures: 0,
+      consecutive_failures: 0,
+      removed_total: 0,
+      last_removed: 0,
+      last_trigger: null,
+      last_success_at: null,
+      last_failure_at: null,
+      last_failure_code: null,
+      last_failure_message: null,
+      retry_pending: false,
+      retry_scheduled: false,
+      next_retry_delay_ms: null,
+      pending_delete_fsync_shards: 0
+    };
+    this._syncCiphertextSweepRetryTimer = null;
 
     // Notifications, Audit, Idempotency
     this.notifications = new Map(); // notificationId -> notification
@@ -952,7 +1060,7 @@ export class CloudDatabaseStore {
     for (const [id, att] of this.reservationAttempts) {
       this.indexReservationAttempt(id, att);
     }
-    for (const name of ["schoolBindings", "reservationPlans", "reservationJobs", "reservationOrders", "consents", "notifications", "reservationAttempts", "refundRequests", "groupMembers"]) {
+    for (const name of ["schoolBindings", "reservationPlans", "reservationJobs", "reservationOrders", "consents", "notifications", "reservationAttempts", "refundRequests", "groupMembers", "placeStatusSubscriptions", "syncDevices"]) {
       const byUser = new Map();
       for (const [id, rec] of this[name]) {
         const uid = rec.cloud_user_id;
@@ -1149,6 +1257,7 @@ export class CloudDatabaseStore {
       loadMap(this.exchangeTickets, raw.exchangeTickets);
       loadMap(this.deviceSessions, raw.deviceSessions);
       loadMap(this.schoolBindings, raw.schoolBindings);
+      loadMap(this.operationsSchoolGrants, raw.operationsSchoolGrants);
       loadMap(this.encryptedCredentials, raw.encryptedCredentials);
       loadMap(this.consents, raw.consents);
       loadMap(this.reservationPlans, raw.reservationPlans);
@@ -1163,12 +1272,51 @@ export class CloudDatabaseStore {
       loadMap(this.parcelEvents, raw.parcelEvents);
       loadMap(this.parcelSourceConnections, raw.parcelSourceConnections);
       loadMap(this.parcelSyncJobs, raw.parcelSyncJobs);
+      loadMap(this.installedPlugins, raw.installedPlugins);
+      loadMap(this.pluginPublishers, raw.pluginPublishers);
+      loadMap(this.pluginVersions, raw.pluginVersions);
       loadMap(this.pluginInstallations, raw.pluginInstallations);
+      loadMap(this.pluginPermissionGrants, raw.pluginPermissionGrants);
+      loadMap(this.pluginStorageEntries, raw.pluginStorageEntries);
+      loadMap(this.pluginCacheEntries, raw.pluginCacheEntries);
+      loadMap(this.pluginRuntimeStates, raw.pluginRuntimeStates);
       loadMap(this.schoolIntegrations, raw.schoolIntegrations);
       loadMap(this.campusContent, raw.campusContent);
       loadMap(this.groups, raw.groups);
       loadMap(this.groupMembers, raw.groupMembers);
       loadMap(this.groupInvites, raw.groupInvites);
+      loadMap(this.availabilityShares, raw.availabilityShares);
+      loadMap(this.busyBlocks, raw.busyBlocks);
+      loadMap(this.meetingPolls, raw.meetingPolls);
+      loadMap(this.pollOptions, raw.pollOptions);
+      loadMap(this.pollVotes, raw.pollVotes);
+      loadMap(this.confirmedGroupEvents, raw.confirmedGroupEvents);
+      loadMap(this.ledgerEntries, raw.ledgerEntries);
+      loadMap(this.ledgerBalanceRevisions, raw.ledgerBalanceRevisions);
+      loadMap(this.settlements, raw.settlements);
+      loadMap(this.dutyRotas, raw.dutyRotas);
+      loadMap(this.dutyTasks, raw.dutyTasks);
+      loadMap(this.dutySwaps, raw.dutySwaps);
+      loadMap(this.repairTickets, raw.repairTickets);
+      loadMap(this.repairTicketRevisions, raw.repairTicketRevisions);
+      loadMap(this.repairReviews, raw.repairReviews);
+      loadMap(this.campusGraphPlaces, raw.campusGraphPlaces);
+      loadMap(this.placeReports, raw.placeReports);
+      loadMap(this.placeReportFlags, raw.placeReportFlags);
+      loadMap(this.placeStatusSubscriptions, raw.placeStatusSubscriptions);
+      loadMap(this.placeStatusAggregates, raw.placeStatusAggregates);
+      loadMap(this.syncUserStates, raw.syncUserStates);
+      loadMap(this.syncDevices, raw.syncDevices);
+      loadMap(this.syncBlobs, raw.syncBlobs);
+      loadMap(this.syncMutations, raw.syncMutations);
+      loadMap(this.syncBlobAntiResurrection, raw.syncBlobAntiResurrection);
+      loadMap(this.syncCursors, raw.syncCursors);
+      loadMap(this.syncTransferUsage, raw.syncTransferUsage);
+      loadMap(this.syncRateWindows, raw.syncRateWindows);
+      loadMap(this.contentPackSubmissions, raw.contentPackSubmissions);
+      loadMap(this.contentPackReviews, raw.contentPackReviews);
+      loadMap(this.contentPackVersions, raw.contentPackVersions);
+      loadMap(this.contentPackRateWindows, raw.contentPackRateWindows);
       if (!this.campusContent.has("haut")) {
         this.campusContent.set("haut", createDefaultHautCampusContent());
       }
@@ -1188,6 +1336,21 @@ export class CloudDatabaseStore {
       if (Array.isArray(raw.auditEvents)) {
         this.auditEvents = raw.auditEvents.slice(-500);
       }
+      // W4-11 sidecar split: move any pre-split inline ciphertext out of the
+      // JSON world, then fail closed if committed references are not durable.
+      // Orphaned sidecar bytes (crashed/rolled-back uploads) are reclaimed
+      // best-effort; a sweep failure never blocks startup and retries at the
+      // next publish.
+      this._migrateLegacyInlineSyncCiphertext();
+      this._verifySyncCiphertextReferencesDurable();
+      this._verifyContentPackArtifactReferencesDurable();
+      try {
+        this.sweepSyncCiphertextOrphans(this, { trigger: "startup" });
+        this.sweepContentPackArtifactOrphans(this);
+      } catch {
+        // The sweep itself has already emitted metrics/logs and scheduled retry;
+        // startup remains available while reclamation continues out-of-band.
+      }
     } catch (err) {
       if (this.requireDurableSnapshot) {
         throw new ContractError(
@@ -1196,6 +1359,539 @@ export class CloudDatabaseStore {
         );
       }
     }
+  }
+
+  // ---- W4-11 E2EE ciphertext sidecar (content-addressed, crash-safe) ----
+
+  _syncCiphertextFilePath(digest) {
+    return path.join(this.syncCiphertextDir, digest.slice(0, 2), digest + ".bin");
+  }
+
+  // Persist one immutable ciphertext blob outside the JSON snapshot.  Content
+  // addressing makes the write idempotent: the final name only ever appears
+  // through an atomic rename of a fully fsynced temporary file, so a correct-size
+  // file already present is by construction the same bytes.  Orphaned files
+  // (written before a rolled-back or crashed commit) are harmless and reclaimed
+  // by sweepSyncCiphertextOrphans; the reverse ordering hazard never exists
+  // because this write always completes before the referencing snapshot publish.
+  writeSyncCiphertextDurable(digest, bytes) {
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "sync ciphertext digest is not a lowercase sha256 hex");
+    }
+    const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    if (crypto.createHash("sha256").update(content).digest("hex") !== digest) {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "sync ciphertext bytes do not match their content digest");
+    }
+    if (!this.syncCiphertextDir) {
+      if (!this.syncCiphertextMemory.has(digest)) this.syncCiphertextMemory.set(digest, Buffer.from(content));
+      return;
+    }
+    const io = this.snapshotFs;
+    const finalPath = this._syncCiphertextFilePath(digest);
+    try {
+      const existing = io.statSync(finalPath, { throwIfNoEntry: false });
+      if (existing) {
+        if (existing.size === content.length) return; // content-addressed: already durable
+        throw new Error("侧车密文尺寸与内容寻址冲突");
+      }
+      const shardDir = path.dirname(finalPath);
+      if (!io.existsSync(shardDir)) {
+        const missing = [];
+        for (let cursor = shardDir; !io.existsSync(cursor); cursor = path.dirname(cursor)) {
+          missing.push(cursor);
+          if (path.dirname(cursor) === cursor) throw new Error("密文侧车存储根目录不可用");
+        }
+        io.mkdirSync(shardDir, { recursive: true });
+        for (const created of missing.reverse()) {
+          const parentFd = io.openSync(path.dirname(created), "r");
+          try { io.fsyncSync(parentFd); }
+          finally { io.closeSync(parentFd); }
+        }
+      }
+      this._syncCiphertextTmpSeq = (this._syncCiphertextTmpSeq || 0) + 1;
+      const tmpPath = finalPath + ".tmp." + process.pid + "." + this._syncCiphertextTmpSeq;
+      const fd = io.openSync(tmpPath, "wx", 0o600);
+      try {
+        io.writeFileSync(fd, content);
+        io.fsyncSync(fd);
+      } finally { io.closeSync(fd); }
+      io.renameSync(tmpPath, finalPath);
+      this._fsyncSyncCiphertextShardDir(shardDir);
+      // A successful shard directory fsync also makes any earlier deletion in
+      // the same directory durable, even when that deletion had been waiting
+      // for a sweep retry.
+      this.syncCiphertextPendingDeleteFsync?.delete(shardDir);
+    } catch (err) {
+      if (err instanceof ContractError) throw err;
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        `E2EE 同步密文侧车写入失败：${err?.message || "unknown"}`,
+        { retry_same_key: true }
+      );
+    }
+  }
+
+  // Read one ciphertext blob back, verifying integrity end-to-end.  Any missing
+  // or corrupted sidecar content is a durability fault and fails closed — the
+  // server must never silently substitute or truncate user ciphertext.
+  readSyncCiphertextVerified(digest, expectedSizeBytes = null) {
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "sync ciphertext digest is not a lowercase sha256 hex");
+    }
+    let content = null;
+    if (!this.syncCiphertextDir) {
+      content = this.syncCiphertextMemory.get(digest) || null;
+    } else {
+      try {
+        content = this.snapshotFs.readFileSync(this._syncCiphertextFilePath(digest));
+      } catch {
+        content = null;
+      }
+    }
+    if (!content) {
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        "E2EE 同步密文侧车内容缺失，耐久状态须隔离核验",
+        { ciphertext_sha256: digest }
+      );
+    }
+    const sizeOk = expectedSizeBytes == null ? true : content.length === expectedSizeBytes;
+    if (!sizeOk || crypto.createHash("sha256").update(content).digest("hex") !== digest) {
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        "E2EE 同步密文侧车内容摘要或尺寸不符，耐久状态须隔离核验",
+        { ciphertext_sha256: digest }
+      );
+    }
+    return content;
+  }
+
+  _syncCiphertextDigestReferences(source = this) {
+    const digests = new Set();
+    for (const row of source.syncBlobs?.values?.() || []) {
+      if (
+        row?.change_kind === "UPSERT" &&
+        typeof row.ciphertext_sha256 === "string" &&
+        /^[0-9a-f]{64}$/.test(row.ciphertext_sha256)
+      ) {
+        digests.add(row.ciphertext_sha256);
+      }
+    }
+    return digests;
+  }
+
+  _fsyncSyncCiphertextShardDir(shardDir) {
+    const io = this.snapshotFs;
+    const fd = io.openSync(shardDir, "r");
+    try { io.fsyncSync(fd); }
+    finally { io.closeSync(fd); }
+  }
+
+  _scheduleSyncCiphertextSweepRetry() {
+    const metrics = this.syncCiphertextSweepMetrics;
+    if (!this.syncCiphertextDir || !metrics) return 0;
+    if (this._syncCiphertextSweepRetryTimer) return metrics.next_retry_delay_ms || 0;
+    const exponent = Math.min(Math.max(metrics.consecutive_failures - 1, 0), 5);
+    const delayMs = Math.min(this.syncCiphertextSweepRetryBaseMs * (2 ** exponent), 30_000);
+    metrics.retry_scheduled = true;
+    metrics.next_retry_delay_ms = delayMs;
+    this._syncCiphertextSweepRetryTimer = setTimeout(() => {
+      this._syncCiphertextSweepRetryTimer = null;
+      try {
+        this.sweepSyncCiphertextOrphans(this, { trigger: "retry" });
+      } catch {
+        // The failure path has already emitted the structured event, updated
+        // metrics, and scheduled the next backoff retry; the timer callback must
+        // never turn that observable failure into an unhandled exception.
+      }
+    }, delayMs);
+    this._syncCiphertextSweepRetryTimer.unref?.();
+    return delayMs;
+  }
+
+  _recordSyncCiphertextSweepSuccess(trigger, removed) {
+    const metrics = this.syncCiphertextSweepMetrics;
+    if (!metrics) return;
+    if (this._syncCiphertextSweepRetryTimer) {
+      clearTimeout(this._syncCiphertextSweepRetryTimer);
+      this._syncCiphertextSweepRetryTimer = null;
+    }
+    metrics.successes += 1;
+    metrics.consecutive_failures = 0;
+    metrics.removed_total += removed;
+    metrics.last_removed = removed;
+    metrics.last_success_at = new Date().toISOString();
+    metrics.retry_pending = false;
+    metrics.retry_scheduled = false;
+    metrics.next_retry_delay_ms = null;
+    metrics.pending_delete_fsync_shards = this.syncCiphertextPendingDeleteFsync?.size || 0;
+  }
+
+  _recordSyncCiphertextSweepFailure(err, trigger, removed) {
+    const metrics = this.syncCiphertextSweepMetrics;
+    if (!metrics) return;
+    const nowIso = new Date().toISOString();
+    // D16 applies to operational logs too: Node filesystem errors often embed
+    // the configured snapshot path. Keep the actionable syscall/code but redact
+    // all store-controlled path prefixes before recording or emitting anything.
+    let message = String(err?.message || err || "unknown");
+    const pathRedactions = [this.syncCiphertextDir, this.snapshotPath]
+      .filter((value) => typeof value === "string" && value.length > 1)
+      .sort((a, b) => b.length - a.length);
+    for (const token of pathRedactions) {
+      const label = token === this.syncCiphertextDir ? "<sync-ciphertext-dir>" : "<snapshot-path>";
+      message = message.split(token).join(label);
+    }
+    message = message.slice(0, 240);
+    metrics.failures += 1;
+    metrics.consecutive_failures += 1;
+    metrics.last_removed = removed;
+    metrics.last_failure_at = nowIso;
+    metrics.last_failure_code = err?.code || "SYNC_CIPHERTEXT_SWEEP_FAILED";
+    metrics.last_failure_message = message;
+    metrics.retry_pending = true;
+    metrics.pending_delete_fsync_shards = this.syncCiphertextPendingDeleteFsync?.size || 0;
+    const retryDelayMs = this._scheduleSyncCiphertextSweepRetry();
+    metrics.pending_delete_fsync_shards = this.syncCiphertextPendingDeleteFsync?.size || 0;
+    const event = {
+      service: "sync-ciphertext-sweep",
+      level: "error",
+      timestamp: nowIso,
+      trigger,
+      error_code: metrics.last_failure_code,
+      error_message: message,
+      removed_before_failure: removed,
+      pending_delete_fsync_shards: metrics.pending_delete_fsync_shards,
+      metrics: {
+        attempts: metrics.attempts,
+        successes: metrics.successes,
+        failures: metrics.failures,
+        consecutive_failures: metrics.consecutive_failures,
+        removed_total: metrics.removed_total
+      },
+      retry_pending: true,
+      retry_scheduled: retryDelayMs > 0,
+      retry_delay_ms: retryDelayMs || null
+    };
+    const sink = this.onSyncCiphertextSweepEvent;
+    if (typeof sink === "function") {
+      try {
+        sink({ ...event });
+        return;
+      } catch (sinkErr) {
+        event.event_sink_error = "event sink failed";
+      }
+    }
+    console.error(JSON.stringify(event));
+  }
+
+  // Reclaim ciphertext bytes no live UPSERT row references anymore — tombstoned,
+  // expired, purged, or orphaned by a rolled-back/crashed upload. Deletion only
+  // ever runs after the referencing-removal snapshot is already published (or at
+  // startup recovery), so a sweep can never strand a durable reference. Every
+  // unlink is followed by a shard-directory fsync; failures are metered, emitted
+  // as structured logs, and retried instead of being silently swallowed.
+  sweepSyncCiphertextOrphans(source = this, { trigger = "manual" } = {}) {
+    const metrics = this.syncCiphertextSweepMetrics;
+    if (metrics) {
+      metrics.attempts += 1;
+      metrics.last_trigger = trigger;
+    }
+    const referenced = this._syncCiphertextDigestReferences(source);
+    let removed = 0;
+    try {
+      if (!this.syncCiphertextDir) {
+        for (const digest of Array.from(this.syncCiphertextMemory.keys())) {
+          if (!referenced.has(digest)) {
+            this.syncCiphertextMemory.delete(digest);
+            removed += 1;
+          }
+        }
+        this._recordSyncCiphertextSweepSuccess(trigger, removed);
+        return removed;
+      }
+      const io = this.snapshotFs;
+      if (!io.existsSync(this.syncCiphertextDir)) {
+        this._recordSyncCiphertextSweepSuccess(trigger, removed);
+        return removed;
+      }
+
+      // A previous unlink may have succeeded only in the volatile directory
+      // view before its fsync failed. Flush those shards first even when the
+      // file is already invisible here; volatile absence is not durable erasure.
+      for (const shardDir of Array.from(this.syncCiphertextPendingDeleteFsync || [])) {
+        this._fsyncSyncCiphertextShardDir(shardDir);
+        this.syncCiphertextPendingDeleteFsync.delete(shardDir);
+      }
+
+      for (const shard of io.readdirSync(this.syncCiphertextDir)) {
+        if (!/^[0-9a-f]{2}$/.test(shard)) continue;
+        const shardDir = path.join(this.syncCiphertextDir, shard);
+        // A shard read failure is a sweep failure and must surface through the
+        // outer failure path; skipping it would silently strand ciphertext.
+        const names = io.readdirSync(shardDir);
+        for (const name of names) {
+          const match = /^([0-9a-f]{64})\.bin$/.exec(name);
+          const isOrphanBlob = match && !referenced.has(match[1]);
+          const isTmpResidue = !match && name.includes(".tmp.");
+          if (!isOrphanBlob && !isTmpResidue) continue;
+          const filePath = path.join(shardDir, name);
+          let unlinked = false;
+          try {
+            io.unlinkSync(filePath);
+            unlinked = true;
+          } catch (err) {
+            if (err?.code !== "ENOENT") {
+              // An unlink error can leave the entry state unknown. Remember the
+              // shard for a directory-fsync retry instead of assuming either success
+              // or failure; the next scan also retries the unlink if it still exists.
+              this.syncCiphertextPendingDeleteFsync.add(shardDir);
+              throw err;
+            }
+            // ENOENT still needs the same directory durability barrier: another
+            // actor may have removed the volatile entry without making that removal
+            // power-loss durable.
+          }
+          try {
+            this._fsyncSyncCiphertextShardDir(shardDir);
+            this.syncCiphertextPendingDeleteFsync.delete(shardDir);
+          } catch (err) {
+            this.syncCiphertextPendingDeleteFsync.add(shardDir);
+            throw err;
+          }
+          if (unlinked) removed += 1;
+        }
+      }
+      this._recordSyncCiphertextSweepSuccess(trigger, removed);
+      return removed;
+    } catch (err) {
+      this._recordSyncCiphertextSweepFailure(err, trigger, removed);
+      throw err;
+    }
+  }
+
+  // Load-time upgrade path: snapshots written before the sidecar split still
+  // carry ciphertext_base64 on current UPSERT rows.  Move those bytes into the
+  // sidecar (verified) and strip them from memory so the next publish is clean.
+  _migrateLegacyInlineSyncCiphertext() {
+    for (const row of this.syncBlobs.values()) {
+      if (!row || !Object.hasOwn(row, "ciphertext_base64")) continue;
+      if (row.change_kind === "UPSERT" && typeof row.ciphertext_base64 === "string") {
+        const bytes = Buffer.from(row.ciphertext_base64, "base64");
+        const digest = crypto.createHash("sha256").update(bytes).digest("hex");
+        if (digest !== row.ciphertext_sha256 || bytes.length !== row.ciphertext_size_bytes) {
+          throw new Error("E2EE 同步遗留内联密文摘要或尺寸不一致");
+        }
+        this.writeSyncCiphertextDurable(row.ciphertext_sha256, bytes);
+      }
+      delete row.ciphertext_base64;
+    }
+    for (const row of this.syncMutations.values()) {
+      if (row && Object.hasOwn(row, "ciphertext_base64")) delete row.ciphertext_base64;
+      if (row && Object.hasOwn(row, "ciphertext")) delete row.ciphertext;
+    }
+  }
+
+  // Fail-closed durability verification at load: every live UPSERT reference
+  // must resolve to a sidecar file of exactly the committed size.  Content
+  // hashing stays lazy at read time; existence+size here catches lost or
+  // truncated media before the server starts accepting traffic again.
+  _verifySyncCiphertextReferencesDurable() {
+    if (!this.syncCiphertextDir) return;
+    const io = this.snapshotFs;
+    for (const row of this.syncBlobs.values()) {
+      if (row?.change_kind !== "UPSERT") continue;
+      const stat = io.statSync(this._syncCiphertextFilePath(row.ciphertext_sha256), { throwIfNoEntry: false });
+      if (!stat) {
+        throw new Error("E2EE 同步密文侧车文件缺失: " + row.ciphertext_sha256);
+      }
+      if (stat.size !== row.ciphertext_size_bytes) {
+        throw new Error("E2EE 同步密文侧车尺寸不符: " + row.ciphertext_sha256);
+      }
+    }
+  }
+
+  // ---- W5-02 content package artifact sidecar (content-addressed, crash-safe) ----
+
+  _contentPackArtifactFilePath(digest) {
+    return path.join(this.contentPackArtifactDir, digest.slice(0, 2), digest + ".bin");
+  }
+
+  // Persist immutable artifact bytes outside the JSON snapshot.  The write is
+  // content-addressed, fsynced, and atomically renamed before the referencing
+  // metadata commit is allowed to publish; orphans from a rolled-back commit are
+  // harmless and reclaimed by sweepContentPackArtifactOrphans.
+  writeContentPackArtifactDurable(digest, bytes) {
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "content pack artifact digest is not lowercase sha256 hex");
+    }
+    const content = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+    if (crypto.createHash("sha256").update(content).digest("hex") !== digest) {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "content pack artifact bytes do not match their content digest");
+    }
+    if (!this.contentPackArtifactDir) {
+      if (!this.contentPackArtifactMemory.has(digest)) this.contentPackArtifactMemory.set(digest, Buffer.from(content));
+      return;
+    }
+    const io = this.snapshotFs;
+    const finalPath = this._contentPackArtifactFilePath(digest);
+    try {
+      const existing = io.statSync(finalPath, { throwIfNoEntry: false });
+      if (existing) {
+        if (existing.size !== content.length) throw new Error("内容包 artifact 侧车尺寸与内容寻址冲突");
+        const existingBytes = io.readFileSync(finalPath);
+        if (crypto.createHash("sha256").update(existingBytes).digest("hex") !== digest) {
+          throw new Error("内容包 artifact 侧车摘要与内容寻址冲突");
+        }
+        return;
+      }
+      const shardDir = path.dirname(finalPath);
+      if (!io.existsSync(shardDir)) {
+        const missing = [];
+        for (let cursor = shardDir; !io.existsSync(cursor); cursor = path.dirname(cursor)) {
+          missing.push(cursor);
+          if (path.dirname(cursor) === cursor) throw new Error("内容包 artifact 侧车存储根目录不可用");
+        }
+        io.mkdirSync(shardDir, { recursive: true });
+        for (const created of missing.reverse()) {
+          const parentFd = io.openSync(path.dirname(created), "r");
+          try { io.fsyncSync(parentFd); }
+          finally { io.closeSync(parentFd); }
+        }
+      }
+      this._contentPackArtifactTmpSeq = (this._contentPackArtifactTmpSeq || 0) + 1;
+      const tmpPath = finalPath + ".tmp." + process.pid + "." + this._contentPackArtifactTmpSeq;
+      const fd = io.openSync(tmpPath, "wx", 0o600);
+      try {
+        io.writeFileSync(fd, content);
+        io.fsyncSync(fd);
+      } finally { io.closeSync(fd); }
+      io.renameSync(tmpPath, finalPath);
+      const dirFd = io.openSync(shardDir, "r");
+      try { io.fsyncSync(dirFd); }
+      finally { io.closeSync(dirFd); }
+    } catch (err) {
+      if (err instanceof ContractError) throw err;
+      // D16 applies to client-visible storage errors too: Node filesystem errors
+      // often embed the configured snapshot/artifact path, so keep syscall detail
+      // but redact store-controlled path prefixes.
+      let message = String(err?.message || "unknown");
+      for (const [token, label] of [
+        [this.contentPackArtifactDir, "<content-artifact-dir>"],
+        [this.snapshotPath, "<snapshot-path>"]
+      ]) {
+        if (typeof token === "string" && token.length > 1) message = message.split(token).join(label);
+      }
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        "内容包 artifact 侧车写入失败：" + message,
+        { retry_same_key: true }
+      );
+    }
+  }
+
+  readContentPackArtifactVerified(digest, expectedSizeBytes = null) {
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "content pack artifact digest is not lowercase sha256 hex");
+    }
+    let content = null;
+    if (!this.contentPackArtifactDir) {
+      content = this.contentPackArtifactMemory.get(digest) || null;
+    } else {
+      try {
+        content = this.snapshotFs.readFileSync(this._contentPackArtifactFilePath(digest));
+      } catch {
+        content = null;
+      }
+    }
+    if (!content) {
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        "内容包 artifact 侧车内容缺失，耐久状态须隔离核验",
+        { artifact_sha256: digest }
+      );
+    }
+    const sizeOk = expectedSizeBytes == null ? true : content.length === expectedSizeBytes;
+    if (!sizeOk || crypto.createHash("sha256").update(content).digest("hex") !== digest) {
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        "内容包 artifact 侧车内容摘要或尺寸不符，耐久状态须隔离核验",
+        { artifact_sha256: digest }
+      );
+    }
+    return content;
+  }
+
+  _contentPackArtifactDigestReferences(source = this) {
+    const digests = new Set();
+    const add = (value) => {
+      if (typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) digests.add(value);
+    };
+    for (const row of source.contentPackSubmissions?.values?.() || []) {
+      if (row?.artifact_retain !== false) add(row?.artifact_sha256);
+    }
+    for (const row of source.contentPackVersions?.values?.() || []) add(row?.artifact_sha256);
+    return digests;
+  }
+
+  _verifyContentPackArtifactReferencesDurable() {
+    if (!this.contentPackArtifactDir) return;
+    const io = this.snapshotFs;
+    const seen = new Set();
+    const verifyRow = (row) => {
+      const digest = row?.artifact_sha256;
+      if (!digest || seen.has(digest)) return;
+      seen.add(digest);
+      const stat = io.statSync(this._contentPackArtifactFilePath(digest), { throwIfNoEntry: false });
+      if (!stat) throw new Error("内容包 artifact 侧车文件缺失: " + digest);
+      if (stat.size !== row.artifact_size_bytes) throw new Error("内容包 artifact 侧车尺寸不符: " + digest);
+    };
+    // Terminal negative/published submissions intentionally no longer retain candidate
+    // bytes. Their digest remains audit metadata, not a sidecar reference; published
+    // versions below are still fully verified as downloadable artifact references.
+    for (const row of this.contentPackSubmissions.values()) {
+      if (row?.artifact_retain !== false) verifyRow(row);
+    }
+    for (const row of this.contentPackVersions.values()) verifyRow(row);
+  }
+
+  // Reclaim artifact media no live submission/version row references.  This only
+  // runs after metadata removal is durable (startup recovery or an explicit sweep),
+  // so deletion can never strand a committed download reference.
+  sweepContentPackArtifactOrphans(source = this) {
+    const referenced = this._contentPackArtifactDigestReferences(source);
+    let removed = 0;
+    if (!this.contentPackArtifactDir) {
+      for (const digest of Array.from(this.contentPackArtifactMemory.keys())) {
+        if (!referenced.has(digest)) {
+          this.contentPackArtifactMemory.delete(digest);
+          removed += 1;
+        }
+      }
+      return removed;
+    }
+    const io = this.snapshotFs;
+    if (!io.existsSync(this.contentPackArtifactDir)) return 0;
+    for (const shard of io.readdirSync(this.contentPackArtifactDir)) {
+      if (!/^[0-9a-f]{2}$/.test(shard)) continue;
+      const shardDir = path.join(this.contentPackArtifactDir, shard);
+      let mutated = false;
+      for (const name of io.readdirSync(shardDir)) {
+        const match = /^([0-9a-f]{64})\.bin$/.exec(name);
+        const isOrphan = match && !referenced.has(match[1]);
+        const isTmp = !match && name.includes(".tmp.");
+        if (!isOrphan && !isTmp) continue;
+        io.unlinkSync(path.join(shardDir, name));
+        mutated = true;
+        if (isOrphan) removed += 1;
+      }
+      if (mutated) {
+        const fd = io.openSync(shardDir, "r");
+        try { io.fsyncSync(fd); }
+        finally { io.closeSync(fd); }
+      }
+    }
+    return removed;
   }
 
   _createDataDeleteReplica() {
@@ -1367,7 +2063,7 @@ export class CloudDatabaseStore {
     } finally { io.closeSync(fd); }
   }
 
-  _validateCommitUnit(raw) {
+  _validateCommitUnit(raw, { allowLegacyInlineCiphertext = false } = {}) {
     const plans = new Map(raw.reservationPlans || []);
     const jobs = new Map(raw.reservationJobs || []);
     const events = new Map(raw.scheduleEvents || []);
@@ -1403,6 +2099,501 @@ export class CloudDatabaseStore {
         throw new Error("群组邀请快照与学校作用域不一致");
       }
     }
+
+    const members = new Map(raw.groupMembers || []);
+    const shares = new Map(raw.availabilityShares || []);
+    const polls = new Map(raw.meetingPolls || []);
+    const options = new Map(raw.pollOptions || []);
+    const quantized = (row) => {
+      const start = Date.parse(row?.start_at);
+      const end = Date.parse(row?.end_at);
+      return Number.isFinite(start) && Number.isFinite(end) &&
+        end > start && end - start >= 1_800_000 &&
+        start % 1_800_000 === 0 && end % 1_800_000 === 0;
+    };
+    const finiteTime = (value) => Number.isFinite(Date.parse(value));
+    for (const [, share] of shares) {
+      const member = members.get(share?.member_id);
+      const group = groups.get(share?.group_id);
+      if (!member || member.group_id !== share.group_id || member.school_id !== share.school_id) {
+        throw new Error("忙闲共享快照与成员作用域不一致");
+      }
+      if (!group || group.school_id !== share.school_id) {
+        throw new Error("忙闲共享快照与学校作用域不一致");
+      }
+      if (!Number.isInteger(share?.revision) || share.revision < 1) {
+        throw new Error("忙闲共享快照 revision 不是正整数");
+      }
+      if (!Number.isInteger(share?.ttl_seconds) || share.ttl_seconds < 1800 || share.ttl_seconds > 7776000) {
+        throw new Error("忙闲共享快照 TTL 超出 30 分钟到 90 天边界");
+      }
+      if (!finiteTime(share?.expires_at)) {
+        throw new Error("忙闲共享快照 expires_at 无效");
+      }
+      const shareShapeValid =
+        (share?.status === "ACTIVE" && share.withdrawn_at == null && share.expired_at == null) ||
+        (share?.status === "WITHDRAWN" && finiteTime(share.withdrawn_at) && share.expired_at == null) ||
+        (share?.status === "EXPIRED" && finiteTime(share.expired_at) && share.withdrawn_at == null);
+      if (!shareShapeValid) {
+        throw new Error("忙闲共享快照状态时间戳形状不一致");
+      }
+    }
+    const blocksByMember = new Map();
+    for (const [, block] of raw.busyBlocks || []) {
+      const share = shares.get(block?.member_id);
+      if (!share || share.group_id !== block.group_id || share.school_id !== block.school_id) {
+        throw new Error("忙闲块快照与共享作用域不一致");
+      }
+      if (!quantized(block)) {
+        throw new Error("忙闲块快照违反 30 分钟量化约束");
+      }
+      if (share.status !== "ACTIVE") {
+        throw new Error("撤回或过期忙闲共享仍保留原始时间块");
+      }
+      if (!blocksByMember.has(block.member_id)) blocksByMember.set(block.member_id, []);
+      blocksByMember.get(block.member_id).push(block);
+    }
+    for (const memberBlocks of blocksByMember.values()) {
+      memberBlocks.sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at) || Date.parse(a.end_at) - Date.parse(b.end_at));
+      for (let index = 1; index < memberBlocks.length; index += 1) {
+        if (Date.parse(memberBlocks[index].start_at) < Date.parse(memberBlocks[index - 1].end_at)) {
+          throw new Error("忙闲块快照存在重叠时间窗");
+        }
+      }
+    }
+    for (const [, poll] of polls) {
+      const group = groups.get(poll?.group_id);
+      if (!group || group.school_id !== poll.school_id) {
+        throw new Error("投票快照与学校作用域不一致");
+      }
+      if (typeof poll?.title !== "string" || poll.title.trim().length < 1 || poll.title.trim().length > 120) {
+        throw new Error("投票快照标题无效");
+      }
+      if (!finiteTime(poll?.voting_deadline_at)) {
+        throw new Error("投票快照截止时间无效");
+      }
+      const pollShapeValid =
+        (poll?.status === "OPEN" && poll.closed_at == null && poll.confirmed_at == null && poll.confirmed_option_id == null && poll.confirmed_event_id == null) ||
+        (poll?.status === "CLOSED" && finiteTime(poll.closed_at) && poll.confirmed_at == null && poll.confirmed_option_id == null && poll.confirmed_event_id == null) ||
+        (poll?.status === "CONFIRMED" && finiteTime(poll.closed_at) && finiteTime(poll.confirmed_at) && typeof poll.confirmed_option_id === "string" && typeof poll.confirmed_event_id === "string");
+      if (!pollShapeValid) {
+        throw new Error("投票快照状态终态形状不一致");
+      }
+    }
+    const optionWindows = new Set();
+    const optionCountByPoll = new Map();
+    for (const [, option] of options) {
+      const poll = polls.get(option?.poll_id);
+      if (!poll || !quantized(option)) {
+        throw new Error("投票选项快照与投票或量化约束不一致");
+      }
+      if (!Number.isInteger(option?.position) || option.position < 0) {
+        throw new Error("投票选项快照 position 无效");
+      }
+      const windowKey = option.poll_id + "|" + option.start_at + "|" + option.end_at;
+      if (optionWindows.has(windowKey)) {
+        throw new Error("投票选项快照存在重复时间窗");
+      }
+      optionWindows.add(windowKey);
+      optionCountByPoll.set(option.poll_id, (optionCountByPoll.get(option.poll_id) || 0) + 1);
+    }
+    for (const [pollId] of polls) {
+      const count = optionCountByPoll.get(pollId) || 0;
+      if (count < 2 || count > 10) {
+        throw new Error("投票快照选项数量不在 2..10 边界内");
+      }
+    }
+    const voteMembers = new Set();
+    for (const [, vote] of raw.pollVotes || []) {
+      const poll = polls.get(vote?.poll_id);
+      const option = options.get(vote?.option_id);
+      const member = members.get(vote?.member_id);
+      if (!poll || poll.group_id !== vote.group_id || poll.school_id !== vote.school_id) {
+        throw new Error("投票表决快照与投票作用域不一致");
+      }
+      if (!option || option.poll_id !== vote.poll_id) {
+        throw new Error("投票表决快照与选项不一致");
+      }
+      if (!member || member.group_id !== vote.group_id || member.school_id !== vote.school_id) {
+        throw new Error("投票表决快照与成员作用域不一致");
+      }
+      const voteKey = vote.poll_id + "|" + vote.member_id;
+      if (voteMembers.has(voteKey)) {
+        throw new Error("投票表决快照违反单成员一票约束");
+      }
+      voteMembers.add(voteKey);
+      if (finiteTime(vote?.created_at) && finiteTime(vote?.updated_at) && Date.parse(vote.updated_at) < Date.parse(vote.created_at)) {
+        throw new Error("投票表决快照 updated_at 早于 created_at");
+      }
+    }
+    const confirmedPolls = new Set();
+    for (const [, confirmed] of raw.confirmedGroupEvents || []) {
+      const poll = polls.get(confirmed?.poll_id);
+      const option = options.get(confirmed?.option_id);
+      if (!poll || poll.group_id !== confirmed.group_id || poll.school_id !== confirmed.school_id) {
+        throw new Error("确认事件快照与投票作用域不一致");
+      }
+      if (!option || option.poll_id !== confirmed.poll_id || !quantized(confirmed)) {
+        throw new Error("确认事件快照与选项或量化约束不一致");
+      }
+      if (confirmed?.status !== "CONFIRMED" || !finiteTime(confirmed.confirmed_at)) {
+        throw new Error("确认事件快照不是有效终态");
+      }
+      if (confirmedPolls.has(confirmed.poll_id)) {
+        throw new Error("确认事件快照违反单投票唯一终态约束");
+      }
+      confirmedPolls.add(confirmed.poll_id);
+      if (
+        poll.status !== "CONFIRMED" ||
+        poll.confirmed_option_id !== confirmed.option_id ||
+        poll.confirmed_event_id !== confirmed.id ||
+        option.start_at !== confirmed.start_at ||
+        option.end_at !== confirmed.end_at
+      ) {
+        throw new Error("确认事件快照与投票终态指针不一致");
+      }
+    }
+    // W4-03 ledger/dorm collaboration snapshot invariants. Amounts are signed
+    // integer fen encoded as exact safe integers or decimal strings for int64
+    // edge values; BigInt is used here only for validation and is never persisted.
+    const fenSnapshotValue = (value, label) => {
+      if (typeof value === "number" && Number.isSafeInteger(value)) return BigInt(value);
+      if (typeof value === "string" && /^-?\d+$/.test(value)) return BigInt(value);
+      throw new Error(label + " 不是精确整数分");
+    };
+    const ledgerRows = new Map(raw.ledgerEntries || []);
+    const settlementRows = new Map(raw.settlements || []);
+    const revisionRows = new Map(raw.ledgerBalanceRevisions || []);
+    const rotaRows = new Map(raw.dutyRotas || []);
+    const taskRows = new Map(raw.dutyTasks || []);
+    const swapRows = new Map(raw.dutySwaps || []);
+    const repairRows = new Map(raw.repairTickets || []);
+    const repairRevisionRows = new Map(raw.repairTicketRevisions || []);
+    const repairReviewRows = new Map(raw.repairReviews || []);
+    for (const [, revision] of revisionRows) {
+      const group = groups.get(revision?.group_id);
+      if (!group || group.school_id !== revision.school_id) {
+        throw new Error("账本余额 revision 快照与学校作用域不一致");
+      }
+      if (!Number.isSafeInteger(revision.balance_revision) || revision.balance_revision < 0) {
+        throw new Error("账本余额 revision 不是非负安全整数");
+      }
+    }
+    for (const [, entry] of ledgerRows) {
+      const group = groups.get(entry?.group_id);
+      if (!group || group.school_id !== entry.school_id) {
+        throw new Error("账本条目快照与学校作用域不一致");
+      }
+      if (!["EXPENSE", "REFUND", "CORRECTION"].includes(entry.entry_kind)) {
+        throw new Error("账本条目快照类型无效");
+      }
+      const amount = fenSnapshotValue(entry.amount_fen, "账本条目金额");
+      if (amount === 0n) throw new Error("账本条目快照金额为零");
+      const correctionShape =
+        (entry.entry_kind === "CORRECTION" && typeof entry.corrects_entry_id === "string" && typeof entry.correction_reason === "string" && entry.correction_reason.length > 0) ||
+        (entry.entry_kind !== "CORRECTION" && entry.corrects_entry_id == null && entry.correction_reason == null);
+      if (!correctionShape) throw new Error("账本更正链快照形状不一致");
+      if (entry.entry_kind === "CORRECTION") {
+        const target = ledgerRows.get(entry.corrects_entry_id);
+        if (!target || target.group_id !== entry.group_id || target.school_id !== entry.school_id) {
+          throw new Error("账本更正链快照目标缺失或跨作用域");
+        }
+      }
+      if (!Array.isArray(entry.shares) || entry.shares.length === 0) {
+        throw new Error("账本条目快照缺少确定分摊");
+      }
+      const shareParticipants = new Set();
+      let shareSum = 0n;
+      for (const share of entry.shares) {
+        if (shareParticipants.has(share?.participant_member_id)) {
+          throw new Error("账本分摊快照存在重复参与人");
+        }
+        shareParticipants.add(share?.participant_member_id);
+        shareSum += fenSnapshotValue(share?.amount_fen, "账本分摊金额");
+      }
+      if (shareSum !== amount) throw new Error("账本分摊快照不守恒");
+    }
+    for (const [, settlement] of settlementRows) {
+      const group = groups.get(settlement?.group_id);
+      if (!group || group.school_id !== settlement.school_id) {
+        throw new Error("结算快照与学校作用域不一致");
+      }
+      if (settlement.debtor_member_id === settlement.creditor_member_id) {
+        throw new Error("结算快照双方相同");
+      }
+      if (fenSnapshotValue(settlement.amount_fen, "结算金额") <= 0n) {
+        throw new Error("结算快照金额不是正整数分");
+      }
+      const statusShape =
+        (settlement.status === "PENDING_BOTH_CONFIRMATIONS" && settlement.debtor_confirmed_at == null && settlement.creditor_confirmed_at == null && settlement.confirmed_at == null && settlement.cancelled_at == null) ||
+        (settlement.status === "PENDING_DEBTOR_CONFIRMATION" && settlement.debtor_confirmed_at == null && settlement.creditor_confirmed_at != null && settlement.confirmed_at == null && settlement.cancelled_at == null) ||
+        (settlement.status === "PENDING_CREDITOR_CONFIRMATION" && settlement.debtor_confirmed_at != null && settlement.creditor_confirmed_at == null && settlement.confirmed_at == null && settlement.cancelled_at == null) ||
+        (settlement.status === "CONFIRMED" && settlement.debtor_confirmed_at != null && settlement.creditor_confirmed_at != null && settlement.confirmed_at != null && settlement.cancelled_at == null) ||
+        (settlement.status === "CANCELLED" && settlement.confirmed_at == null && settlement.cancelled_at != null && settlement.cancelled_by_member_id != null);
+      if (!statusShape) throw new Error("结算快照双方确认状态形状不一致");
+    }
+    for (const [, rota] of rotaRows) {
+      const group = groups.get(rota?.group_id);
+      if (!group || group.school_id !== rota.school_id) {
+        throw new Error("值日轮班快照与学校作用域不一致");
+      }
+      if (!Array.isArray(rota.rotation_member_ids) || rota.rotation_member_ids.length < 2 || new Set(rota.rotation_member_ids).size !== rota.rotation_member_ids.length) {
+        throw new Error("值日轮班快照成员序列无效");
+      }
+      if (!["DAILY", "WEEKLY"].includes(rota.frequency) || !["ACTIVE", "PAUSED", "ARCHIVED"].includes(rota.status)) {
+        throw new Error("值日轮班快照频率或状态无效");
+      }
+      if (rota.frequency === "WEEKLY" && (!Array.isArray(rota.days_of_week) || rota.days_of_week.length === 0)) {
+        throw new Error("WEEKLY 值日轮班快照缺少星期集合");
+      }
+    }
+    for (const [, task] of taskRows) {
+      const rota = rotaRows.get(task?.rota_id);
+      const group = groups.get(task?.group_id);
+      if (!group || group.school_id !== task.school_id || !rota || rota.group_id !== task.group_id || rota.school_id !== task.school_id) {
+        throw new Error("值日任务快照与轮班或学校作用域不一致");
+      }
+      const taskShape =
+        (task.status === "PENDING" && task.completed_at == null && task.confirmed_at == null && task.skipped_at == null) ||
+        (task.status === "COMPLETED" && task.completed_at != null && task.completed_by_member_id != null && task.confirmed_at == null && task.skipped_at == null) ||
+        (task.status === "CONFIRMED" && task.completed_at != null && task.confirmed_at != null && task.confirmed_by_member_id != null && task.skipped_at == null) ||
+        (task.status === "SKIPPED" && task.completed_at == null && task.confirmed_at == null && task.skip_reason != null && task.skipped_at != null && task.skipped_by_member_id != null);
+      if (!taskShape) throw new Error("值日任务快照状态形状不一致");
+    }
+    for (const [, swap] of swapRows) {
+      const rota = rotaRows.get(swap?.rota_id);
+      const task = taskRows.get(swap?.duty_task_id);
+      if (!rota || !task || task.rota_id !== swap.rota_id || rota.group_id !== swap.group_id || rota.school_id !== swap.school_id) {
+        throw new Error("值日交换快照与轮班任务作用域不一致");
+      }
+      const swapShape =
+        (swap.status === "PENDING" && swap.resolved_at == null && swap.resolved_by_member_id == null) ||
+        (["ACCEPTED", "REJECTED", "CANCELLED"].includes(swap.status) && swap.resolved_at != null && swap.resolved_by_member_id != null);
+      if (!swapShape) throw new Error("值日交换快照状态形状不一致");
+    }
+    for (const [, repair] of repairRows) {
+      const group = groups.get(repair?.group_id);
+      if (!group || group.school_id !== repair.school_id) {
+        throw new Error("报修快照与学校作用域不一致");
+      }
+      if (!["OPEN", "TRIAGED", "IN_PROGRESS", "RESOLVED", "REJECTED", "CLOSED"].includes(repair.status)) {
+        throw new Error("报修快照状态无效");
+      }
+      if (repair.official_work_order !== false) {
+        throw new Error("报修快照错误声明为官方工单");
+      }
+      if ((repair.status === "CLOSED") !== (repair.closed_at != null) || (repair.status === "REJECTED") !== (repair.rejected_at != null)) {
+        throw new Error("报修快照终态时间戳形状不一致");
+      }
+    }
+    for (const [, revision] of repairRevisionRows) {
+      const repair = repairRows.get(revision?.repair_id);
+      if (!repair || repair.group_id !== revision.group_id || repair.school_id !== revision.school_id) {
+        throw new Error("报修编辑审计快照与报修作用域不一致");
+      }
+    }
+    const reviewedRepairs = new Set();
+    for (const [, review] of repairReviewRows) {
+      const repair = repairRows.get(review?.repair_id);
+      if (!repair || repair.group_id !== review.group_id || repair.school_id !== review.school_id) {
+        throw new Error("报修评价快照与报修作用域不一致");
+      }
+      if (reviewedRepairs.has(review.repair_id) || repair.review_id !== review.id) {
+        throw new Error("报修评价快照违反一次性评价约束");
+      }
+      reviewedRepairs.add(review.repair_id);
+      if (!Number.isInteger(review.rating) || review.rating < 1 || review.rating > 5) {
+        throw new Error("报修评价快照评分越界");
+      }
+    }
+
+    // W4-11 E2EE sync snapshot invariants: ciphertext may exist only on the
+    // current UPSERT row; mutation history, cursors, devices, and anti-resurrection
+    // markers are metadata-only.  These checks intentionally mirror SQL 0010's
+    // shape constraints without ever attempting decryption or plaintext inference.
+    const syncDevices = new Map(raw.syncDevices || []);
+    const syncBlobs = new Map(raw.syncBlobs || []);
+    const syncMutations = new Map(raw.syncMutations || []);
+    const syncVectorValid = (vector) => {
+      if (!Array.isArray(vector) || vector.length > 512) return false;
+      const seen = new Set();
+      for (const entry of vector) {
+        if (!entry || typeof entry.device_id !== "string" || seen.has(entry.device_id)) return false;
+        if (!Number.isSafeInteger(entry.counter) || entry.counter < 1 || entry.counter > 2147483647) return false;
+        seen.add(entry.device_id);
+      }
+      return true;
+    };
+    const syncBucketSizes = new Set([1024, 4096, 16384, 65536, 262144, 1048576]);
+    for (const [key, device] of syncDevices) {
+      if (!device?.cloud_user_id || !device.device_id || key !== device.cloud_user_id + ":" + device.device_id) {
+        throw new Error("E2EE 同步设备快照键或用户作用域不一致");
+      }
+      if (device.platform !== "ANDROID" || device.sync_protocol_version !== 1) {
+        throw new Error("E2EE 同步设备快照协议形状无效");
+      }
+      const deviceShape =
+        (device.status === "ACTIVE" && device.revoked_at == null && device.revocation_reason == null) ||
+        (device.status === "REVOKED" && finiteTime(device.revoked_at) && typeof device.revocation_reason === "string");
+      if (!deviceShape) throw new Error("E2EE 同步设备快照撤销状态形状不一致");
+      if (!Number.isSafeInteger(device.acknowledged_cursor_position) || device.acknowledged_cursor_position < 0) {
+        throw new Error("E2EE 同步设备快照 cursor 确认水位无效");
+      }
+    }
+    // Post-split invariant: ciphertext bytes live only in the content-addressed
+    // sidecar, never in the JSON commit unit.  Inline ciphertext is tolerated
+    // exclusively while validating a pre-split snapshot during recovery
+    // (allowLegacyInlineCiphertext); anything published by this build is strict.
+    const validateSyncMutationShape = (row, isCurrentBlob) => {
+      if (!row?.cloud_user_id || !row.blob_id || !syncVectorValid(row.version_vector)) return false;
+      if (!Number.isSafeInteger(row.change_sequence) || row.change_sequence < 1) return false;
+      if (!finiteTime(row.committed_at)) return false;
+      const device = syncDevices.get(row.cloud_user_id + ":" + row.author_device_id);
+      if (!device) return false;
+      if (row.change_kind === "UPSERT") {
+        if (!row.encryption || row.encryption.format !== "dis-sync-e2ee/v1" || row.encryption.cipher_suite !== "AES-256-GCM" || row.encryption.padding_scheme !== "DIS_SYNC_SIZE_BUCKETS_POW4_V1") return false;
+        if (typeof row.ciphertext_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(row.ciphertext_sha256)) return false;
+        if (!syncBucketSizes.has(row.ciphertext_size_bytes)) return false;
+        if (Object.hasOwn(row, "ciphertext")) return false;
+        if (Object.hasOwn(row, "ciphertext_base64")) {
+          if (!isCurrentBlob || !allowLegacyInlineCiphertext || typeof row.ciphertext_base64 !== "string") return false;
+          const decodedCiphertext = Buffer.from(row.ciphertext_base64, "base64");
+          if (decodedCiphertext.length !== row.ciphertext_size_bytes) return false;
+          if (crypto.createHash("sha256").update(decodedCiphertext).digest("hex") !== row.ciphertext_sha256) return false;
+        }
+        return true;
+      }
+      if (row.change_kind !== "TOMBSTONE") return false;
+      return row.encryption === null && row.ciphertext_sha256 === null && row.ciphertext_size_bytes === null &&
+        !Object.hasOwn(row, "ciphertext_base64") && !Object.hasOwn(row, "ciphertext");
+    };
+    const currentSequenceOwners = new Set();
+    const mutationSequenceOwners = new Set();
+    for (const [key, blob] of syncBlobs) {
+      if (!blob?.cloud_user_id || !blob.blob_id || key !== blob.cloud_user_id + ":" + blob.blob_id) {
+        throw new Error("E2EE 同步当前块快照键或用户作用域不一致");
+      }
+      if (!validateSyncMutationShape(blob, true)) throw new Error("E2EE 同步当前块快照不是合法密文桶或 tombstone");
+      const seqOwner = blob.cloud_user_id + ":" + blob.change_sequence;
+      if (currentSequenceOwners.has(seqOwner)) throw new Error("E2EE 同步当前块 change_sequence 快照重复");
+      currentSequenceOwners.add(seqOwner);
+    }
+    for (const [key, mutation] of syncMutations) {
+      if (!mutation?.cloud_user_id || key !== mutation.cloud_user_id + ":" + mutation.change_sequence) {
+        throw new Error("E2EE 同步变更史快照键或序列不一致");
+      }
+      if (!validateSyncMutationShape(mutation, false)) throw new Error("E2EE 同步变更史快照含密文或元数据形状无效");
+      const seqOwner = mutation.cloud_user_id + ":" + mutation.change_sequence;
+      if (mutationSequenceOwners.has(seqOwner)) throw new Error("E2EE 同步变更史 change_sequence 快照重复");
+      mutationSequenceOwners.add(seqOwner);
+    }
+    for (const [key, marker] of raw.syncBlobAntiResurrection || []) {
+      if (!marker?.cloud_user_id || !marker.blob_id || key !== marker.cloud_user_id + ":" + marker.blob_id) {
+        throw new Error("E2EE 防复活标记快照作用域不一致");
+      }
+      if (Object.hasOwn(marker, "ciphertext_base64") || Object.hasOwn(marker, "version_vector") || Object.hasOwn(marker, "encryption")) {
+        throw new Error("E2EE 防复活标记快照不是最小元数据");
+      }
+    }
+    for (const [, cursor] of raw.syncCursors || []) {
+      if (!cursor?.cloud_user_id || !cursor.device_id || !syncDevices.has(cursor.cloud_user_id + ":" + cursor.device_id)) {
+        throw new Error("E2EE cursor 快照未绑定已登记设备");
+      }
+      if (Object.hasOwn(cursor, "token") || Object.hasOwn(cursor, "token_base64") || typeof cursor.token_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(cursor.token_sha256)) {
+        throw new Error("E2EE cursor 快照必须只保存 opaque token 摘要");
+      }
+      if (!Number.isSafeInteger(cursor.position) || !Number.isSafeInteger(cursor.scan_epoch) || cursor.position < 0 || cursor.position > cursor.scan_epoch) {
+        throw new Error("E2EE cursor 快照位置越界");
+      }
+      if (!["FULL", "INCREMENTAL"].includes(cursor.scan_mode)) {
+        throw new Error("E2EE cursor 快照缺少显式 scan mode");
+      }
+    }
+    for (const [, usage] of raw.syncTransferUsage || []) {
+      if (!usage?.cloud_user_id || !["INGRESS", "EGRESS"].includes(usage.direction) || !Number.isSafeInteger(usage.bytes) || usage.bytes <= 0 || !finiteTime(usage.occurred_at)) {
+        throw new Error("E2EE 同步传输配额快照无效");
+      }
+    }
+
+    const graphPlaces = new Map(raw.campusGraphPlaces || []);
+    const placeReports = new Map(raw.placeReports || []);
+    for (const [, report] of placeReports) {
+      const place = graphPlaces.get(report?.place_ref);
+      if (!place || place.school_id !== report.school_id || place.campus_id !== report.campus_id || place.place_type !== report.place_type) {
+        throw new Error("地点状态报告快照与 Campus Graph 学校作用域不一致");
+      }
+    }
+    for (const [, flag] of raw.placeReportFlags || []) {
+      const report = placeReports.get(flag?.report_id);
+      if (!report || report.school_id !== flag.school_id || report.place_ref !== flag.place_ref) {
+        throw new Error("地点状态举报快照与报告作用域不一致");
+      }
+    }
+    for (const [, subscription] of raw.placeStatusSubscriptions || []) {
+      if (subscription?.target?.type === "PLACE" && !graphPlaces.has(subscription.target.place_ref)) {
+        throw new Error("地点状态订阅快照引用了缺失的 Campus Graph 实体");
+      }
+    }
+
+    // W5-02 content catalog snapshot invariants. Artifact bytes are sidecar-only;
+    // metadata rows must never re-inline them into the monolithic JSON commit unit.
+    const packSubmissions = new Map(raw.contentPackSubmissions || []);
+    const packStatuses = new Set(["PENDING_REVIEW", "CHANGES_REQUESTED", "APPROVED", "REJECTED", "PUBLISHED"]);
+    for (const [key, row] of packSubmissions) {
+      if (!row?.submission_id || key !== row.submission_id || !packStatuses.has(row.status)) {
+        throw new Error("内容包提交快照键或状态不一致");
+      }
+      if (Object.hasOwn(row, "artifact") || Object.hasOwn(row, "artifact_base64")) {
+        throw new Error("内容包提交快照不得内联 artifact 字节");
+      }
+      const expectsRetainedArtifact = row.status === "PENDING_REVIEW" || row.status === "APPROVED";
+      if (row.artifact_retain !== expectsRetainedArtifact) {
+        throw new Error("内容包提交快照 artifact 保留状态与审核生命周期不一致");
+      }
+      if (typeof row.artifact_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(row.artifact_sha256) ||
+          !Number.isSafeInteger(row.artifact_size_bytes) || row.artifact_size_bytes < 1 || row.artifact_size_bytes > 16777216) {
+        throw new Error("内容包提交快照 artifact 摘要或尺寸无效");
+      }
+    }
+    for (const [key, review] of raw.contentPackReviews || []) {
+      const submission = packSubmissions.get(key);
+      if (!submission || review?.submission_id !== key) {
+        throw new Error("内容包审核快照与提交作用域不一致");
+      }
+      if (!["APPROVE", "REQUEST_CHANGES", "REJECT"].includes(review.action) ||
+          review.reviewer_cloud_user_id === submission.submitter_cloud_user_id) {
+        throw new Error("内容包审核快照违反动作或分权约束");
+      }
+      if ((review.action === "REQUEST_CHANGES" || review.action === "REJECT") && !review.review_note) {
+        throw new Error("内容包审核快照缺少公开安全审核说明");
+      }
+    }
+    for (const [key, version] of raw.contentPackVersions || []) {
+      const expectedKey = String(version?.pack_id || "") + "@" + String(version?.version || "");
+      if (!version?.pack_id || !version.version || key !== expectedKey) {
+        throw new Error("内容包版本快照键不一致");
+      }
+      const submission = packSubmissions.get(version.submission_id);
+      if (!submission || submission.status !== "PUBLISHED" ||
+          submission.pack_id !== version.pack_id || submission.version !== version.version ||
+          submission.artifact_sha256 !== version.artifact_sha256) {
+        throw new Error("内容包版本快照与已发布提交不一致");
+      }
+      if (Object.hasOwn(version, "artifact") || Object.hasOwn(version, "artifact_base64")) {
+        throw new Error("内容包版本快照不得内联 artifact 字节");
+      }
+      const lifecycleShape =
+        (version.lifecycle_status === "PUBLISHED" && version.retired_at == null && version.retirement_reason == null) ||
+        (version.lifecycle_status === "RETIRED" && finiteTime(version.retired_at) && typeof version.retirement_reason === "string");
+      if (!lifecycleShape) throw new Error("内容包版本生命周期快照形状不一致");
+    }
+    for (const [key, row] of raw.contentPackRateWindows || []) {
+      if (!row?.cloud_user_id || !["SUBMIT", "DOWNLOAD"].includes(row.operation_kind) ||
+          key !== row.cloud_user_id + ":" + row.operation_kind + ":" + String(row.window_started_ms) ||
+          !Number.isSafeInteger(row.request_count) || row.request_count < 0) {
+        throw new Error("内容包速率窗口快照无效");
+      }
+    }
   }
 
   recoverDurabilitySync({ startup = false } = {}) {
@@ -1422,7 +2613,7 @@ export class CloudDatabaseStore {
         throw new Error("快照与提交意图摘要不符，必须隔离并人工核验");
       }
       if (bytes) {
-        this._validateCommitUnit(JSON.parse(bytes.toString("utf8")));
+        this._validateCommitUnit(JSON.parse(bytes.toString("utf8")), { allowLegacyInlineCiphertext: true });
         const fd = io.openSync(this.snapshotPath, "r");
         try { this._persistStage("recovery_file_fsync"); io.fsyncSync(fd); }
         finally { io.closeSync(fd); }
@@ -1459,6 +2650,13 @@ export class CloudDatabaseStore {
         }
         for (const j of source.reservationJobs.values()) {
           if (j?._stopPersistencePending) delete j._stopPersistencePending;
+        }
+        try {
+          // Ephemeral mode has no durability barrier, but unreferenced in-memory
+          // artifact media can still be dropped immediately after the same commit.
+          this.sweepContentPackArtifactOrphans?.(source);
+        } catch {
+          // Ephemeral cleanup is best-effort and never invalidates the committed state.
         }
       }
       return;
@@ -1502,6 +2700,7 @@ export class CloudDatabaseStore {
         exchangeTickets: Array.from(source.exchangeTickets.entries()).slice(-200),
         deviceSessions: Array.from(source.deviceSessions.entries()),
         schoolBindings: Array.from(source.schoolBindings.entries()),
+        operationsSchoolGrants: Array.from(source.operationsSchoolGrants.entries()),
         encryptedCredentials: Array.from(source.encryptedCredentials.entries()),
         consents: Array.from(source.consents.entries()),
         reservationPlans: Array.from(source.reservationPlans.entries()).map(serializeRecord),
@@ -1516,12 +2715,51 @@ export class CloudDatabaseStore {
         parcelEvents: Array.from(source.parcelEvents.entries()),
         parcelSourceConnections: Array.from(source.parcelSourceConnections.entries()),
         parcelSyncJobs: Array.from(source.parcelSyncJobs.entries()),
+        installedPlugins: Array.from(source.installedPlugins.entries()),
+        pluginPublishers: Array.from(source.pluginPublishers.entries()),
+        pluginVersions: Array.from(source.pluginVersions.entries()),
         pluginInstallations: Array.from(source.pluginInstallations.entries()),
+        pluginPermissionGrants: Array.from(source.pluginPermissionGrants.entries()),
+        pluginStorageEntries: Array.from(source.pluginStorageEntries.entries()),
+        pluginCacheEntries: Array.from(source.pluginCacheEntries.entries()),
+        pluginRuntimeStates: Array.from(source.pluginRuntimeStates.entries()),
         schoolIntegrations: Array.from(source.schoolIntegrations.entries()),
         campusContent: Array.from(source.campusContent.entries()),
         groups: Array.from(source.groups.entries()),
         groupMembers: Array.from(source.groupMembers.entries()),
         groupInvites: Array.from(source.groupInvites.entries()),
+        availabilityShares: Array.from(source.availabilityShares.entries()),
+        busyBlocks: Array.from(source.busyBlocks.entries()),
+        meetingPolls: Array.from(source.meetingPolls.entries()),
+        pollOptions: Array.from(source.pollOptions.entries()),
+        pollVotes: Array.from(source.pollVotes.entries()),
+        confirmedGroupEvents: Array.from(source.confirmedGroupEvents.entries()),
+        ledgerEntries: Array.from(source.ledgerEntries.entries()),
+        ledgerBalanceRevisions: Array.from(source.ledgerBalanceRevisions.entries()),
+        settlements: Array.from(source.settlements.entries()),
+        dutyRotas: Array.from(source.dutyRotas.entries()),
+        dutyTasks: Array.from(source.dutyTasks.entries()),
+        dutySwaps: Array.from(source.dutySwaps.entries()),
+        repairTickets: Array.from(source.repairTickets.entries()),
+        repairTicketRevisions: Array.from(source.repairTicketRevisions.entries()),
+        repairReviews: Array.from(source.repairReviews.entries()),
+        campusGraphPlaces: Array.from(source.campusGraphPlaces.entries()),
+        placeReports: Array.from(source.placeReports.entries()),
+        placeReportFlags: Array.from(source.placeReportFlags.entries()),
+        placeStatusSubscriptions: Array.from(source.placeStatusSubscriptions.entries()),
+        placeStatusAggregates: Array.from(source.placeStatusAggregates.entries()),
+        syncUserStates: Array.from(source.syncUserStates.entries()),
+        syncDevices: Array.from(source.syncDevices.entries()),
+        syncBlobs: Array.from(source.syncBlobs.entries()),
+        syncMutations: Array.from(source.syncMutations.entries()),
+        syncBlobAntiResurrection: Array.from(source.syncBlobAntiResurrection.entries()),
+        syncCursors: Array.from(source.syncCursors.entries()),
+        syncTransferUsage: Array.from(source.syncTransferUsage.entries()),
+        syncRateWindows: Array.from(source.syncRateWindows.entries()),
+        contentPackSubmissions: Array.from(source.contentPackSubmissions.entries()),
+        contentPackReviews: Array.from(source.contentPackReviews.entries()),
+        contentPackVersions: Array.from(source.contentPackVersions.entries()),
+        contentPackRateWindows: Array.from(source.contentPackRateWindows.entries()),
         momentsState: source.momentsState,
         notifications: Array.from(source.notifications.entries()),
         // Durable idempotency receipts (R5-C2): a created plan must replay its
@@ -1571,6 +2809,18 @@ export class CloudDatabaseStore {
         stage = "intent_clear_fsync"; this._syncSnapshotDirectory(stage);
       } catch (err) { err.persistStage = err.persistStage || stage; throw err; }
       this._unknownSnapshotHash = undefined;
+      // W4-11 sidecar garbage collection: ciphertext bytes whose references this
+      // commit removed (tombstone, expiry cleanup, erasure) or that a rolled-back
+      // upload orphaned are reclaimed only now, after the publish is durable.
+      // Best-effort — a sweep failure never invalidates the committed snapshot;
+      // leftover orphans are retried after the next publish or at startup.
+      try {
+        this.sweepSyncCiphertextOrphans(source, { trigger: "post_publish" });
+        this.sweepContentPackArtifactOrphans(source);
+      } catch {
+        // The committed snapshot stays valid; the sweep failure is visible in
+        // metrics/logs and its backoff retry flushes pending delete fsyncs.
+      }
       for (const p of source.reservationPlans.values()) {
         if (p?._stopPersistencePending) delete p._stopPersistencePending;
       }
@@ -2127,6 +3377,91 @@ export class CloudDatabaseStore {
   setUserRoles(cloudUserId, roles) {
     this.userRoles.set(cloudUserId, new Set(["USER", ...(roles || [])]));
     this.saveSnapshot();
+  }
+
+  _requireOperationsGrantPart(value, field) {
+    const clean = String(value || "").trim();
+    if (!clean) throw new ContractError("BAD_REQUEST", field + " must not be empty");
+    if (clean.length > 128) throw new ContractError("BAD_REQUEST", field + " exceeds maximum length 128");
+    return clean;
+  }
+
+  grantOperationsSchoolScope(cloudUserId, schoolId, permission, { grantedByRef = "system", nowMs = Date.now() } = {}) {
+    const userId = this._requireOperationsGrantPart(cloudUserId, "cloud_user_id");
+    const scopedSchoolId = this._requireOperationsGrantPart(schoolId, "school_id");
+    const scopedPermission = this._requireOperationsGrantPart(permission, "permission");
+    const existing = Array.from(this.operationsSchoolGrants.values()).find((grant) =>
+      grant.cloud_user_id === userId &&
+      grant.school_id === scopedSchoolId &&
+      grant.permission === scopedPermission &&
+      grant.status === "ACTIVE" &&
+      !grant.revoked_at
+    );
+    if (existing) return existing;
+    const ts = new Date(nowMs).toISOString();
+    const grant = {
+      id: crypto.randomUUID(),
+      cloud_user_id: userId,
+      school_id: scopedSchoolId,
+      permission: scopedPermission,
+      status: "ACTIVE",
+      granted_by_ref: this._requireOperationsGrantPart(grantedByRef, "granted_by_ref"),
+      created_at: ts,
+      updated_at: ts,
+      revoked_at: null
+    };
+    this.operationsSchoolGrants.set(grant.id, grant);
+    this.saveSnapshot();
+    return grant;
+  }
+
+  revokeOperationsSchoolScope(cloudUserId, schoolId, permission, nowMs = Date.now()) {
+    const userId = this._requireOperationsGrantPart(cloudUserId, "cloud_user_id");
+    const scopedSchoolId = this._requireOperationsGrantPart(schoolId, "school_id");
+    const scopedPermission = this._requireOperationsGrantPart(permission, "permission");
+    const ts = new Date(nowMs).toISOString();
+    let revoked = 0;
+    for (const grant of this.operationsSchoolGrants.values()) {
+      if (
+        grant.cloud_user_id === userId &&
+        grant.school_id === scopedSchoolId &&
+        grant.permission === scopedPermission &&
+        grant.status === "ACTIVE" &&
+        !grant.revoked_at
+      ) {
+        grant.status = "REVOKED";
+        grant.updated_at = ts;
+        grant.revoked_at = ts;
+        revoked += 1;
+      }
+    }
+    if (revoked) this.saveSnapshot();
+    return revoked;
+  }
+
+  revokeOperationsSchoolGrant(grantId, nowMs = Date.now()) {
+    const grant = this.operationsSchoolGrants.get(grantId);
+    if (!grant || grant.status !== "ACTIVE" || grant.revoked_at) return false;
+    const ts = new Date(nowMs).toISOString();
+    grant.status = "REVOKED";
+    grant.updated_at = ts;
+    grant.revoked_at = ts;
+    this.saveSnapshot();
+    return true;
+  }
+
+  hasOperationsSchoolScope(cloudUserId, schoolId, permission) {
+    const userId = String(cloudUserId || "").trim();
+    const scopedSchoolId = String(schoolId || "").trim();
+    const scopedPermission = String(permission || "").trim();
+    if (!userId || !scopedSchoolId || !scopedPermission) return false;
+    return Array.from(this.operationsSchoolGrants.values()).some((grant) =>
+      grant.cloud_user_id === userId &&
+      grant.school_id === scopedSchoolId &&
+      grant.permission === scopedPermission &&
+      grant.status === "ACTIVE" &&
+      !grant.revoked_at
+    );
   }
 
   requireRole(authContext, requiredRoles) {
@@ -2840,9 +4175,54 @@ export class CloudDatabaseStore {
       }
     }
 
+    const hasIndependentE2eeScope = (consent) => Boolean(
+      consent?.purpose === "E2EE_CLOUD_SYNC" ||
+      (Array.isArray(consent?.scope_list) && consent.scope_list.includes("E2EE_CLOUD_SYNC"))
+    );
+    // School delegation cascades must not sweep the independent user-scoped
+    // E2EE consent domain into withdrawal.  Only genuinely account-global stop
+    // flows may include it, and those flows start the sync retention lifecycle
+    // in the same durable halt commit rather than stranding ciphertext.
+    const includeIndependentE2ee = reason === "XPEACH_UNLINKED" || reason === "USER_DATA_DELETE";
+    let withdrewE2eeConsent = false;
     for (const c of this.consents.values()) {
-      if (c.cloud_user_id === cloudUserId && !c.withdrawn_at) {
-        c.withdrawn_at = ts;
+      if (c.cloud_user_id !== cloudUserId || c.withdrawn_at) continue;
+      const e2eeConsent = hasIndependentE2eeScope(c);
+      if (e2eeConsent && !includeIndependentE2ee) continue;
+      c.withdrawn_at = ts;
+      if (e2eeConsent) withdrewE2eeConsent = true;
+    }
+
+    if (includeIndependentE2ee && withdrewE2eeConsent) {
+      const stillActiveE2ee = Array.from(this.consents.values()).some((c) => (
+        c?.cloud_user_id === cloudUserId && !c.withdrawn_at && hasIndependentE2eeScope(c)
+      ));
+      if (!stillActiveE2ee) {
+        let syncState = this.syncUserStates.get(cloudUserId);
+        if (!syncState) {
+          syncState = {
+            cloud_user_id: cloudUserId,
+            latest_change_sequence: 0,
+            compaction_epoch: 0,
+            consent_withdrawn_at: null,
+            retention_expires_at: null,
+            reauthorized_at: null,
+            expired_cleanup_at: null,
+            updated_at: ts
+          };
+          this.syncUserStates.set(cloudUserId, syncState);
+        }
+        if (!syncState.consent_withdrawn_at) {
+          syncState.consent_withdrawn_at = ts;
+          syncState.retention_expires_at = new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+          syncState.updated_at = ts;
+        }
+        for (const cursor of this.syncCursors.values()) {
+          if (cursor.cloud_user_id === cloudUserId && !cursor.invalidated_at) cursor.invalidated_at = ts;
+        }
+        for (const device of this.syncDevices.values()) {
+          if (device.cloud_user_id === cloudUserId) device.acknowledged_cursor_position = 0;
+        }
       }
     }
 
@@ -2888,6 +4268,58 @@ export class CloudDatabaseStore {
     this.flushSnapshotStrictSync();
 
     return { cancelledJobIds };
+  }
+
+  purgeUserPluginData(cloudUserId) {
+    if (!cloudUserId) {
+      return { removed_installations: 0, removed_permission_grants: 0, removed_storage_entries: 0, removed_cache_entries: 0 };
+    }
+    const installationIds = new Set();
+    let removedInstallations = 0;
+    for (const [key, installation] of Array.from(this.pluginInstallations.entries())) {
+      const owner = installation?.cloud_user_id || installation?.user_id;
+      if (owner !== cloudUserId) continue;
+      if (installation?.installation_id) installationIds.add(installation.installation_id);
+      this.pluginInstallations.delete(key);
+      removedInstallations += 1;
+    }
+    let removedGrantRows = 0;
+    for (const [key, row] of Array.from(this.pluginPermissionGrants.entries())) {
+      if (!installationIds.has(row?.installation_id)) continue;
+      this.pluginPermissionGrants.delete(key);
+      removedGrantRows += 1;
+    }
+    let removedStorageEntries = 0;
+    for (const [key, row] of Array.from(this.pluginStorageEntries.entries())) {
+      if (!installationIds.has(row?.installation_id)) continue;
+      this.pluginStorageEntries.delete(key);
+      removedStorageEntries += 1;
+    }
+    let removedCacheEntries = 0;
+    for (const [key, row] of Array.from(this.pluginCacheEntries.entries())) {
+      if (!installationIds.has(row?.installation_id)) continue;
+      this.pluginCacheEntries.delete(key);
+      removedCacheEntries += 1;
+    }
+    const result = {
+      removed_installations: removedInstallations,
+      removed_permission_grants: removedGrantRows,
+      removed_storage_entries: removedStorageEntries,
+      removed_cache_entries: removedCacheEntries
+    };
+    if (removedInstallations || removedStorageEntries || removedCacheEntries) {
+      this.recordAudit({
+        actor_kind: "USER",
+        actor_ref: cloudUserId,
+        action: "PURGE_USER_PLUGIN_DATA",
+        resource_kind: "user",
+        resource_ref: cloudUserId,
+        outcome: "SUCCESS",
+        detail: result
+      });
+      this.saveSnapshot();
+    }
+    return result;
   }
 
   purgeUserMomentsData(cloudUserId, nowMs = Date.now()) {

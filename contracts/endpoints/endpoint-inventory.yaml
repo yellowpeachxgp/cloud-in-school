@@ -557,301 +557,301 @@ endpoints:
     operationId: replaceMyGroupAvailability
     auth: bearer
     owner: availability
-    status: planned
-    contract_card: CT-02
+    status: active
   - method: DELETE
     path: /api/v1/groups/{groupId}/availability/me
     operationId: deleteMyGroupAvailability
     auth: bearer
     owner: availability
-    status: planned
-    contract_card: CT-02
+    status: active
   - method: POST
     path: /api/v1/groups/{groupId}/availability/query
     operationId: queryGroupAvailability
     auth: bearer
     owner: availability
-    status: planned
+    status: active
+  - method: GET
+    path: /api/v1/groups/{groupId}/polls
+    operationId: listGroupPolls
+    auth: bearer
+    owner: availability
+    status: active
     contract_card: CT-02
   - method: POST
     path: /api/v1/groups/{groupId}/polls
     operationId: createGroupPoll
     auth: bearer
     owner: availability
-    status: planned
-    contract_card: CT-02
+    status: active
   - method: GET
     path: /api/v1/polls/{pollId}
     operationId: getGroupPoll
     auth: bearer
     owner: availability
-    status: planned
-    contract_card: CT-02
+    status: active
   - method: POST
     path: /api/v1/polls/{pollId}/votes
     operationId: upsertGroupPollVote
     auth: bearer
     owner: availability
-    status: planned
-    contract_card: CT-02
+    status: active
   - method: POST
     path: /api/v1/polls/{pollId}/confirm
     operationId: confirmGroupPoll
     auth: bearer
     owner: availability
-    status: planned
-    contract_card: CT-02
+    status: active
   - method: POST
     path: /api/v1/groups/{groupId}/ledger/entries
     operationId: createLedgerEntry
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/groups/{groupId}/ledger/entries
     operationId: listLedgerEntries
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/groups/{groupId}/ledger/entries/{entryId}/amend
     operationId: amendLedgerEntry
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/groups/{groupId}/ledger/balances
     operationId: getLedgerBalances
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/groups/{groupId}/settlements
     operationId: createSettlement
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/groups/{groupId}/settlements
     operationId: listSettlements
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/settlements/{settlementId}
     operationId: getSettlement
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/settlements/{settlementId}/confirm
     operationId: confirmSettlement
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/settlements/{settlementId}/cancel
     operationId: cancelSettlement
     auth: bearer
     owner: ledger
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/groups/{groupId}/rotas
     operationId: createDutyRota
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/groups/{groupId}/rotas
     operationId: listDutyRotas
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/rotas/{rotaId}
     operationId: getDutyRota
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: PATCH
     path: /api/v1/rotas/{rotaId}
     operationId: updateDutyRota
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/groups/{groupId}/duty-tasks
     operationId: listDutyTasks
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/duty-tasks/{taskId}/complete
     operationId: completeDutyTask
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/duty-tasks/{taskId}/confirm
     operationId: confirmDutyTaskCompletion
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/duty-tasks/{taskId}/skip
     operationId: skipDutyTask
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/rotas/{rotaId}/swaps
     operationId: requestDutySwap
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/rotas/{rotaId}/swaps
     operationId: listDutySwaps
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/duty-swaps/{swapId}
     operationId: getDutySwap
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/duty-swaps/{swapId}/resolve
     operationId: resolveDutySwap
     auth: bearer
     owner: duty
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/groups/{groupId}/repairs
     operationId: createRepairTicket
     auth: bearer
     owner: repair
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/groups/{groupId}/repairs
     operationId: listRepairTickets
     auth: bearer
     owner: repair
-    status: planned
+    status: active
     contract_card: CT-03
   - method: GET
     path: /api/v1/repairs/{repairId}
     operationId: getRepairTicket
     auth: bearer
     owner: repair
-    status: planned
+    status: active
     contract_card: CT-03
   - method: PATCH
     path: /api/v1/repairs/{repairId}
     operationId: updateRepairTicket
     auth: bearer
     owner: repair
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/repairs/{repairId}/status
     operationId: transitionRepairStatus
     auth: bearer
     owner: repair
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/repairs/{repairId}/review
     operationId: submitRepairReview
     auth: bearer
     owner: repair
-    status: planned
+    status: active
     contract_card: CT-03
   - method: POST
     path: /api/v1/places/{placeRef}/reports
     operationId: createPlaceStatusReport
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: GET
     path: /api/v1/places/{placeRef}/reports
     operationId: listPlaceStatusReports
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: GET
     path: /api/v1/places/status
     operationId: queryPlaceStatus
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: POST
     path: /api/v1/places/status/subscriptions
     operationId: createPlaceStatusSubscription
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: GET
     path: /api/v1/places/status/subscriptions
     operationId: listPlaceStatusSubscriptions
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: DELETE
     path: /api/v1/places/status/subscriptions/{subscriptionId}
     operationId: deletePlaceStatusSubscription
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: POST
     path: /api/v1/place-reports/{reportId}/flag
     operationId: flagPlaceStatusReport
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: GET
     path: /api/v1/admin/place-report-flags
     operationId: listPlaceReportFlags
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: POST
     path: /api/v1/admin/place-report-flags/{flagId}/review
     operationId: reviewPlaceReportFlag
     auth: bearer
     owner: place-status
-    status: planned
+    status: active
     contract_card: CT-04
   - method: GET
     path: /api/v1/boards
@@ -937,3 +937,122 @@ endpoints:
     owner: media
     status: reserved
     contract_card: CT-05
+  - method: GET
+    path: /api/v1/content-packs
+    operationId: listContentPacks
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: GET
+    path: /api/v1/content-packs/{packId}/versions
+    operationId: listContentPackVersions
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: GET
+    path: /api/v1/content-packs/{packId}/versions/{version}
+    operationId: getContentPackVersion
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: GET
+    path: /api/v1/content-packs/{packId}/versions/{version}/download
+    operationId: downloadContentPackArtifact
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: POST
+    path: /api/v1/content-pack-submissions
+    operationId: createContentPackSubmission
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: GET
+    path: /api/v1/content-pack-submissions/{submissionId}
+    operationId: getContentPackSubmission
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: GET
+    path: /api/v1/admin/content-pack-submissions
+    operationId: listContentPackSubmissionReviews
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: POST
+    path: /api/v1/admin/content-pack-submissions/{submissionId}/review
+    operationId: reviewContentPackSubmission
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: POST
+    path: /api/v1/admin/content-packs
+    operationId: publishContentPackVersion
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: POST
+    path: /api/v1/admin/content-packs/{packId}/versions/{version}/retire
+    operationId: retireContentPackVersion
+    auth: bearer
+    owner: content-catalog
+    status: active
+    contract_card: CT-06
+  - method: GET
+    path: /api/v1/sync/devices
+    operationId: listSyncDevices
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07
+  - method: PUT
+    path: /api/v1/sync/devices/{deviceId}
+    operationId: registerSyncDevice
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07
+  - method: DELETE
+    path: /api/v1/sync/devices/{deviceId}
+    operationId: revokeSyncDevice
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07
+  - method: PUT
+    path: /api/v1/sync/blobs/{blobId}
+    operationId: putSyncBlob
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07
+  - method: GET
+    path: /api/v1/sync/blobs/{blobId}
+    operationId: downloadSyncBlob
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07
+  - method: DELETE
+    path: /api/v1/sync/blobs/{blobId}
+    operationId: deleteSyncBlob
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07
+  - method: GET
+    path: /api/v1/sync/changes
+    operationId: listSyncChanges
+    auth: bearer
+    owner: sync
+    status: active
+    contract_card: CT-07

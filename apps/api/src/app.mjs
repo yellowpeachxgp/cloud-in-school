@@ -21,27 +21,32 @@ import {
 } from "../../../packages/finance/src/index.mjs";
 import { ParcelHubService } from "../../../packages/parcel-hub/src/index.mjs";
 import { CommunityService } from "../../../packages/community/src/index.mjs";
+import { AvailabilityService } from "../../../packages/availability/src/index.mjs";
+import { PlaceStatusService } from "../../../packages/place-status/src/index.mjs";
+import { LedgerService } from "../../../packages/ledger/src/index.mjs";
+import { SyncService } from "../../../packages/sync/src/index.mjs";
+import { ContentPackCatalogService } from "../../../packages/content-catalog/src/index.mjs";
 import {
   PluginRegistryAndBroker,
   loadPluginDirectory
 } from "../../../packages/plugin-sdk/src/index.mjs";
 import { RedisGatewayBuffer } from "../../../packages/redis-buffer/src/index.mjs";
 import { createCampusRouter } from "./router.mjs";
-import { createCoreRoutes, createExtensionRoutes } from "./routes/index.mjs";
+import { createCoreRoutes, createExtensionRoutes, createReservedRoutes } from "./routes/index.mjs";
 
 // Host-owned reference command implementations. They preserve the documented
 // built-in example behavior without evaluating the plugin artifacts themselves.
-async function referenceGreetCampusHandler({ userId, payload }) {
+async function referenceGreetCampusHandler({ userId }) {
   return {
     greeting: `欢迎使用河南工业大学扩展卡片 (${userId})`,
-    campus: payload?.campus || "莲花街校区",
+    campus: "莲花街校区",
     timestamp: new Date().toISOString()
   };
 }
 
-async function referenceQueryStationHoursHandler({ payload }) {
+async function referenceQueryStationHoursHandler() {
   return {
-    station_name: payload?.station_name || "莲花街北苑菜鸟驿站",
+    station_name: "莲花街北苑菜鸟驿站",
     open_hours: "08:30 - 21:00",
     crowd_level: "LOW",
     supports_self_pickup: true
@@ -61,6 +66,49 @@ const DEFAULT_REFERENCE_PLUGIN_SOURCES = Object.freeze([
   }
 ]);
 
+// Host-configured trust for the bundled signed examples. The public key is
+// pinned to the publisher id here in host configuration; it is never read
+// from the plugin package or accepted from an install request.
+const DEFAULT_REFERENCE_PLUGIN_TRUST_ROOT = Object.freeze({
+  "dis-official-examples-2026": "MCowBQYDK2VwAyEArHKa2jgA8ALyo4xS8gB7jJs8HNS9LJy670FXblTj8XA="
+});
+
+function trustRootWithReferenceEntries(optionValue) {
+  const defaults = Object.entries(DEFAULT_REFERENCE_PLUGIN_TRUST_ROOT);
+  if (optionValue === null || optionValue === undefined || optionValue === "") return defaults;
+  if (optionValue instanceof Map) return [...defaults, ...optionValue.entries()];
+  if (Array.isArray(optionValue)) return [...defaults, ...optionValue];
+  if (typeof optionValue === "string") return [...defaults, optionValue];
+  if (typeof optionValue === "object") return [...defaults, ...Object.entries(optionValue)];
+  throw new ContractError(
+    "BAD_REQUEST",
+    "pluginTrustedPublisherKeys must be a publisher-to-public-key mapping"
+  );
+}
+
+function parseContentPackTrustRootConfig(rawValue) {
+  if (rawValue === undefined || rawValue === null || rawValue === "") return {};
+  let parsed = rawValue;
+  if (typeof rawValue === "string") {
+    try {
+      parsed = JSON.parse(rawValue);
+    } catch (error) {
+      throw new Error("CONTENT_PACK_TRUST_ROOT_JSON is not valid JSON: " + (error?.message || String(error)));
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("content pack trust root config must be an object");
+  }
+  const unknown = Object.keys(parsed).filter((key) => !["trusted_keys", "legacy_publisher_keys"].includes(key));
+  if (unknown.length) {
+    throw new Error("content pack trust root config has unsupported key(s): " + unknown.join(","));
+  }
+  return {
+    trustedKeys: parsed.trusted_keys || {},
+    legacyPublisherKeys: parsed.legacy_publisher_keys || {}
+  };
+}
+
 function sanitizeReferencePluginError(error) {
   if (error?.code === "ENOENT") {
     return "required reference plugin file is missing";
@@ -77,15 +125,32 @@ function loadSignedReferencePlugins({ pluginBroker, sources, logger = console })
       if (!source?.dir) {
         throw new Error("reference plugin source directory is missing");
       }
-      const publicKeyBase64 = fs
-        .readFileSync(path.join(source.dir, "plugin-signing-public.key"), "utf8")
-        .trim();
       const loaded = loadPluginDirectory(source.dir);
+      const publisherId = loaded.manifest?.signature?.key_id;
+      const publicKeyBase64 = pluginBroker.trustedPublicKeyForPublisher(publisherId);
+      if (!publicKeyBase64) {
+        const error = new Error(
+          "reference plugin publisher '" + String(publisherId || "unknown") + "' is missing from the configured trust root"
+        );
+        error.code = "PLUGIN_REFERENCE_UNTRUSTED";
+        throw error;
+      }
+      // The packaged public key remains required as a consistency attestation,
+      // but it is never trusted by itself. A missing file preserves the AC-04/S5
+      // degraded-load signal; a mismatch means the package and host root diverged.
+      const packagedPublicKey = fs.readFileSync(path.join(source.dir, "plugin-signing-public.key"), "utf8").trim();
+      if (packagedPublicKey !== publicKeyBase64) {
+        throw new ContractError(
+          "PLUGIN_SIGNATURE_INVALID",
+          "reference plugin packaged public key does not match the configured publisher trust root"
+        );
+      }
       const verified = pluginBroker.registerPluginPackage({
         manifest: loaded.manifest,
         artifactMap: loaded.artifactMap,
         publicKeyBase64,
-        commandHandlers: source.commandHandlers || {}
+        commandHandlers: source.commandHandlers || {},
+        isHostReference: true
       });
       statuses.push({
         plugin_id: verified.plugin_id,
@@ -150,6 +215,19 @@ export function createCampusCloudApp(options = {}) {
       environment: options.environment || process.env.NODE_ENV || "production"
     });
   const community = options.community || new CommunityService(store);
+  const availability = options.availability || new AvailabilityService(store);
+  const placeStatus = options.placeStatus || new PlaceStatusService(store);
+  const ledger = options.ledger || new LedgerService(store);
+  const syncE2ee = options.syncE2ee || new SyncService(store);
+  const contentPackTrustRoot = parseContentPackTrustRootConfig(
+    options.contentPackTrustRootConfig ?? process.env.CONTENT_PACK_TRUST_ROOT_JSON
+  );
+  const contentCatalog = options.contentCatalog || new ContentPackCatalogService(store, {
+    trustedKeys: options.contentPackTrustedKeys || contentPackTrustRoot.trustedKeys,
+    legacyPublisherKeys: options.contentPackLegacyPublisherKeys || contentPackTrustRoot.legacyPublisherKeys,
+    submitRateLimitPerHour: options.contentPackSubmitRateLimitPerHour,
+    downloadRateLimitPerHour: options.contentPackDownloadRateLimitPerHour
+  });
   // Production fail-closed gate: dangerous combinations must abort startup —
   // a mock/sandbox write path, missing durable snapshot or absent KMS material
   // can never be "test leftovers" in production.
@@ -177,7 +255,13 @@ export function createCampusCloudApp(options = {}) {
       );
     }
   }
-  const pluginBroker = options.pluginBroker || new PluginRegistryAndBroker();
+  const pluginBroker = options.pluginBroker || new PluginRegistryAndBroker({
+    store,
+    environment: options.environment || process.env.NODE_ENV || "development",
+    trustedPublisherKeys: trustRootWithReferenceEntries(options.pluginTrustedPublisherKeys),
+    allowUnlistedPublishers: options.pluginAllowUnlistedPublishers,
+    failureThreshold: options.pluginFailureThreshold
+  });
   const redisBuffer =
     options.redisBuffer ||
     new RedisGatewayBuffer({
@@ -232,7 +316,7 @@ export function createCampusCloudApp(options = {}) {
         if (!u || u.status !== "ACTIVE") {
           throw new ContractError("CLOUD_AUTH_REQUIRED", "Cloud user account is inactive or deleted");
         }
-        return verified;
+        return { ...verified, auth_kind: "DEVICE_BEARER" };
       } catch (err) {
         bearerErr = err;
       }
@@ -280,7 +364,8 @@ export function createCampusCloudApp(options = {}) {
         sessionId: "web_cookie_session",
         ssoIssuer: cookieAuth.user.issuer,
         ssoSubject: cookieAuth.user.subject,
-        roles: cookieAuth.roles
+        roles: cookieAuth.roles,
+        auth_kind: "WEB_COOKIE"
       };
     }
     if (bearerErr) throw bearerErr;
@@ -453,6 +538,11 @@ export function createCampusCloudApp(options = {}) {
     reservationEngine,
     parcelHub,
     community,
+    availability,
+    placeStatus,
+    ledger,
+    syncE2ee,
+    contentCatalog,
     pluginBroker,
     referencePluginLoadStatus,
     redisBuffer,
@@ -468,8 +558,9 @@ export function createCampusCloudApp(options = {}) {
 
   const coreRoutes = createCoreRoutes(ctx);
   const extensionRoutes = createExtensionRoutes(ctx);
+  const reservedRoutes = createReservedRoutes();
   ctx.getCoreRouteCount = () => coreRoutes.length;
-  const router = createCampusRouter(ctx, { coreRoutes, extensionRoutes });
+  const router = createCampusRouter(ctx, { coreRoutes, extensionRoutes, reservedRoutes });
 
   return {
     store,
@@ -482,6 +573,11 @@ export function createCampusCloudApp(options = {}) {
     reservationEngine,
     parcelHub,
     community,
+    availability,
+    placeStatus,
+    ledger,
+    syncE2ee,
+    contentCatalog,
     pluginBroker,
     referencePluginLoadStatus,
     redisBuffer,
@@ -490,6 +586,7 @@ export function createCampusCloudApp(options = {}) {
     getRegisteredRoutes: router.getRegisteredRoutes,
     getRegisteredCoreRoutes: router.getRegisteredCoreRoutes,
     getRegisteredExtensionRoutes: router.getRegisteredExtensionRoutes,
+    getRegisteredReservedRoutes: router.getRegisteredReservedRoutes,
     getRouteBehaviorFingerprint: router.getRouteBehaviorFingerprint,
     setDraining: router.setDraining,
     isDraining: router.isDraining,

@@ -16,6 +16,7 @@
     "test:saga": "node --test tests/finance-saga-concurrency.test.mjs",
     "test:scheduler": "node --test tests/triple-schedule.test.mjs",
     "test:plugin": "node --test tests/plugin-zero-host-change.test.mjs",
+    "snapshot:host-inputs": "node tools/plugin-w605/snapshot-host-inputs.mjs",
     "test:security": "node --test tests/security-redteam.test.mjs",
     "start": "node apps/api/src/supervisor.mjs",
     "start:console": "node apps/console/src/main.mjs",

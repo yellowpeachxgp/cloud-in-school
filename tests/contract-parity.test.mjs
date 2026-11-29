@@ -83,10 +83,10 @@ test("Contract Parity: active core runtime, endpoint inventory, and OpenAPI oper
   const inventory = partitionByStatus(loadInventoryOperations()).active;
   const openApiOperations = partitionByStatus(parseOpenApiOperations(loadOpenApiText())).active;
 
-  assert.equal(inventory.length, 108, "endpoint-inventory.yaml must declare exactly 108 active core operations");
-  assert.equal(openApiOperations.length, 108, "OpenAPI must declare exactly 108 active core operations");
-  assert.equal(coreRegistered.length, 108, "CampusCloudApp must expose exactly 108 active core operations");
-  assert.equal(allRegistered.length, 120, "CampusCloudApp must expose 108 core + 12 explicit extension operations");
+  assert.equal(inventory.length, 169, "endpoint-inventory.yaml must declare exactly 169 active core operations");
+  assert.equal(openApiOperations.length, 169, "OpenAPI must declare exactly 169 active core operations");
+  assert.equal(coreRegistered.length, 169, "CampusCloudApp must expose exactly 169 active core operations");
+  assert.equal(allRegistered.length, 193, "CampusCloudApp must expose 169 active core + 12 explicit extension + 12 reserved operations");
 
   const coreByKey = byRouteKey(coreRegistered);
   const inventoryByKey = byRouteKey(inventory);
@@ -881,10 +881,11 @@ test("Production Booking Safety & Moments Multi-Turn Chat Regression: no mock-fa
   assert.equal(m4.body.data.initiator_contact, "微信: owner_wx_99");
 });
 
-const EXPECTED_CT02_PLANNED_ROUTES = Object.freeze([
+const EXPECTED_CT02_AVAILABILITY_ROUTES = Object.freeze([
   { method: "PUT", path: "/api/v1/groups/{groupId}/availability/me", operationId: "replaceMyGroupAvailability", auth: "bearer" },
   { method: "DELETE", path: "/api/v1/groups/{groupId}/availability/me", operationId: "deleteMyGroupAvailability", auth: "bearer" },
   { method: "POST", path: "/api/v1/groups/{groupId}/availability/query", operationId: "queryGroupAvailability", auth: "bearer" },
+  { method: "GET", path: "/api/v1/groups/{groupId}/polls", operationId: "listGroupPolls", auth: "bearer" },
   { method: "POST", path: "/api/v1/groups/{groupId}/polls", operationId: "createGroupPoll", auth: "bearer" },
   { method: "GET", path: "/api/v1/polls/{pollId}", operationId: "getGroupPoll", auth: "bearer" },
   { method: "POST", path: "/api/v1/polls/{pollId}/votes", operationId: "upsertGroupPollVote", auth: "bearer" },
@@ -921,7 +922,7 @@ const EXPECTED_CT03_PLANNED_ROUTES = Object.freeze([
   { method: "POST", path: "/api/v1/repairs/{repairId}/review", operationId: "submitRepairReview", auth: "bearer" }
 ]);
 
-const EXPECTED_CT04_PLANNED_ROUTES = Object.freeze([
+const EXPECTED_CT04_ACTIVE_ROUTES = Object.freeze([
   { method: "POST", path: "/api/v1/places/{placeRef}/reports", operationId: "createPlaceStatusReport", auth: "bearer" },
   { method: "GET", path: "/api/v1/places/{placeRef}/reports", operationId: "listPlaceStatusReports", auth: "bearer" },
   { method: "GET", path: "/api/v1/places/status", operationId: "queryPlaceStatus", auth: "bearer" },
@@ -948,11 +949,37 @@ const EXPECTED_CT05_RESERVED_ROUTES = Object.freeze([
   { method: "POST", path: "/api/v1/media/uploads/{uploadId}/complete", operationId: "completeMediaUpload", auth: "public" }
 ]);
 
-const EXPECTED_CT_PLANNED_ROUTE_COUNT = EXPECTED_CT02_PLANNED_ROUTES.length + EXPECTED_CT03_PLANNED_ROUTES.length + EXPECTED_CT04_PLANNED_ROUTES.length;
+const EXPECTED_CT06_ACTIVE_ROUTES = Object.freeze([
+  { method: "GET", path: "/api/v1/content-packs", operationId: "listContentPacks", auth: "bearer" },
+  { method: "GET", path: "/api/v1/content-packs/{packId}/versions", operationId: "listContentPackVersions", auth: "bearer" },
+  { method: "GET", path: "/api/v1/content-packs/{packId}/versions/{version}", operationId: "getContentPackVersion", auth: "bearer" },
+  { method: "GET", path: "/api/v1/content-packs/{packId}/versions/{version}/download", operationId: "downloadContentPackArtifact", auth: "bearer" },
+  { method: "POST", path: "/api/v1/content-pack-submissions", operationId: "createContentPackSubmission", auth: "bearer" },
+  { method: "GET", path: "/api/v1/content-pack-submissions/{submissionId}", operationId: "getContentPackSubmission", auth: "bearer" },
+  { method: "GET", path: "/api/v1/admin/content-pack-submissions", operationId: "listContentPackSubmissionReviews", auth: "bearer" },
+  { method: "POST", path: "/api/v1/admin/content-pack-submissions/{submissionId}/review", operationId: "reviewContentPackSubmission", auth: "bearer" },
+  { method: "POST", path: "/api/v1/admin/content-packs", operationId: "publishContentPackVersion", auth: "bearer" },
+  { method: "POST", path: "/api/v1/admin/content-packs/{packId}/versions/{version}/retire", operationId: "retireContentPackVersion", auth: "bearer" }
+]);
 
-test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/CT-04 stay planned, and CT-05 stays reserved; all contract-only routes are runtime-inert", () => {
+
+const EXPECTED_CT07_PLANNED_ROUTES = Object.freeze([
+  { method: "GET", path: "/api/v1/sync/devices", operationId: "listSyncDevices", auth: "bearer" },
+  { method: "PUT", path: "/api/v1/sync/devices/{deviceId}", operationId: "registerSyncDevice", auth: "bearer" },
+  { method: "DELETE", path: "/api/v1/sync/devices/{deviceId}", operationId: "revokeSyncDevice", auth: "bearer" },
+  { method: "PUT", path: "/api/v1/sync/blobs/{blobId}", operationId: "putSyncBlob", auth: "bearer" },
+  { method: "GET", path: "/api/v1/sync/blobs/{blobId}", operationId: "downloadSyncBlob", auth: "bearer" },
+  { method: "DELETE", path: "/api/v1/sync/blobs/{blobId}", operationId: "deleteSyncBlob", auth: "bearer" },
+  { method: "GET", path: "/api/v1/sync/changes", operationId: "listSyncChanges", auth: "bearer" }
+]);
+
+const EXPECTED_CT02_REMAINING_PLANNED_ROUTES = Object.freeze([]);
+const EXPECTED_CT_PLANNED_ROUTE_COUNT = EXPECTED_CT02_REMAINING_PLANNED_ROUTES.length;
+
+test("Contract Parity: CT contracts are active in runtime with no planned contract-only gaps", () => {
   const app = createCampusCloudApp({ requireAdminAccess: false });
   const coreRegistered = app.getRegisteredCoreRoutes();
+  const reservedRegistered = app.getRegisteredReservedRoutes();
   const inventoryPartitions = partitionByStatus(loadInventoryOperations());
   const openApiPartitions = partitionByStatus(parseOpenApiOperations(loadOpenApiText()));
   assert.deepEqual(inventoryPartitions.unknown, [], "endpoint inventory must use only active/planned/reserved statuses");
@@ -962,8 +989,8 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
   const plannedOpenApi = openApiPartitions.planned;
   const reservedInventory = inventoryPartitions.reserved;
   const reservedOpenApi = openApiPartitions.reserved;
-  assert.equal(plannedInventory.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "W4-01 flips CT-01 to active; endpoint-inventory.yaml must declare exactly the 43 CT-02+CT-03+CT-04 planned operations");
-  assert.equal(plannedOpenApi.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "W4-01 flips CT-01 to active; OpenAPI must declare exactly the 43 CT-02+CT-03+CT-04 planned operations");
+  assert.equal(plannedInventory.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "endpoint-inventory.yaml must not declare any CT planned contract-only operation after W4-07");
+  assert.equal(plannedOpenApi.length, EXPECTED_CT_PLANNED_ROUTE_COUNT, "OpenAPI must not declare any CT planned contract-only operation after W4-07");
   assertUniqueOperationIds(coreRegistered, "active core runtime");
   assertUniqueOperationIds(inventoryPartitions.active, "active endpoint inventory");
   assertUniqueOperationIds(openApiPartitions.active, "active OpenAPI");
@@ -975,35 +1002,31 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
   assertUniqueOperationIds(reservedOpenApi, "reserved OpenAPI");
   assertUniqueRouteKeys(reservedInventory, "reserved endpoint inventory");
   assertUniqueRouteKeys(reservedOpenApi, "reserved OpenAPI");
+  assertUniqueOperationIds(reservedRegistered, "reserved runtime");
+  assertUniqueRouteKeys(reservedRegistered, "reserved runtime");
   assert.equal(reservedInventory.length, EXPECTED_CT05_RESERVED_ROUTES.length, "endpoint-inventory.yaml must declare exactly the 12 CT-05 reserved operations");
   assert.equal(reservedOpenApi.length, EXPECTED_CT05_RESERVED_ROUTES.length, "OpenAPI must declare exactly the 12 CT-05 reserved operations");
 
   const ct01Leftover = plannedInventory.filter((entry) => entry.contractCard === "CT-01");
   assert.equal(ct01Leftover.length, 0, "W4-01 leaves no CT-01 planned inventory entries behind");
 
-  const ct02Inventory = plannedInventory.filter((entry) => entry.contractCard === "CT-02");
-  assert.equal(ct02Inventory.length, EXPECTED_CT02_PLANNED_ROUTES.length, "CT-02 inventory entries must be explicitly countable");
+  const ct02Leftover = plannedInventory.filter((entry) => entry.contractCard === "CT-02");
   assert.deepEqual(
-    ct02Inventory.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
-    EXPECTED_CT02_PLANNED_ROUTES,
-    "CT-02 planned inventory must exactly match the approved availability/poll route slice"
+    ct02Leftover.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
+    EXPECTED_CT02_REMAINING_PLANNED_ROUTES,
+    "W4-07 closes the poll-list discovery gap; every CT-02 route is active"
   );
 
-  const ct03Inventory = plannedInventory.filter((entry) => entry.contractCard === "CT-03");
-  assert.equal(ct03Inventory.length, EXPECTED_CT03_PLANNED_ROUTES.length, "CT-03 inventory entries must be explicitly countable");
+  const ct03Inventory = inventoryPartitions.active.filter((entry) => entry.contractCard === "CT-03");
+  assert.equal(ct03Inventory.length, EXPECTED_CT03_PLANNED_ROUTES.length, "CT-03 active inventory entries must be explicitly countable");
   assert.deepEqual(
     ct03Inventory.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
     EXPECTED_CT03_PLANNED_ROUTES,
-    "CT-03 planned inventory must exactly match the approved ledger/duty/repair route slice"
+    "CT-03 active inventory must exactly match the approved ledger/duty/repair route slice"
   );
 
-  const ct04Inventory = plannedInventory.filter((entry) => entry.contractCard === "CT-04");
-  assert.equal(ct04Inventory.length, EXPECTED_CT04_PLANNED_ROUTES.length, "CT-04 inventory entries must be explicitly countable");
-  assert.deepEqual(
-    ct04Inventory.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
-    EXPECTED_CT04_PLANNED_ROUTES,
-    "CT-04 planned inventory must exactly match the approved place status route slice"
-  );
+  const ct04PlannedLeftover = plannedInventory.filter((entry) => entry.contractCard === "CT-04");
+  assert.equal(ct04PlannedLeftover.length, 0, "W4-04 leaves no CT-04 planned inventory entries behind");
 
   const ct05Inventory = reservedInventory.filter((entry) => entry.contractCard === "CT-05");
   assert.equal(ct05Inventory.length, EXPECTED_CT05_RESERVED_ROUTES.length, "CT-05 reserved inventory entries must be explicitly countable");
@@ -1013,12 +1036,30 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
     "CT-05 reserved inventory must exactly match the approved forum/private-messaging reserved route slice"
   );
 
+  const ct06Inventory = inventoryPartitions.active.filter((entry) => entry.contractCard === "CT-06");
+  assert.equal(ct06Inventory.length, EXPECTED_CT06_ACTIVE_ROUTES.length, "CT-06 active inventory entries must be explicitly countable");
+  assert.deepEqual(
+    ct06Inventory.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
+    EXPECTED_CT06_ACTIVE_ROUTES,
+    "CT-06 active inventory must exactly match the approved content-pack catalog/review route slice"
+  );
+
+  const ct07PlannedLeftover = plannedInventory.filter((entry) => entry.contractCard === "CT-07");
+  assert.equal(ct07PlannedLeftover.length, 0, "W4-11 leaves no CT-07 planned inventory entries behind");
+  const ct07ActiveInventory = inventoryPartitions.active.filter((entry) => entry.contractCard === "CT-07");
+  assert.equal(ct07ActiveInventory.length, EXPECTED_CT07_PLANNED_ROUTES.length, "CT-07 active inventory entries must be explicitly countable");
+  assert.deepEqual(
+    ct07ActiveInventory.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
+    EXPECTED_CT07_PLANNED_ROUTES,
+    "CT-07 active inventory must exactly match the approved E2EE sync device/blob/changes route slice"
+  );
+
   const coreByKey = byRouteKey(coreRegistered);
+  const reservedRegisteredByKey = byRouteKey(reservedRegistered);
   const activeInventoryByKey = byRouteKey(inventoryPartitions.active);
   const activeOpenApiByKey = byRouteKey(openApiPartitions.active);
-  const groupInventoryRoutes = inventoryPartitions.active.filter(
-    (entry) => entry.path.startsWith("/api/v1/groups") || entry.path.startsWith("/api/v1/group-invites")
-  );
+  const ct01RouteKeys = new Set(EXPECTED_CT01_GROUP_ROUTES.map((entry) => routeKey(entry)));
+  const groupInventoryRoutes = inventoryPartitions.active.filter((entry) => ct01RouteKeys.has(routeKey(entry)));
   assert.equal(groupInventoryRoutes.length, EXPECTED_CT01_GROUP_ROUTES.length, "CT-01 active inventory entries must be explicitly countable");
   assert.deepEqual(
     groupInventoryRoutes.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
@@ -1026,20 +1067,54 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
     "CT-01 active inventory must exactly match the approved group/invite/member route slice"
   );
 
-  for (const expected of EXPECTED_CT01_GROUP_ROUTES) {
+  const placeStatusInventoryRoutes = inventoryPartitions.active.filter(
+    (entry) => entry.contractCard === "CT-04" || entry.path.startsWith("/api/v1/places") || entry.path.startsWith("/api/v1/place-reports") || entry.path.startsWith("/api/v1/admin/place-report-flags")
+  );
+  assert.equal(placeStatusInventoryRoutes.length, EXPECTED_CT04_ACTIVE_ROUTES.length, "CT-04 active inventory entries must be explicitly countable");
+  assert.deepEqual(
+    placeStatusInventoryRoutes.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
+    EXPECTED_CT04_ACTIVE_ROUTES,
+    "CT-04 active inventory must exactly match the approved place status route slice"
+  );
+
+  for (const expected of [...EXPECTED_CT01_GROUP_ROUTES, ...EXPECTED_CT03_PLANNED_ROUTES, ...EXPECTED_CT04_ACTIVE_ROUTES, ...EXPECTED_CT06_ACTIVE_ROUTES, ...EXPECTED_CT07_PLANNED_ROUTES]) {
     const key = routeKey(expected);
     const inventory = activeInventoryByKey.get(key);
     const openApi = activeOpenApiByKey.get(key);
     const runtime = coreByKey.get(key);
-    assert.ok(inventory, "CT-01 route missing from active inventory: " + key);
-    assert.ok(openApi, "CT-01 route missing from active OpenAPI: " + key);
-    assert.ok(runtime, "CT-01 route missing from runtime core routes: " + key);
-    assert.equal(inventory.status, "active", "CT-01 inventory entry must be active: " + key);
-    assert.equal(openApi.status, "active", "CT-01 OpenAPI operation must be active: " + key);
-    assert.equal(inventory.operationId, expected.operationId, "CT-01 inventory operationId mismatch: " + key);
-    assert.equal(openApi.operationId, expected.operationId, "CT-01 OpenAPI operationId mismatch: " + key);
-    assert.equal(runtime.operationId, expected.operationId, "CT-01 runtime operationId mismatch: " + key);
-    assert.equal(runtime.auth, expected.auth, "CT-01 runtime auth mismatch: " + key);
+    assert.ok(inventory, "active contract route missing from active inventory: " + key);
+    assert.ok(openApi, "active contract route missing from active OpenAPI: " + key);
+    assert.ok(runtime, "active contract route missing from runtime core routes: " + key);
+    assert.equal(inventory.status, "active", "inventory entry must be active: " + key);
+    assert.equal(openApi.status, "active", "OpenAPI operation must be active: " + key);
+    assert.equal(inventory.operationId, expected.operationId, "inventory operationId mismatch: " + key);
+    assert.equal(openApi.operationId, expected.operationId, "OpenAPI operationId mismatch: " + key);
+    assert.equal(runtime.operationId, expected.operationId, "runtime operationId mismatch: " + key);
+    assert.equal(runtime.auth, expected.auth, "runtime auth mismatch: " + key);
+  }
+
+  const ct02RouteKeys = new Set(EXPECTED_CT02_AVAILABILITY_ROUTES.map((entry) => routeKey(entry)));
+  const ct02ActiveInventory = inventoryPartitions.active.filter((entry) => ct02RouteKeys.has(routeKey(entry)));
+  assert.equal(ct02ActiveInventory.length, EXPECTED_CT02_AVAILABILITY_ROUTES.length, "CT-02 active inventory entries must be explicitly countable");
+  assert.deepEqual(
+    ct02ActiveInventory.map(({ method, path, operationId, auth }) => ({ method, path, operationId, auth })),
+    EXPECTED_CT02_AVAILABILITY_ROUTES,
+    "CT-02 active inventory must exactly match the approved availability/poll route slice"
+  );
+  for (const expected of EXPECTED_CT02_AVAILABILITY_ROUTES) {
+    const key = routeKey(expected);
+    const inventory = activeInventoryByKey.get(key);
+    const openApi = activeOpenApiByKey.get(key);
+    const runtime = coreByKey.get(key);
+    assert.ok(inventory, "CT-02 route missing from active inventory: " + key);
+    assert.ok(openApi, "CT-02 route missing from active OpenAPI: " + key);
+    assert.ok(runtime, "CT-02 route missing from runtime core routes: " + key);
+    assert.equal(inventory.status, "active", "CT-02 inventory entry must be active: " + key);
+    assert.equal(openApi.status, "active", "CT-02 OpenAPI operation must be active: " + key);
+    assert.equal(inventory.operationId, expected.operationId, "CT-02 inventory operationId mismatch: " + key);
+    assert.equal(openApi.operationId, expected.operationId, "CT-02 OpenAPI operationId mismatch: " + key);
+    assert.equal(runtime.operationId, expected.operationId, "CT-02 runtime operationId mismatch: " + key);
+    assert.equal(runtime.auth, expected.auth, "CT-02 runtime auth mismatch: " + key);
   }
 
   const plannedInventoryByKey = byRouteKey(plannedInventory);
@@ -1053,7 +1128,7 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
     assert.equal(planned.status, "planned", "planned inventory entry must carry machine-readable status: " + key);
     assert.ok(/^CT-[0-9]+$/.test(planned.contractCard || ""), "planned inventory entry must carry machine-readable contract_card: " + key);
     assert.ok(planned.auth, "planned inventory entry must carry auth mode: " + key);
-    assert.ok(!coreByKey.has(key), "planned contract-only endpoint must not silently exist in runtime before W4 implementation: " + key);
+    assert.ok(!coreByKey.has(key), "planned contract-only endpoint must not silently exist in runtime before its implementation card: " + key);
   }
   for (const planned of plannedOpenApi) {
     const key = routeKey(planned);
@@ -1064,6 +1139,11 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
   const reservedInventoryByKey = byRouteKey(reservedInventory);
   const reservedOpenApiByKey = byRouteKey(reservedOpenApi);
   assert.deepEqual(sortedOperationIds(reservedInventory), sortedOperationIds(reservedOpenApi), "reserved inventory/OpenAPI operationId sets must be identical");
+  assert.deepEqual(
+    reservedRegistered,
+    EXPECTED_CT05_RESERVED_ROUTES,
+    "reserved runtime registration must exactly match the CT-05 reserved contract slice without flipping it active"
+  );
   for (const reserved of reservedInventory) {
     const key = routeKey(reserved);
     const openApi = reservedOpenApiByKey.get(key);
@@ -1072,7 +1152,11 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
     assert.equal(reserved.status, "reserved", "reserved inventory entry must carry machine-readable status: " + key);
     assert.equal(reserved.contractCard, "CT-05", "reserved inventory entry must carry contract_card CT-05: " + key);
     assert.equal(reserved.auth, "public", "reserved inventory entry must declare uniform-501 public auth semantics (no authentication gate before the uniform 501): " + key);
-    assert.ok(!coreByKey.has(key), "reserved contract-only endpoint must not silently exist in runtime before a future enabling implementation: " + key);
+    assert.ok(!coreByKey.has(key), "reserved endpoint must stay out of the active core route registry and must not flip active: " + key);
+    const reservedRuntime = reservedRegisteredByKey.get(key);
+    assert.ok(reservedRuntime, "reserved endpoint must be explicitly registered in the separate reserved runtime registry: " + key);
+    assert.equal(reservedRuntime.operationId, reserved.operationId, "reserved runtime operationId mismatch on " + key);
+    assert.equal(reservedRuntime.auth, reserved.auth, "reserved runtime auth mismatch on " + key);
   }
   for (const reserved of reservedOpenApi) {
     const key = routeKey(reserved);
@@ -1081,7 +1165,95 @@ test("Contract Parity: CT-01 group contracts are active in runtime, CT-02/CT-03/
   }
 
   console.log(
-    "[CONTRACT-PARITY] active=108 planned=" + plannedOpenApi.length +
-      " reserved=" + reservedOpenApi.length + " reserved_inventory=" + reservedInventory.length + " moments_extension=12"
+    "[CONTRACT-PARITY] active=169 planned=" + plannedOpenApi.length +
+      " reserved=" + reservedOpenApi.length + " reserved_inventory=" + reservedInventory.length +
+      " reserved_runtime=" + reservedRegistered.length + " moments_extension=12"
   );
+});
+
+
+test("Contract Parity: CT-07 second-review privacy, pagination, quota, and lifecycle closures are machine-frozen", () => {
+  const openApi = loadOpenApiText();
+  const asyncApi = fs.readFileSync(path.join(REPO_ROOT, "contracts/asyncapi/events-v1.yaml"), "utf8");
+  const errorCatalog = fs.readFileSync(path.join(REPO_ROOT, "contracts/errors/error-catalog.yaml"), "utf8");
+  const examples = fs.readFileSync(path.join(REPO_ROOT, "contracts/examples/cloud-api-examples.http"), "utf8");
+
+  function assertIncludes(text, fragments, label) {
+    for (const fragment of fragments) {
+      assert.ok(text.includes(fragment), label + " missing required fragment: " + fragment.slice(0, 120));
+    }
+  }
+
+  assertIncludes(openApi, [
+    "x-dis-sync-e2ee-v1:\n  length_side_channel:",
+    "padding_scheme: DIS_SYNC_SIZE_BUCKETS_POW4_V1",
+    "bucket_sizes_bytes: [1024, 4096, 16384, 65536, 262144, 1048576]",
+    "plaintext_length_visibility: BUCKET_UPPER_BOUND_ONLY",
+    "required: [format, cipher_suite, padding_scheme, key_id, nonce_base64]",
+    "const: DIS_SYNC_SIZE_BUCKETS_POW4_V1",
+    "enum: [1024, 4096, 16384, 65536, 262144, 1048576, null]",
+    "ciphertext_size_bytes always means this padded bucket size rather than unpadded plaintext length"
+  ], "CT-07 length side-channel closure");
+
+  assertIncludes(openApi, [
+    "meta.has_more is the authoritative continuation signal",
+    "The server must not return an empty data page with has_more=true",
+    "meta.snapshot_epoch is the fixed per-user change_sequence upper bound",
+    "mutations committed during pagination receive sequences greater than the fixed epoch",
+    "meta.compaction_epoch is the server's current contiguous per-user mutation-metadata compaction watermark",
+    "A cursor whose position is below C is SYNC_CURSOR_EXPIRED",
+    "- $ref: '#/components/parameters/SyncCursorParam'",
+    "maxItems: 100",
+    "required: [request_id, api_version, has_more, next_cursor, snapshot_epoch, compaction_epoch]"
+  ], "CT-07 pagination closure");
+
+  assertIncludes(openApi, [
+    "x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, SYNC_DEVICE_NOT_FOUND, SYNC_PERMISSION_DENIED, REQUEST_DUPLICATE, STORAGE_PERSISTENCE_FAILED, STORAGE_COMMIT_UNKNOWN]",
+    "SYNC_VECTOR_OVERFLOW, SYNC_VECTOR_CONFLICT, SYNC_BLOB_TOO_LARGE, SYNC_BLOB_DELETED, SYNC_QUOTA_EXCEEDED, SYNC_BANDWIDTH_QUOTA_EXCEEDED",
+    "SYNC_BLOB_NOT_FOUND, SYNC_BLOB_DELETED, SYNC_BANDWIDTH_QUOTA_EXCEEDED",
+    "SYNC_VECTOR_INVALID, SYNC_VECTOR_OVERFLOW, SYNC_VECTOR_CONFLICT",
+    "SYNC_CURSOR_EXPIRED, SYNC_BANDWIDTH_QUOTA_EXCEEDED, SYNC_PERMISSION_DENIED",
+    "active_devices_per_user_max: 32",
+    "registered_devices_per_user_max: 256",
+    "live_blobs_per_user_max: 4096",
+    "live_padded_ciphertext_bytes_per_user_max: 268435456",
+    "sync_transfer_ingress_bytes_per_24h_per_user_max: 536870912",
+    "sync_transfer_egress_bytes_per_24h_per_user_max: 536870912"
+  ], "CT-07 error and quota closure");
+
+  assertIncludes(openApi, [
+    "A blob_id that has ever been tombstoned is permanently closed",
+    "There is no causal recreation under the same blob_id",
+    "A write that would introduce the 513th entry",
+    "writer counter increment would exceed 2,147,483,647",
+    "does not prove plaintext freshness or application logical version",
+    "cannot prevent an authorized device from presenting a correctly fast-forwarded vector while uploading older ciphertext",
+    "Consent withdrawal lifecycle is explicit",
+    "Withdrawal invalidates every device-bound cursor and acknowledgement watermark",
+    "automatically revokes every still-active sync device with reason CONSENT_WITHDRAWN",
+    "Reauthorization after expiry starts from empty sync content state"
+  ], "CT-07 tombstone, vector, CAS, and consent lifecycle closure");
+
+  assertIncludes(asyncApi, [
+    "pattern: '^dis:sync:user:[0-9a-fA-F-]{36}:device:[0-9a-fA-F-]{36}:(registered|revoked):v1$'",
+    "pattern: '^dis:sync:user:[0-9a-fA-F-]{36}:blob:[0-9a-fA-F-]{36}:change:[0-9]+:written:v1$'",
+    "pattern: '^dis:sync:user:[0-9a-fA-F-]{36}:blob:[0-9a-fA-F-]{36}:change:[0-9]+:deleted:v1$'",
+    "padding_scheme, key_id, nonce_base64, ciphertext_sha256, ciphertext_size_bytes]",
+    "const: DIS_SYNC_SIZE_BUCKETS_POW4_V1",
+    "enum: [1024, 4096, 16384, 65536, 262144, 1048576]",
+    "CONSENT_WITHDRAWN"
+  ], "CT-07 AsyncAPI closure");
+  const syncEventSchemas = asyncApi.slice(asyncApi.indexOf("    SyncDeviceLifecycleEvent:"));
+  assert.equal((syncEventSchemas.match(/additionalProperties: false/g) || []).length, 5, "CT-07 AsyncAPI three payloads plus two nested vector entries must be additionalProperties:false");
+
+  assertIncludes(errorCatalog, [
+    "code: SYNC_QUOTA_EXCEEDED",
+    "code: SYNC_BANDWIDTH_QUOTA_EXCEEDED",
+    "code: SYNC_VECTOR_OVERFLOW"
+  ], "CT-07 error catalog closure");
+  assertIncludes(examples, [
+    "\"padding_scheme\": \"DIS_SYNC_SIZE_BUCKETS_POW4_V1\"",
+    "1,024-byte synthetic ciphertext+tag shape example in the smallest fixed bucket",
+    "meta.has_more is authoritative"
+  ], "CT-07 example closure");
 });

@@ -1,53 +1,84 @@
 {
-  "version": "w6-contract-surface-2026-11-28-r1",
-  "authority_notice": "This file is an explicit contract-debt register, not a contract and not a modification of contracts/**. cloud-in-school/contracts remains the sole authoritative contract surface. Records are retained for audit even after the contract line closes them.",
+  "version": "w6-contract-surface-2026-11-29",
+  "authority_notice": "This file is an explicit contract-debt register, not a contract and not a modification of contracts/**. cloud-in-school/contracts remains the sole authoritative contract surface; every open entry here must be resolved by the contract line before being presented as a published contract capability. Records are retained for audit even after the contract line closes them.",
   "debts": [
     {
       "id": "PLUGIN_RUNTIME_SCHEMA_TRANSITION",
       "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
-      "runtime_fact_source": "packages/plugin-sdk/schema/plugin-extension-v2-runtime.schema.json",
+      "runtime_fact_source": "packages/plugin-sdk/src/runtime-contract.mjs",
       "contract_target": "contracts/schemas/plugin-extension-v2.schema.json",
+      "unregistered_runtime_fields": [
+        "type",
+        "route",
+        "url",
+        "artifact_path"
+      ],
       "resolved_contract_fields": [
         "type",
         "route",
         "url",
         "artifact_path"
       ],
-      "resolution_evidence": "contracts/schemas/plugin-extension-v2.schema.json is now the runtime-shaped snake_case dis-extension/v2 schema and registers the declarative command target fields; the transitional non-contract schema mirror was removed after runtime switched to the contract schema."
+      "resolution_evidence": "AUTO-022：SDK 直接使用权威的 snake_case v2 Schema，保留旧版适配，声明式命令字段已登记。"
     },
     {
       "id": "PLUGIN_RUNTIME_HOST_MATRIX_TRANSITION",
       "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
       "runtime_fact_source": "packages/plugin-sdk/runtime/host-api-matrix.json",
       "contract_target": "contracts/compatibility/host-api-matrix.yaml",
+      "unregistered_runtime_fields": [],
       "resolved_contract_fields": [],
-      "resolution_evidence": "contracts/compatibility/host-api-matrix.yaml host_api 2 now lists exactly the six runtime-supported v2 slots and dynamic_code_loading_allowed=false."
+      "resolution_evidence": "AUTO-022：host_api 2 的六个槽位通过两端测试逐项比对权威 YAML。"
     },
     {
       "id": "PLUGIN_RUNTIME_FIXTURES_OUTSIDE_CONTRACTS",
       "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
-      "runtime_fact_source": "packages/plugin-sdk/test-fixtures/runtime-plugin-manifests/",
+      "runtime_fact_source": "contracts/fixtures/plugins/",
       "contract_target": "contracts/fixtures/plugins/",
+      "unregistered_runtime_fields": [],
       "resolved_contract_fields": [],
-      "resolution_evidence": "The 58 runtime plugin manifest fixtures were migrated byte-for-byte into contracts/fixtures/plugins/{valid,invalid}/ as the shared authoritative fixture set; the non-contract fixture mirrors were removed from cloud and Android test resources."
+      "resolution_evidence": "AUTO-022：两端测试直接读取同一棵共享夹具树，运行时私有夹具镜像已迁移。"
     },
     {
       "id": "PLUGIN_INSTALL_REQUEST_CONTRACT_DRIFT",
-      "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
+      "status": "CLOSED_BY_W6_CONTRACT_LIFECYCLE",
       "runtime_fact_source": "apps/api/src/routes/plugins.mjs",
       "contract_target": "contracts/openapi/cloud-v1.yaml#/components/schemas/PluginInstallRequest",
+      "unregistered_runtime_fields": [
+        "artifact_map",
+        "version",
+        "school_id"
+      ],
+      "contradictory_contract_fields": [
+        "signature_base64: the published contract requires a detached signature field, while the runtime verifies manifest.signature.value_base64 inside the signed manifest",
+        "public_key_base64: the published contract requires client submission, while the runtime treats it only as an optional consistency proof that must equal the host-configured publisher trust root or non-production pinned key and never becomes trust input",
+        "artifact_payloads: the published contract uses this name, while the runtime canonical field is artifact_map and artifact_payloads remains only a transitional alias"
+      ],
       "resolved_contract_fields": [
         "artifact_map",
         "school_id",
         "public_key_base64"
       ],
-      "resolution_evidence": "PluginInstallRequest now requires only the signed manifest, registers canonical artifact_map and school_id, removes detached signature evidence, and documents public_key_base64 strictly as an optional consistency proof rather than trust input."
+      "resolution_evidence": "PluginInstallRequest now requires only the signed manifest, registers canonical artifact_map and school_id, removes detached signature evidence, and documents public_key_base64 strictly as an optional consistency proof rather than trust input. Transitional plugin_id/version selectors and the artifact_payloads alias remain runtime compatibility details but are excluded from the published shape because the signed manifest is the sole package identity and version evidence."
     },
     {
       "id": "PLUGIN_LIFECYCLE_SECURITY_RUNTIME_EXTENSION",
-      "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
+      "status": "CLOSED_BY_W6_CONTRACT_LIFECYCLE",
       "runtime_fact_source": "apps/api/src/routes/plugins.mjs",
       "contract_target": "contracts/openapi/cloud-v1.yaml#/components/schemas/PluginLifecycleRequest",
+      "unregistered_runtime_fields": [
+        "REVOKE_PERMISSION",
+        "target_version",
+        "permission",
+        "scope",
+        "admin_kill_switch",
+        "school_id",
+        "kill_switch_reason",
+        "QUARANTINED",
+        "pre_quarantine_status",
+        "quarantine_reason",
+        "quarantined_at"
+      ],
       "resolved_contract_fields": [
         "REVOKE_PERMISSION",
         "target_version",
@@ -65,15 +96,24 @@
     },
     {
       "id": "PLUGIN_COMMAND_INVOKE_CONTRACT_DRIFT",
-      "status": "CLOSED_BY_W6_CONTRACT_SURFACE",
+      "status": "CLOSED_BY_W6_CONTRACT_LIFECYCLE",
       "runtime_fact_source": "apps/api/src/routes/plugins.mjs",
       "contract_target": "contracts/openapi/cloud-v1.yaml#/components/schemas/PluginCommandInvokeRequest",
+      "unregistered_runtime_fields": [
+        "payload",
+        "requested_origin",
+        "school_id"
+      ],
+      "contradictory_contract_fields": [
+        "campus_profile_id: the published contract requires this field, while the runtime derives the account/school installation scope from the bearer cloud user plus school_id",
+        "input: the published contract uses this object name, while the runtime canonical object is payload and input remains only a transitional alias"
+      ],
       "resolved_contract_fields": [
         "payload",
         "requested_origin",
         "school_id"
       ],
-      "resolution_evidence": "PluginCommandInvokeRequest now uses canonical payload/requested_origin/school_id scope selection, removes campus_profile_id and input from the published shape, and the invoke response documents non-echo declarative output."
+      "resolution_evidence": "PluginCommandInvokeRequest now uses canonical payload/requested_origin/school_id scope selection, removes campus_profile_id and input from the published shape, documents non-echo declarative output, and PLUGIN_COMMAND_UNSUPPORTED is registered in contracts/errors/error-catalog.yaml."
     }
   ]
 }

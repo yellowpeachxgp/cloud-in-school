@@ -63,7 +63,9 @@ function cardTemplate(pluginId) {
         {
           name: "showCardData",
           description: "Show the signed card data shipped with this plugin",
-          required_permission: "ui.slot.render"
+          required_permission: "ui.slot.render",
+          type: "show_data",
+          artifact_path: "assets/card-data.json"
         }
       ]
     },
@@ -83,7 +85,9 @@ function serviceTemplate(pluginId) {
       version: "1.0.0",
       min_host_api: 2,
       max_host_api: 2,
-      permissions: ["ui.slot.render"],
+      // open_url inherently requires the network.request grant on both hosts
+      // (strictest-end alignment); templates must never teach the weaker pattern.
+      permissions: ["ui.slot.render", "network.request"],
       allowed_origins: ["https://service.example.com"],
       ui_slots: [
         {
@@ -98,7 +102,9 @@ function serviceTemplate(pluginId) {
         {
           name: "openService",
           description: "Open the declared HTTPS service page (declarative navigation, host-rendered)",
-          required_permission: "ui.slot.render"
+          required_permission: "network.request",
+          type: "open_url",
+          url: "https://service.example.com/"
         }
       ]
     },
@@ -159,7 +165,9 @@ function datapackTemplate(pluginId) {
         {
           name: "queryDataset",
           description: "Query the signed dataset shipped inside this plugin package",
-          required_permission: "ui.slot.render"
+          required_permission: "ui.slot.render",
+          type: "show_data",
+          artifact_path: "assets/dataset.json"
         }
       ]
     },
@@ -194,7 +202,9 @@ function legacyTemplate(pluginId) {
         {
           name: "ping",
           description: "Ping custom plugin",
-          required_permission: "ui.slot.render"
+          required_permission: "ui.slot.render",
+          type: "show_data",
+          artifact_path: "dist/index.mjs"
         }
       ]
     },
