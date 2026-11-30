@@ -1,4 +1,5 @@
 import { route } from "./route-table.mjs";
+import { ContractError } from "../../../../packages/contracts/src/index.mjs";
 
 export function createAuthRoutes(ctx) {
   const {
@@ -99,8 +100,15 @@ export function createAuthRoutes(ctx) {
     }
   ),
 
-  route("POST", "/api/v1/auth/logout", "logoutCurrentSession", "bearer", async ({ auth, nowMs }) => {
-    identity.revokeSessionFamily(auth.familyId, "USER_LOGOUT", nowMs);
+  route("POST", "/api/v1/auth/logout", "logoutCurrentSession", "bearer", async ({ auth, body, nowMs }) => {
+    if (Object.hasOwn(body ?? {}, "logout_all_precondition")) {
+      throw new ContractError("BAD_REQUEST", "家族退出使用 expected_family_id");
+    }
+    if (Object.hasOwn(body ?? {}, "expected_family_id")) {
+      identity.logoutCurrentFamilyWithPrecondition(auth, body.expected_family_id, nowMs);
+    } else {
+      identity.revokeSessionFamily(auth.familyId, "USER_LOGOUT", nowMs);
+    }
     return {
       status: 200,
       code: "LOGGED_OUT",
@@ -109,16 +117,28 @@ export function createAuthRoutes(ctx) {
   }),
 
   route("POST", "/api/v1/auth/logout-all", "logoutAllSessions", "bearer", async ({ auth, body, nowMs }) => {
-    identity.revokeAllUserSessions(auth.cloudUserId, {
-      unlinkXpeach: Boolean(body?.unlink_xpeach),
-      reason: Boolean(body?.unlink_xpeach) ? "USER_LOGOUT_ALL_UNLINK" : "USER_LOGOUT_ALL",
+    if (Object.hasOwn(body ?? {}, "expected_family_id")) {
+      throw new ContractError("BAD_REQUEST", "全局退出使用 logout_all_precondition");
+    }
+    const guarded = Object.hasOwn(body ?? {}, "logout_all_precondition");
+    const unlinkXpeach = guarded && Object.hasOwn(body, "unlink_xpeach")
+      ? body.unlink_xpeach
+      : Boolean(body?.unlink_xpeach);
+    const options = {
+      unlinkXpeach,
+      reason: unlinkXpeach ? "USER_LOGOUT_ALL_UNLINK" : "USER_LOGOUT_ALL",
       nowMs
-    });
-    store.flushSnapshotStrictSync?.();
+    };
+    if (guarded) {
+      identity.logoutAllWithPrecondition(auth, body.logout_all_precondition, options);
+    } else {
+      identity.revokeAllUserSessions(auth.cloudUserId, options);
+      store.flushSnapshotStrictSync?.();
+    }
     return {
       status: 200,
       code: "LOGGED_OUT_ALL",
-      data: { cloud_user_id: auth.cloudUserId, unlinked_xpeach: Boolean(body?.unlink_xpeach) }
+      data: { cloud_user_id: auth.cloudUserId, unlinked_xpeach: unlinkXpeach }
     };
   }),
 

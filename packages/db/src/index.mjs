@@ -781,7 +781,7 @@ function materializeDataDeleteCandidate(value, cloneToLive, memo) {
   return target;
 }
 
-class DataDeleteAtomicTransition {
+class AccountRevocationAtomicTransition {
   constructor(store) {
     this.store = store;
     const replica = store._createDataDeleteReplica();
@@ -816,7 +816,7 @@ class DataDeleteAtomicTransition {
       this.store.storageCommitUnknown = true;
       const err = new ContractError(
         "STORAGE_COMMIT_UNKNOWN",
-        "删号快照已发布，但内存换态失败；禁止重试覆盖，需隔离核验",
+        "账号撤权快照已发布，但内存换态失败，需隔离核验",
         { durability: "UNKNOWN", retry_same_key: true }
       );
       err.commitPublished = true;
@@ -827,7 +827,7 @@ class DataDeleteAtomicTransition {
 
   commit() {
     if (this.closed) {
-      throw new ContractError("INVALID_ARGUMENT", "data-delete atomic transition is already closed");
+      throw new ContractError("INVALID_ARGUMENT", "account revocation atomic transition is already closed");
     }
     this.closed = true;
     if (this.store._snapshotFlushTimer) {
@@ -1910,9 +1910,7 @@ export class CloudDatabaseStore {
     staging._snapshotTmpSeq = 0;
     staging._persistFaultInject = null;
     staging.lastPersistenceError = null;
-    // Inner service methods still call saveSnapshot/flushSnapshotStrictSync as
-    // part of their standalone contracts. The data-delete commit unit owns the
-    // single durable flush, so those calls are inert inside the isolated copy.
+    // 撤权提交单元负责唯一一次耐久写入，隔离副本中的保存调用不落盘。
     staging._commitUnitDepth = 1;
     staging._dataDeleteCommitUnitActive = false;
     for (const field of DATA_DELETE_MAP_FIELDS) {
@@ -1958,25 +1956,30 @@ export class CloudDatabaseStore {
     this._flushSnapshotSync({ strict: true });
   }
 
-  // Data-delete专用原子提交单元。通用 copy-on-write overlay 已退役：
-  // 先在隔离的纯数据副本中计算完整删后世界，再把该候选序列化为单次耐久
-  // 提交；只有候选成功发布后才换 live 状态。发布前故障不触碰 live，发布后
-  // 故障按 commit-unknown 采用同一候选，绝不制造第三种内存状态。
   runDataDeleteAtomicCommitUnit(fn) {
+    return this._commitAccountRevocation(fn, "data-delete", "runDataDeleteAtomicCommitUnit");
+  }
+
+  runLogoutAtomicCommitUnit(fn) {
+    return this._commitAccountRevocation(fn, "logout", "runLogoutAtomicCommitUnit");
+  }
+
+  // 删号和受保护退出在隔离副本中计算，单次耐久发布后再换内存状态。
+  _commitAccountRevocation(fn, action, method) {
     if (typeof fn !== "function") {
-      throw new ContractError("INVALID_ARGUMENT", "runDataDeleteAtomicCommitUnit requires a mutation function");
+      throw new ContractError("INVALID_ARGUMENT", method + " requires a mutation function");
     }
     if (this._dataDeleteCommitUnitActive) {
       throw new ContractError(
         "CONFLICT",
-        "nested data-delete atomic commit units are rejected before any mutation executes"
+        "nested " + action + " atomic commit units are rejected before any mutation executes"
       );
     }
     this.assertStorageWritable();
     this._dataDeleteCommitUnitActive = true;
     let transition;
     try {
-      transition = new DataDeleteAtomicTransition(this);
+      transition = new AccountRevocationAtomicTransition(this);
     } catch (err) {
       this._dataDeleteCommitUnitActive = false;
       throw err;
@@ -1995,7 +1998,7 @@ export class CloudDatabaseStore {
       try { result.then(() => {}, () => {}); } catch { /* thenable rejection is still isolated */ }
       throw new ContractError(
         "INVALID_ARGUMENT",
-        "data-delete atomic mutations must be synchronous; nested or returned thenables are rejected"
+        action + " atomic mutations must be synchronous; nested or returned thenables are rejected"
       );
     }
     try {
