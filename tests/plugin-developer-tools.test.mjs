@@ -388,35 +388,84 @@ test("W6-01b doctor: legacy in-dir private key surfaces as WARN, not FAIL", asyn
 // ---------------------------------------------------------------------------
 // AC-43: the documented zero-to-publish tutorial reproduces out-of-process
 // ---------------------------------------------------------------------------
-test("W6-01b AC-43: zero-to-publish tutorial steps run end-to-end in a clean directory", async () => {
-  const home = tmpDir("dis-w601b-home-");
-  const work = tmpDir("dis-w601b-tutorial-");
-  const projectDir = path.join(work, "my-campus-card");
-  const pluginId = "org.example.tutorial-card";
+test("W6-01b AC-43：在空目录按教程编辑、重签、模拟和验证", (t) => {
+  const tempRoot = fs.realpathSync(tmpDir("dis-w601b tutorial-"));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  assert.deepEqual(fs.readdirSync(tempRoot), []);
 
-  // The exact command sequence documented in docs/PLUGIN_SDK_GUIDE.md.
-  const steps = [
-    ["keygen", "--id", pluginId],
-    ["init", projectDir, "--id", pluginId, "--template", "card", "--keyring"],
-    ["validate", projectDir],
-    ["simulate", projectDir],
-    ["doctor", projectDir],
-    ["sign", projectDir],
-    ["pack", projectDir],
-    ["verify", path.join(projectDir, pluginId + "-1.0.0.zip")]
-  ];
-  for (const step of steps) {
-    const result = runCliOutofProcessResult(step, home);
-    assert.equal(result.exitCode, 0, "tutorial step fails: " + step.join(" ") + "\nstderr: " + result.stderr);
-    const firstLine = result.stdout.trim().split("\n")[0] || "{}";
-    assert.equal(JSON.parse(firstLine).ok, true, step[0] + " reports ok");
-  }
-
-  // guide consistency: every tutorial verb is documented in the guide
   const guide = fs.readFileSync(path.join(REPO_ROOT, "docs/PLUGIN_SDK_GUIDE.md"), "utf8");
-  for (const verb of ["keygen", "init", "validate", "simulate", "doctor", "sign", "pack", "verify"]) {
-    assert.ok(guide.includes("dis-plugin " + verb), "guide documents dis-plugin " + verb);
+  const section = guide.split(/^## 10\. /m)[1]?.split(/^## /m)[0] ?? "";
+  const tutorial = section.match(/^```bash\n([\s\S]+?)^```$/m)?.[1];
+  assert.ok(tutorial, "§10 应提供可执行的 Bash 教程");
+
+  const stdout = execFileSync("bash", ["--noprofile", "--norc", "-c", tutorial], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, TMPDIR: tempRoot },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  const reports = stdout.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(reports.map((report) => report.command), [
+    "keygen", "init", "validate", "sign", "simulate", "doctor", "pack", "verify"
+  ]);
+  assert.ok(reports.every((report) => report.ok === true));
+  const [keygen, init, validate, sign, simulate, doctor, pack, verify] = reports;
+  const pluginId = "org.example.tutorial-card";
+  const dataPath = "assets/card-data.json";
+  const workspace = path.dirname(init.dir);
+
+  assert.equal(path.dirname(workspace), tempRoot);
+  assert.equal(path.basename(init.dir), "my-campus-card");
+  assert.equal(keygen.plugin_id, pluginId);
+  assert.equal(keygen.keyring_dir, path.join(workspace, ".tutorial-keyring", "keys"));
+  assert.equal(fs.statSync(keygen.private_key_path).mode & 0o777, 0o600);
+  assert.equal(init.key_source, "keyring-existing");
+  assert.ok(!fs.existsSync(path.join(init.dir, "plugin-signing-private.key")));
+
+  assert.equal(validate.input_kind, "dir");
+  assert.equal(validate.plugin_id, pluginId);
+  assert.equal(sign.key_source, "keyring");
+  assert.deepEqual(sign.artifacts_signed, [dataPath, "dist/index.mjs"]);
+
+  assert.deepEqual(Object.keys(simulate.slots).sort(), [...RUNTIME_SLOTS].sort());
+  const [descriptor] = simulate.slots["home.cards"];
+  assert.equal(descriptor.plugin_id, pluginId);
+  assert.equal(descriptor.title, "模拟自习卡片");
+  assert.equal(simulate.mock_school_context.data_provenance, "SIMULATED_HOST_MOCK");
+  const [command] = simulate.commands;
+  assert.equal(command.name, "showCardData");
+  assert.equal(command.executed, true);
+  assert.equal(command.output.type, "show_data");
+  assert.equal(command.output.artifact_path, dataPath);
+  const data = JSON.parse(command.output.data_text);
+  assert.deepEqual(data, {
+    data_provenance: "SIMULATED_TEMPLATE_DATA",
+    card: {
+      headline: "模拟自习区",
+      lines: [{ label: "示例阅览室", value: "空位 12" }]
+    }
+  });
+
+  assert.deepEqual(doctor.summary, { pass: doctor.checks.length, warn: 0, fail: 0, skip: 0 });
+  for (const id of ["signature.verify", "pack.readiness"]) {
+    assert.equal(doctor.checks.find((check) => check.id === id)?.status, "PASS", id);
   }
+
+  assert.equal(pack.zip_path, path.join(init.dir, pluginId + "-1.0.0.zip"));
+  assert.equal(verify.input_kind, "zip");
+  assert.equal(verify.plugin_id, pluginId);
+  assert.equal(verify.key_source, "keyring");
+  assert.equal(verify.verified_artifacts, 2);
+  const archive = unpackPluginPackage(fs.readFileSync(pack.zip_path));
+  assert.equal(archive.manifest.name, "离线自习示例插件");
+  assert.equal(archive.manifest.ui_slots[0].title, descriptor.title);
+  assert.equal(archive.artifactMap[dataPath].toString("utf8"), command.output.data_text);
+
+  t.diagnostic(
+    "AC-43 空目录教程 " + reports.map((report) => report.command).join(" → ") +
+    " 均成功。已显示「" + descriptor.title + "」并读取「" + data.card.lines[0].value +
+    "」。doctor " + doctor.summary.pass + " 项通过，ZIP 验证 " + verify.verified_artifacts + " 个产物。"
+  );
 });
 
 // ---------------------------------------------------------------------------
