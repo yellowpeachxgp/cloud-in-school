@@ -1143,10 +1143,11 @@ export class AvailabilityService {
         })
       : null;
 
+    const lastConflictTimes = this._lastConflictTimes(pageRows);
     return {
       status: 200,
       code: "GROUP_POLLS_LISTED",
-      data: pageRows.map((poll) => this._pollView(poll, member.id, nowMs)),
+      data: pageRows.map((poll) => this._pollView(poll, member.id, nowMs, lastConflictTimes.get(poll.id))),
       nextCursor
     };
   }
@@ -1250,7 +1251,38 @@ export class AvailabilityService {
     ) || null;
   }
 
-  _pollView(poll, memberId, nowMs = Date.now()) {
+  _lastConflictTimes(polls) {
+    const confirmedPolls = new Map(
+      polls
+        .filter((poll) => poll.status === "CONFIRMED" && poll.confirmed_event_id)
+        .map((poll) => [poll.confirmed_event_id, poll])
+    );
+    const latest = new Map();
+    if (confirmedPolls.size === 0) return latest;
+
+    for (const event of this.store.outboxEvents || []) {
+      if (event?.event_type !== "group.event.conflict_detected" || event.aggregate_type !== "group_event_conflict") continue;
+      const poll = confirmedPolls.get(event.aggregate_id);
+      const conflict = event.payload_json;
+      if (
+        !poll ||
+        conflict?.poll_id !== poll.id ||
+        conflict.confirmed_event_id !== poll.confirmed_event_id ||
+        conflict.option_id !== poll.confirmed_option_id ||
+        conflict.group_id !== poll.group_id ||
+        conflict.school_id !== poll.school_id ||
+        typeof conflict.occurred_at !== "string"
+      ) continue;
+
+      const time = Date.parse(conflict.occurred_at);
+      if (time >= Date.parse(poll.confirmed_at) && time > (latest.get(poll.id) ?? -Infinity)) {
+        latest.set(poll.id, time);
+      }
+    }
+    return latest;
+  }
+
+  _pollView(poll, memberId, nowMs = Date.now(), lastConflictTime) {
     const status = this._effectivePollStatus(poll, nowMs);
     const votes = this._votesForPoll(poll.id);
     const mine = memberId ? this._voteForMember(poll.id, memberId) : null;
@@ -1281,7 +1313,8 @@ export class AvailabilityService {
       confirmed_at: poll.confirmed_at ?? null,
       confirmed_option_id: poll.confirmed_option_id ?? null,
       confirmed_event_id: poll.confirmed_event_id ?? null,
-      my_vote_option_id: mine?.option_id ?? null
+      my_vote_option_id: mine?.option_id ?? null,
+      ...(lastConflictTime === undefined ? {} : { last_conflict_detected_at: iso(lastConflictTime) })
     };
   }
 
@@ -1310,10 +1343,11 @@ export class AvailabilityService {
 
   getGroupPoll(auth, params, nowMs = Date.now()) {
     const { poll, member } = this._requirePollAccess(auth, params.pollId);
+    const lastConflictTime = this._lastConflictTimes([poll]).get(poll.id);
     return {
       status: 200,
       code: "GROUP_POLL_OK",
-      data: this._pollView(poll, member.id, nowMs)
+      data: this._pollView(poll, member.id, nowMs, lastConflictTime)
     };
   }
 
