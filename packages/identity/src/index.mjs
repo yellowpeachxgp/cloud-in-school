@@ -100,6 +100,58 @@ export function revokeAllUserSessionsInStore(store, cloudUserId, options = {}) {
   return { revokedSessions, unlinkedXpeach: unlinkXpeach };
 }
 
+function requireCurrentLogoutSession(store, auth, nowMs) {
+  const user = store.users.get(auth?.cloudUserId);
+  const session = store.deviceSessions.get(auth?.sessionId);
+  if (
+    auth?.auth_kind !== "DEVICE_BEARER" || user?.status !== "ACTIVE" ||
+    user.issuer !== auth.ssoIssuer || user.subject !== auth.ssoSubject ||
+    !session || session.cloud_user_id !== user.id || session.family_id !== auth.familyId ||
+    !session.family_id || !Number.isSafeInteger(session.generation) || session.generation < 1 ||
+    session.revoked_at || session.consumed_at || !(Date.parse(session.expires_at) > nowMs)
+  ) {
+    throw new ContractError("CLOUD_AUTH_REQUIRED", "受保护退出需要当前有效的设备会话");
+  }
+  for (const other of store.deviceSessions.values()) {
+    if (
+      other.id !== session.id && other.cloud_user_id === user.id &&
+      other.family_id === session.family_id && other.generation >= session.generation
+    ) {
+      throw new ContractError("CLOUD_AUTH_REQUIRED", "设备会话已轮换，请重新确认退出");
+    }
+  }
+  return { user, session };
+}
+
+function logoutStateRows(rows, cloudUserId, fields, include = () => true) {
+  const ids = [];
+  for (const [id, row] of rows) {
+    if (row.cloud_user_id === cloudUserId && include(row)) ids.push(id);
+  }
+  return ids.sort().map((id) => {
+    const row = rows.get(id);
+    return [id, ...fields.map((field) => row[field])];
+  });
+}
+
+function logoutAllState(store, user, session) {
+  const id = user.id;
+  // 覆盖级联涉及的授权对象及其代次，排除派发和对账进度等不改变授权的状态。
+  return [
+    [id, user.issuer, user.subject, user.auth_version, user._lastBindCommitSeq],
+    [session.id, session.family_id, session.generation],
+    logoutStateRows(store.deviceSessions, id, ["family_id", "generation", "consumed_at"], (row) => !row.revoked_at),
+    logoutStateRows(store.schoolBindings, id, [
+      "school_id", "student_no", "status", "auth_version", "credential_ref", "credential_expires_at", "consent_id"
+    ], (row) => !row.revoked_at),
+    logoutStateRows(store.consents, id, ["school_id", "purpose", "auth_version", "scope_list"], (row) => !row.withdrawn_at),
+    logoutStateRows(store.reservationPlans, id, [
+      "generation", "auth_version", "school_binding_id", "consent_id", "enabled", "user_intent_state"
+    ]),
+    logoutStateRows(store.reservationJobs, id, ["plan_id", "auth_version", "school_binding_id", "consent_id"])
+  ];
+}
+
 export class CloudIdentityService {
   constructor(store, options = {}) {
     this.store = store;
@@ -1219,16 +1271,19 @@ export class CloudIdentityService {
     }
   }
 
-  revokeSessionFamily(familyId, reason = "USER_LOGOUT", nowMs = Date.now()) {
+  revokeSessionFamily(familyId, reason = "USER_LOGOUT", nowMs = Date.now(), {
+    store = this.store,
+    cloudUserId = null
+  } = {}) {
     const ts = new Date(nowMs).toISOString();
-    const ids = this.store._idxSessionIdsByFamily?.get(familyId);
-    const targets = ids ? [...ids].map((id) => this.store.deviceSessions.get(id)).filter(Boolean) : [...this.store.deviceSessions.values()];
+    const ids = store._idxSessionIdsByFamily?.get(familyId);
+    const targets = ids ? [...ids].map((id) => store.deviceSessions.get(id)).filter(Boolean) : [...store.deviceSessions.values()];
     for (const s of targets) {
-      if (s.family_id === familyId && !s.revoked_at) {
+      if (s.family_id === familyId && !s.revoked_at && (cloudUserId === null || s.cloud_user_id === cloudUserId)) {
         s.revoked_at = ts;
       }
     }
-    this.store.recordAudit({
+    store.recordAudit({
       actor_kind: "IDENTITY_SERVICE",
       actor_ref: familyId,
       action: "REVOKE_SESSION_FAMILY",
@@ -1236,7 +1291,48 @@ export class CloudIdentityService {
       resource_ref: familyId,
       outcome: reason
     });
-    this.store.flushSnapshotStrictSync?.();
+    store.flushSnapshotStrictSync?.();
+  }
+
+  logoutCurrentFamilyWithPrecondition(auth, expectedFamilyId, nowMs) {
+    if (typeof expectedFamilyId !== "string" ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(expectedFamilyId)) {
+      throw new ContractError("BAD_REQUEST", "expected_family_id 必须是有效的家族标识");
+    }
+    this.store.runLogoutAtomicCommitUnit((store) => {
+      const { session } = requireCurrentLogoutSession(store, auth, nowMs);
+      if (session.family_id !== expectedFamilyId.toLowerCase()) {
+        throw new ContractError("CONFLICT", "退出请求与当前会话家族不符");
+      }
+      this.revokeSessionFamily(session.family_id, "USER_LOGOUT", nowMs, { store, cloudUserId: session.cloud_user_id });
+    });
+  }
+
+  _logoutAllPrecondition(store, user, session) {
+    return crypto.createHmac("sha256", this.sessionSecret)
+      .update("dis-cloud/logout-all/v1\0")
+      .update(JSON.stringify(logoutAllState(store, user, session)))
+      .digest("hex");
+  }
+
+  readLogoutAllPrecondition(auth, nowMs) {
+    const { user, session } = requireCurrentLogoutSession(this.store, auth, nowMs);
+    return this._logoutAllPrecondition(this.store, user, session);
+  }
+
+  logoutAllWithPrecondition(auth, expected, { unlinkXpeach, reason, nowMs }) {
+    if (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected) ||
+        typeof unlinkXpeach !== "boolean") {
+      throw new ContractError("BAD_REQUEST", "全局退出前置条件或解绑标记格式无效");
+    }
+    this.store.runLogoutAtomicCommitUnit((store) => {
+      const { user, session } = requireCurrentLogoutSession(store, auth, nowMs);
+      const actual = this._logoutAllPrecondition(store, user, session);
+      if (!crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"))) {
+        throw new ContractError("CONFLICT", "全局退出的授权状态已变化，请重新确认");
+      }
+      revokeAllUserSessionsInStore(store, user.id, { unlinkXpeach, reason, nowMs });
+    });
   }
 
   /**
