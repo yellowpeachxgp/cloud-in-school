@@ -846,6 +846,144 @@ test("W4-02 conflict detection: new busy overlap emits advisory conflict only an
   assert.equal(confirmed.status, "CONFIRMED", "conflict detection is advisory only and must not mutate the terminal event");
 });
 
+test("C15 组内读到持久的历史冲突提示，原会期不变且保留授权隔离", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dis-c15-conflict-read-"));
+  const snapshotPath = path.join(dir, "cloud-state.json");
+  const apps = [];
+  const openApp = () => {
+    const app = createCampusCloudApp({
+      requireAdminAccess: false,
+      storeOptions: { snapshotPath, requireDurableSnapshot: true }
+    });
+    apps.push(app);
+    return app;
+  };
+  t.after(() => {
+    for (const app of apps) clearTimeout(app.store._snapshotFlushTimer);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const app = openApp();
+  const owner = setupUser(app, "c15_owner");
+  const member = setupUser(app, "c15_member");
+  const group = await createStudyGroup(app, owner);
+  const invite = await createInvite(app, owner, group.group_id, { maxUses: 1 });
+  await acceptInvite(app, member, invite.code);
+  const other = await createStudyGroup(app, member, BASE_NOW, { name: "合成隔离组" });
+  const confirmedPoll = async (actor, groupId, voteActor) => {
+    const created = await createPoll(app, actor, groupId, pollBodies(BASE_NOW + 2 * HOUR));
+    assert.equal(created.status, 201);
+    const poll = created.body.data;
+    const optionId = poll.options[0].option_id;
+    if (voteActor) {
+      const vote = await app.inject({
+        method: "POST",
+        url: "/api/v1/polls/" + poll.poll_id + "/votes",
+        headers: { ...voteActor.auth, "idempotency-key": nextKey("c15-vote") },
+        body: { option_id: optionId },
+        nowMs: BASE_NOW + 500
+      });
+      assert.ok(vote.status === 200 || vote.status === 201);
+    }
+    const confirmed = await app.inject({
+      method: "POST",
+      url: "/api/v1/polls/" + poll.poll_id + "/confirm",
+      headers: { ...actor.auth, "idempotency-key": nextKey("c15-confirm") },
+      body: { option_id: optionId },
+      nowMs: BASE_NOW + 1000
+    });
+    assert.equal(confirmed.status, 201);
+    assert.equal(Object.hasOwn(confirmed.body.data.poll, "last_conflict_detected_at"), false);
+    return confirmed.body.data.poll.poll_id;
+  };
+  const firstShare = [{ start_at: iso(BASE_NOW + 4 * HOUR), end_at: iso(BASE_NOW + 5 * HOUR) }];
+  assert.equal((await putAvailability(app, member, group.group_id, firstShare, { nowMs: BASE_NOW + 500 })).status, 200);
+  const pollId = await confirmedPoll(owner, group.group_id, member);
+  const otherPollId = await confirmedPoll(member, other.group_id);
+  const pollUrl = "/api/v1/polls/" + pollId;
+  const listUrl = "/api/v1/groups/" + group.group_id + "/polls";
+  const get = (service, actor, url, nowMs) =>
+    service.inject({ method: "GET", url, headers: actor?.auth || {}, nowMs });
+  const readPoll = async (service, actor, groupId, pollId, nowMs) => {
+    const detail = await get(service, actor, "/api/v1/polls/" + pollId, nowMs);
+    const list = await listPolls(service, actor, groupId, "", { nowMs });
+    assert.equal(detail.status, 200);
+    assert.equal(list.status, 200);
+    assert.deepEqual(list.body.data, [detail.body.data]);
+    return detail.body.data;
+  };
+  const meetingState = (service) => structuredClone({
+    polls: service.store.meetingPolls,
+    options: service.store.pollOptions,
+    votes: service.store.pollVotes,
+    confirmed: service.store.confirmedGroupEvents,
+    schedule: service.store.scheduleEvents
+  });
+  const originalMeetings = meetingState(app);
+  const ownerBefore = await readPoll(app, owner, group.group_id, pollId, BASE_NOW + 1000);
+  const memberBefore = await readPoll(app, member, group.group_id, pollId, BASE_NOW + 1000);
+  assert.equal(Object.hasOwn(ownerBefore, "last_conflict_detected_at"), false);
+  assert.equal(Object.hasOwn(memberBefore, "last_conflict_detected_at"), false);
+
+  const overlap = [{ start_at: iso(BASE_NOW + 2.5 * HOUR), end_at: iso(BASE_NOW + 3 * HOUR) }];
+  const latest = BASE_NOW + 3000;
+  for (const nowMs of [BASE_NOW + 2000, latest]) {
+    assert.equal((await putAvailability(app, member, group.group_id, overlap, { nowMs })).status, 200);
+  }
+  const ownerAfter = { ...ownerBefore, last_conflict_detected_at: iso(latest) };
+  const memberAfter = { ...memberBefore, last_conflict_detected_at: iso(latest) };
+  const eventCount = app.store.outboxEvents.length;
+  assert.deepEqual(await readPoll(app, owner, group.group_id, pollId, latest), ownerAfter);
+  assert.deepEqual(await readPoll(app, member, group.group_id, pollId, latest), memberAfter);
+  assert.equal(Object.hasOwn(await readPoll(app, member, other.group_id, otherPollId, latest), "last_conflict_detected_at"), false);
+  assert.deepEqual(meetingState(app), originalMeetings);
+  assert.equal(app.store.outboxEvents.length, eventCount);
+
+  const withdrawn = await app.inject({
+    method: "DELETE",
+    url: "/api/v1/groups/" + group.group_id + "/availability/me",
+    headers: { ...member.auth, "idempotency-key": nextKey("c15-withdraw") },
+    nowMs: latest + 1000
+  });
+  assert.equal(withdrawn.status, 200);
+  const reopened = openApp();
+  assert.equal(reopened.store.busyBlocks.size, 0);
+  assert.deepEqual(await readPoll(reopened, owner, group.group_id, pollId, latest + 1000), ownerAfter);
+  assert.deepEqual(await readPoll(reopened, member, group.group_id, pollId, latest + 1000), memberAfter);
+  assert.deepEqual(meetingState(reopened), originalMeetings);
+
+  const binding = [...reopened.store.schoolBindings.values()].find((row) => row.cloud_user_id === member.user.id);
+  assert.ok(binding);
+  const schoolId = binding.school_id;
+  binding.school_id = "fixture-other-school";
+  for (const url of [listUrl, pollUrl]) {
+    const denial = await get(reopened, member, url, latest + 2000);
+    assert.equal(denial.status, 403);
+    assert.equal(denial.body.error.code, "SCHOOL_SCOPE_MISMATCH");
+    const anonymous = await get(reopened, null, url, latest + 2000);
+    assert.equal(anonymous.status, 401);
+    assert.equal(anonymous.body.error.code, "CLOUD_AUTH_REQUIRED");
+  }
+  binding.school_id = schoolId;
+  const memberId = memberRow(reopened, group.group_id, member.user.id).id;
+  const leave = await reopened.inject({
+    method: "DELETE",
+    url: "/api/v1/groups/" + group.group_id + "/members/" + memberId,
+    headers: { ...member.auth, "idempotency-key": nextKey("c15-leave") },
+    nowMs: latest + 3000
+  });
+  assert.equal(leave.status, 200);
+  for (const [url, code] of [[listUrl, "GROUP_PERMISSION_DENIED"], [pollUrl, "POLL_PERMISSION_DENIED"]]) {
+    const denial = await get(reopened, member, url, latest + 4000);
+    assert.equal(denial.status, 403);
+    assert.equal(denial.body.error.code, code);
+    assert.equal(denial.body.data, undefined);
+  }
+  const ownerAfterLeave = await readPoll(reopened, owner, group.group_id, pollId, latest + 4000);
+  assert.equal(ownerAfterLeave.last_conflict_detected_at, iso(latest));
+  assert.equal(ownerAfterLeave.confirmed_event_id, ownerAfter.confirmed_event_id);
+});
+
 test("W4-02 erasure: export contains availability domain and data-delete removes blocks/votes, detaches group-owned polls, and scrubs receipts/events", async () => {
   const app = createTestApp();
   const owner = setupUser(app, "w402_owner_erasure");
