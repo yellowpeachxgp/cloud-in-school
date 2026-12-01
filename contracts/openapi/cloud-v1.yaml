@@ -1374,6 +1374,9 @@ paths:
       security:
         - bearerAuth: []
       summary: Update a member role or busy-block sharing level with school-scope isolation
+      description: >-
+        `group.member.manage` 适用于其他活跃成员的角色变更，由 `OWNER` 或 `ADMIN` 按所有权规则执行。
+        同校同组的活跃成员均可自行设置本人 `sharing_level`。同时提交 `role` 和 `sharing_level` 时，两项分别适用各自的授权规则。
       parameters:
         - $ref: '#/components/parameters/GroupIdParam'
         - $ref: '#/components/parameters/GroupMemberIdParam'
@@ -8122,6 +8125,9 @@ components:
           description: Setting another active member to OWNER atomically transfers ownership and demotes the previous owner to MEMBER; the last remaining owner cannot be demoted without such a transfer.
         sharing_level:
           $ref: '#/components/schemas/GroupSharingLevel'
+          description: >-
+            忙闲共享仅由 `memberId` 对应的已认证成员本人设置。对同组其他活跃成员提交此字段会被拒绝，
+            `OWNER` 和 `ADMIN` 同样受限。成员退出或被移除时，系统将其共享级别设为 `NONE` 并清除该成员在本组已共享的忙闲块。
     GroupMemberEnvelope:
       type: object
       required: [ok, code, request_id, data, meta]
