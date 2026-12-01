@@ -696,6 +696,133 @@ test("W4-07 list polls pagination: opaque keyset ordering, tie-breaks, insertion
   }
 });
 
+test("W4-07 list polls cursor: rejects non-canonical base64url padding bits and trailing chars deterministically", async () => {
+  const BASE64URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const mutateTrailingPaddingBits = (segment, paddingMask, delta) => {
+    const lastIdx = BASE64URL_ALPHABET.indexOf(segment[segment.length - 1]);
+    assert.ok(lastIdx >= 0, "expected valid base64url trailing character");
+    assert.equal(lastIdx & paddingMask, 0, "canonical base64url segment must have zeroed trailing padding bits");
+    const mutated = segment.slice(0, -1) + BASE64URL_ALPHABET[lastIdx | delta];
+    assert.notEqual(mutated, segment);
+    assert.equal(
+      Buffer.from(mutated, "base64url").equals(Buffer.from(segment, "base64url")),
+      true,
+      "mutated segment must decode to identical raw bytes under non-canonical base64url decoding"
+    );
+    return mutated;
+  };
+
+  const app = createTestApp();
+  const owner = setupUser(app, "w407_owner_cursor_canonical");
+  const group = await createStudyGroup(app, owner);
+  const poll1 = await createPoll(app, owner, group.group_id, pollBodies(BASE_NOW + 8 * HOUR), {
+    nowMs: BASE_NOW,
+    key: nextKey("w407-canonical-poll-1")
+  });
+  const poll2 = await createPoll(app, owner, group.group_id, pollBodies(BASE_NOW + 8 * HOUR), {
+    nowMs: BASE_NOW + 1000,
+    key: nextKey("w407-canonical-poll-2")
+  });
+  assert.equal(poll1.status, 201, JSON.stringify(poll1.body));
+  assert.equal(poll2.status, 201, JSON.stringify(poll2.body));
+
+  const readNow = BASE_NOW + 2000;
+  const page1 = await listPolls(app, owner, group.group_id, "?status=OPEN&limit=1", { nowMs: readNow });
+  assert.equal(page1.status, 200, JSON.stringify(page1.body));
+  const cursor = page1.body.meta.next_cursor;
+  assert.equal(typeof cursor, "string");
+
+  const page2 = await listPolls(
+    app,
+    owner,
+    group.group_id,
+    "?status=OPEN&limit=1&cursor=" + encodeURIComponent(cursor),
+    { nowMs: readNow }
+  );
+  assert.equal(page2.status, 200, JSON.stringify(page2.body));
+  assert.deepEqual(page2.body.data.map((poll) => poll.poll_id), [poll1.body.data.poll_id]);
+  assert.equal(page2.body.meta.next_cursor, null);
+
+  const [prefix, ivSeg, tagSeg, ctSeg] = cursor.split(".");
+  assert.equal(prefix, "gpl1");
+  assert.equal(ivSeg.length % 4, 0, "12-byte IV encodes without trailing padding bits");
+  assert.equal(tagSeg.length % 4, 2, "16-byte GCM auth tag carries 4 trailing padding bits");
+  assert.equal(ctSeg.length % 4, 3, "278-byte OPEN cursor ciphertext carries 2 trailing padding bits");
+  assert.equal(
+    Buffer.from(ivSeg + "A", "base64url").equals(Buffer.from(ivSeg, "base64url")),
+    true,
+    "dangling 4k+1 IV char must decode to identical raw IV bytes"
+  );
+
+  const nonCanonicalCases = [
+    ["ciphertext padding bit 0b01", [prefix, ivSeg, tagSeg, mutateTrailingPaddingBits(ctSeg, 0b11, 0b01)].join(".")],
+    ["ciphertext padding bit 0b10", [prefix, ivSeg, tagSeg, mutateTrailingPaddingBits(ctSeg, 0b11, 0b10)].join(".")],
+    ["ciphertext padding bit 0b11", [prefix, ivSeg, tagSeg, mutateTrailingPaddingBits(ctSeg, 0b11, 0b11)].join(".")],
+    ["tag padding bit 0b0001", [prefix, ivSeg, mutateTrailingPaddingBits(tagSeg, 0b1111, 0b0001), ctSeg].join(".")],
+    ["tag padding bit 0b1000", [prefix, ivSeg, mutateTrailingPaddingBits(tagSeg, 0b1111, 0b1000), ctSeg].join(".")],
+    ["tag padding bit 0b1111", [prefix, ivSeg, mutateTrailingPaddingBits(tagSeg, 0b1111, 0b1111), ctSeg].join(".")],
+    ["iv dangling trailing char", [prefix, ivSeg + "A", tagSeg, ctSeg].join(".")],
+    ["ciphertext explicit '=' padding", [prefix, ivSeg, tagSeg, ctSeg + "="].join(".")]
+  ];
+
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    app.availability.pollListCursorKey,
+    Buffer.from(ivSeg, "base64url")
+  );
+  decipher.setAuthTag(Buffer.from(tagSeg, "base64url"));
+  const plaintext = Buffer.concat([decipher.update(Buffer.from(ctSeg, "base64url")), decipher.final()]);
+  assert.equal(plaintext.length % 3, 2, "OPEN cursor plaintext length mod 3 must be 2");
+
+  let cursorEndingWithA = null;
+  for (let nonce = 0; nonce < 4096; nonce += 1) {
+    const deterministicIv = Buffer.alloc(12);
+    deterministicIv.writeUInt32BE(nonce, 8);
+    const cipher = crypto.createCipheriv("aes-256-gcm", app.availability.pollListCursorKey, deterministicIv);
+    const ct = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const ctEncoded = ct.toString("base64url");
+    if (ctEncoded.endsWith("A")) {
+      cursorEndingWithA = [
+        prefix,
+        deterministicIv.toString("base64url"),
+        cipher.getAuthTag().toString("base64url"),
+        ctEncoded
+      ].join(".");
+      break;
+    }
+  }
+  assert.ok(cursorEndingWithA, "expected a valid cursor whose ciphertext ends with 'A'");
+  const validA = await listPolls(
+    app,
+    owner,
+    group.group_id,
+    "?status=OPEN&limit=1&cursor=" + encodeURIComponent(cursorEndingWithA),
+    { nowMs: readNow }
+  );
+  assert.equal(validA.status, 200, "canonical cursor ending with 'A' must remain accepted: " + JSON.stringify(validA.body));
+  assert.deepEqual(validA.body.data.map((poll) => poll.poll_id), [poll1.body.data.poll_id]);
+
+  for (const replacement of ["B", "C", "D"]) {
+    const nonCanonicalA = cursorEndingWithA.slice(0, -1) + replacement;
+    const rawOriginal = cursorEndingWithA.split(".")[3];
+    const rawMutated = nonCanonicalA.split(".")[3];
+    assert.equal(Buffer.from(rawMutated, "base64url").equals(Buffer.from(rawOriginal, "base64url")), true);
+    nonCanonicalCases.push(["ciphertext trailing A->" + replacement, nonCanonicalA]);
+  }
+
+  for (const [label, mutatedCursor] of nonCanonicalCases) {
+    const response = await listPolls(
+      app,
+      owner,
+      group.group_id,
+      "?status=OPEN&limit=1&cursor=" + encodeURIComponent(mutatedCursor),
+      { nowMs: readNow }
+    );
+    assert.equal(response.status, 400, label + ": " + JSON.stringify(response.body));
+    assert.equal(response.body.error.code, "BAD_REQUEST", label);
+  }
+});
+
 test("W4-07 list polls visibility: exact status filters, caller vote projection, and non-member invisibility", async () => {
   const app = createTestApp();
   const owner = setupUser(app, "w407_owner_visibility");

@@ -134,9 +134,12 @@ function encodePollListCursor(key, payload) {
 }
 
 function decodeBase64UrlSegment(segment, label) {
-  if (!/^[A-Za-z0-9_-]+$/.test(segment)) throw cursorBadRequest();
+  if (typeof segment !== "string" || segment.length === 0 || !/^[A-Za-z0-9_-]+$/.test(segment)) {
+    throw cursorBadRequest();
+  }
   const decoded = Buffer.from(segment, "base64url");
   if (decoded.length === 0) throw cursorBadRequest(label + " must not be empty");
+  if (decoded.toString("base64url") !== segment) throw cursorBadRequest();
   return decoded;
 }
 
