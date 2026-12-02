@@ -27,7 +27,7 @@ test('前一天创建计划并重启，目标日未开放的预热失败不取�
   const openApp = () => {
     const app = createCampusCloudApp({ requireAdminAccess: false,
       storeOptions: { snapshotPath: path.join(dir, 'state.json'), requireDurableSnapshot: true },
-      schoolProviderOptions: { mockBackend: school },
+      schoolProviderOptions: { mockBackend: school, clockNow: () => clockMs },
       financeBridgeOptions: { realDebitsEnabled: false, allowSandboxFallback: true } });
     app.schoolProvider.prewarmJobTargetSeats = async ({ job }) => {
       prewarmDates.push(job.booking_local_date);
@@ -36,8 +36,8 @@ test('前一天创建计划并重启，目标日未开放的预热失败不取�
     apps.push(app);
     return app;
   };
-  const nowMs = Date.parse('2026-11-25T22:00:00+08:00');
-  let app = openApp();
+  const nowMs = Date.parse('2026-11-25T22:00:00+08:00'); let clockMs = nowMs;
+  t.mock.method(Date, 'now', () => clockMs); let app = openApp();
   const user = app.store.findOrCreateCloudUser({ issuer: 'https://test.invalid', subject: 'future-test', displayName: '隔离测试' });
   app.financeBridge.setSandboxBalance(user.id, 100_000);
   const session = app.identity.issueDeviceSession(user, '隔离设备', null, 1, nowMs);
@@ -63,18 +63,22 @@ test('前一天创建计划并重启，目标日未开放的预热失败不取�
   app.financeBridge.setSandboxBalance(user.id, 100_000);
   const jobId = response.body.data.job_id;
   const fireMs = Date.parse('2026-11-26T07:00:00+08:00');
-  // 模拟用户关掉页面后的服务端定时入口，不调用 execute-now 或其他客户端接口。
-  assert.equal((await app.reservationEngine.runScheduleEvent(jobId, 'PRECHECK', fireMs - 1800000)).job.state, 'PRECHECK_OK');
-  assert.equal((await app.reservationEngine.runScheduleEvent(jobId, 'FINAL_CHECK', fireMs - 300000)).job.state, 'FINAL_CHECK_OK');
+  // 模拟用户关掉页面后的服务端定时入口，不调用 execute-now 或其他客户端接口；同步推进模拟时钟避免按真实墙钟误判 7 天凭据过期。
+  clockMs = fireMs - 1800000;
+  assert.equal((await app.reservationEngine.runScheduleEvent(jobId, 'PRECHECK', clockMs)).job.state, 'PRECHECK_OK');
+  clockMs = fireMs - 300000;
+  assert.equal((await app.reservationEngine.runScheduleEvent(jobId, 'FINAL_CHECK', clockMs)).job.state, 'FINAL_CHECK_OK');
   assert.equal(creates, 0);
   assert.ok(prewarmDates.length >= 3);
   assert.ok(prewarmDates.every(date => date === '2026-11-26'));
   app.store.pricingMicropeach = 20000;
-  const fired = await app.reservationEngine.runScheduleEvent(jobId, 'FIRE', fireMs + 500);
+  clockMs = fireMs + 500;
+  const fired = await app.reservationEngine.runScheduleEvent(jobId, 'FIRE', clockMs);
   assert.equal(fired.job.state, 'CONFIRMED');
   assert.equal(fired.order.payment_state, 'PAID');
   assert.equal(fired.order.price_micropeach, 10000);
   assert.equal(creates, 1);
-  await app.reservationEngine.runScheduleEvent(jobId, 'FIRE', fireMs + 1000);
+  clockMs = fireMs + 1000;
+  await app.reservationEngine.runScheduleEvent(jobId, 'FIRE', clockMs);
   assert.equal(creates, 1);
 });
