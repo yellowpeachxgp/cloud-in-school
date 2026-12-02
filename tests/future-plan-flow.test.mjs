@@ -24,11 +24,6 @@ test('前一天创建计划并重启，目标日未开放的预热失败不取�
     assert.equal(args.plan.area_name, '指定自习室');
     return create(args);
   };
-  const nowMs = Date.parse('2026-11-25T22:00:00+08:00');
-  const fireMs = Date.parse('2026-11-26T07:00:00+08:00');
-  // 冻结测试时钟与模拟业务时间轴一致，避免后台预热路径按真实墙钟 Date.now() 判定 7 天凭据过期。
-  let clockMs = nowMs;
-  t.mock.method(Date, 'now', () => clockMs);
   const openApp = () => {
     const app = createCampusCloudApp({ requireAdminAccess: false,
       storeOptions: { snapshotPath: path.join(dir, 'state.json'), requireDurableSnapshot: true },
@@ -41,7 +36,8 @@ test('前一天创建计划并重启，目标日未开放的预热失败不取�
     apps.push(app);
     return app;
   };
-  let app = openApp();
+  const nowMs = Date.parse('2026-11-25T22:00:00+08:00'); let clockMs = nowMs;
+  t.mock.method(Date, 'now', () => clockMs); let app = openApp();
   const user = app.store.findOrCreateCloudUser({ issuer: 'https://test.invalid', subject: 'future-test', displayName: '隔离测试' });
   app.financeBridge.setSandboxBalance(user.id, 100_000);
   const session = app.identity.issueDeviceSession(user, '隔离设备', null, 1, nowMs);
@@ -66,7 +62,8 @@ test('前一天创建计划并重启，目标日未开放的预热失败不取�
   app = openApp();
   app.financeBridge.setSandboxBalance(user.id, 100_000);
   const jobId = response.body.data.job_id;
-  // 模拟用户关掉页面后的服务端定时入口，不调用 execute-now 或其他客户端接口。
+  const fireMs = Date.parse('2026-11-26T07:00:00+08:00');
+  // 模拟用户关掉页面后的服务端定时入口，不调用 execute-now 或其他客户端接口；同步推进模拟时钟避免按真实墙钟误判 7 天凭据过期。
   clockMs = fireMs - 1800000;
   assert.equal((await app.reservationEngine.runScheduleEvent(jobId, 'PRECHECK', clockMs)).job.state, 'PRECHECK_OK');
   clockMs = fireMs - 300000;
