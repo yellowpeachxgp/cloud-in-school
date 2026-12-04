@@ -393,11 +393,11 @@ function isAllowedLocalToolPath(value) {
 
 function isNonFileUrlPath(line, index) {
   let start = index;
-  while (start > 0 && !/[\s"'`<>()（）【】「」『』,;]/.test(line[start - 1])) {
+  while (start > 0 && !/[\s"'`<>()（）【】「」『』,;|&=]/.test(line[start - 1])) {
     start -= 1;
   }
   const prefix = line.slice(start, index);
-  return /^(?!file:\/\/)[a-z][a-z0-9+.-]*:\/\//i.test(prefix);
+  return /^(?!file:\/\/)[a-z][a-z0-9+.-]*:\/\/(?:[A-Za-z0-9._~%+-]+(?::[A-Za-z0-9._~%+-]*)?@)?(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$/i.test(prefix);
 }
 
 function scanServerPaths(context) {

@@ -48,7 +48,9 @@ const synthetic = {
   serverOptPath: join("/", "opt", "/demo-service/.data/state.json"),
   serverOptSentencePath: join("/", "opt", "/demo-service/bin"),
   serverHomebrewTraversalPath: join("/", "opt", "/homebrew/../prod-deploy/run.sh"),
-  serverUnicodeOptPath: join("/", "opt", "/中文部署/app")
+  serverUnicodeOptPath: join("/", "opt", "/中文部署/app"),
+  serverUrlQueryBackupPath: "https://example.com/debug?path=" + ["", "var", "backups", "leak"].join("/"),
+  serverPipeOptPath: "https://example.com|" + ["", "opt", "prod-tool", "run.sh"].join("/")
 };
 
 function writeFiles(root, files) {
@@ -143,6 +145,8 @@ const positiveRoot = makeRepo({
     "sentence end path: " + synthetic.serverOptSentencePath + ".",
     "homebrew_traversal=" + synthetic.serverHomebrewTraversalPath,
     "unicode_opt_dir=" + synthetic.serverUnicodeOptPath,
+    "url_query_backup=" + synthetic.serverUrlQueryBackupPath,
+    "pipe_opt_path=" + synthetic.serverPipeOptPath,
     ""
   ].join("\n")
 });
@@ -206,8 +210,8 @@ try {
   assert((counts.get("pgp-private-key-header") || 0) === 1, "PGP private key header not detected");
   assert((counts.get("private-key-header") || 0) === 1, "PEM private key header not detected");
   assert((counts.get("extra-literal") || 0) === 2, "argument and environment supplied extra literals not detected; got " + (counts.get("extra-literal") || 0));
-  assert((counts.get("server-physical-path") || 0) === 7, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
-  assert(positive.result.findings.length === 33, "unexpected positive finding count; got " + positive.result.findings.length);
+  assert((counts.get("server-physical-path") || 0) === 9, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
+  assert(positive.result.findings.length === 35, "unexpected positive finding count; got " + positive.result.findings.length);
 
   const negative = runScan(negativeRoot, [], {});
   assert(negative.rc === 0 && negative.result, "negative fixture should exit 0 with JSON result; rc=" + negative.rc + " stderr=" + negative.stderr);
