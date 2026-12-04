@@ -400,11 +400,19 @@ function isNonFileUrlPath(line, index) {
   return /^(?!file:\/\/)[a-z][a-z0-9+.-]*:\/\/(?:[A-Za-z0-9._~%+-]+(?::[A-Za-z0-9._~%+-]*)?@)?(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$/i.test(prefix);
 }
 
+function trimTrailingDotsAndSlashes(value) {
+  let end = value.length;
+  while (end > 0 && (value[end - 1] === "." || value[end - 1] === "/")) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 function scanServerPaths(context) {
   const { line } = context;
   for (const match of line.matchAll(SERVER_PHYSICAL_PATH_RE)) {
     if (isNonFileUrlPath(line, match.index)) continue;
-    const candidate = match[1].replace(/[./]+$/, "");
+    const candidate = trimTrailingDotsAndSlashes(match[1]);
     if (!/^\/(?:var\/backups|root|srv|opt)\/.+/u.test(candidate)) continue;
     if (isAllowedLocalToolPath(candidate)) continue;
     recordMatch(context, "server-physical-path", candidate);
