@@ -46,7 +46,9 @@ const synthetic = {
   serverRootPath: join("/", "root", "/apps/demo-service"),
   serverSrvPath: join("/", "srv", "/demo-host/repos/app.git"),
   serverOptPath: join("/", "opt", "/demo-service/.data/state.json"),
-  serverOptSentencePath: join("/", "opt", "/demo-service/bin")
+  serverOptSentencePath: join("/", "opt", "/demo-service/bin"),
+  serverHomebrewTraversalPath: join("/", "opt", "/homebrew/../prod-deploy/run.sh"),
+  serverUnicodeOptPath: join("/", "opt", "/中文部署/app")
 };
 
 function writeFiles(root, files) {
@@ -139,6 +141,8 @@ const positiveRoot = makeRepo({
     "srv_dir=" + synthetic.serverSrvPath,
     "opt_dir=" + synthetic.serverOptPath,
     "sentence end path: " + synthetic.serverOptSentencePath + ".",
+    "homebrew_traversal=" + synthetic.serverHomebrewTraversalPath,
+    "unicode_opt_dir=" + synthetic.serverUnicodeOptPath,
     ""
   ].join("\n")
 });
@@ -164,6 +168,11 @@ const negativeRoot = makeRepo({
     "api_url=https://example.test/api/v1/opt/items",
     "placeholder_doc=/var/backups/<backup-name>",
     "bare_prefix=" + join("/", "srv", "/."),
+    "ipv6_opt_url=\"https://[2001:db8::1]/opt/demo\"",
+    "ipv6_srv_url=\"https://[::1]/srv/status\"",
+    "tilde_srv=~/srv/example",
+    "home_opt=" + template("HOME") + join("/", "opt", "/demo"),
+    "unicode_prefix=构建/opt/demo",
     ""
   ].join("\n")
 });
@@ -197,7 +206,8 @@ try {
   assert((counts.get("pgp-private-key-header") || 0) === 1, "PGP private key header not detected");
   assert((counts.get("private-key-header") || 0) === 1, "PEM private key header not detected");
   assert((counts.get("extra-literal") || 0) === 2, "argument and environment supplied extra literals not detected; got " + (counts.get("extra-literal") || 0));
-  assert((counts.get("server-physical-path") || 0) === 5, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
+  assert((counts.get("server-physical-path") || 0) === 7, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
+  assert(positive.result.findings.length === 33, "unexpected positive finding count; got " + positive.result.findings.length);
 
   const negative = runScan(negativeRoot, [], {});
   assert(negative.rc === 0 && negative.result, "negative fixture should exit 0 with JSON result; rc=" + negative.rc + " stderr=" + negative.stderr);
