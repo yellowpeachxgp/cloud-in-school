@@ -19,7 +19,7 @@
 - CIS_SECRET_SCAN_EXTRA_LITERALS：按换行分隔的额外字面量；
 - --extra-literal：可重复传入的额外字面量。
 
-cis-gate 或调用方只能在进程环境/命令行参数中传入这些值，不得把真实值写入仓库。没有运行时输入时，扫描器仍执行通用 IP、user@host、Token、私钥、凭据赋值和 .env 检查。/Volumes/... 本机 worktree 路径按 AUTO-007 不属于 D16 秘密，不作为违规扫描目标。
+cis-gate 或调用方只能在进程环境/命令行参数中传入这些值，不得把真实值写入仓库。没有运行时输入时，扫描器仍执行通用 IP、user@host、服务器物理路径、Token、私钥、凭据赋值和 .env 检查。/Volumes/... 本机 worktree 路径按 AUTO-007 不属于 D16 秘密，不作为违规扫描目标。
 
 ## 覆盖规则
 
@@ -30,6 +30,7 @@ cis-gate 或调用方只能在进程环境/命令行参数中传入这些值，�
 5. 私钥头：PEM 私钥 BEGIN 行和 PGP PRIVATE KEY BLOCK 行。
 6. .env：跟踪或未跟踪的 .env、.env.local、.env.production 等文件；.env.example、.env.sample、.env.template 视为安全模板，但其中的真实凭据仍应删除。
 7. 已知的非网络误报会做语义排除，例如 Chrome User-Agent 中的四位版本号、OpenJDK/JDK 版本号、Kotlin 作用域标签。
+8. 服务器物理路径（server-physical-path）：扫描独立的 /var/backups/<...>、/root/<...>、/srv/<...>、/opt/<...> 绝对路径字面量，自动裁剪末尾 `.` / `/` 标点；默认仅放行本机 Homebrew 工具路径（/opt/homebrew 及其子路径），不放行任何服务器部署目录。既有服务默认路径或历史验收文档记录必须以窄路径 + 精确行号 + SHA-256 指纹逐条登记并标记待用户复核。
 
 这是仓库内容门禁，不替代 Git 历史审计、运行时 secret manager 或人工审阅。压缩包、图片等二进制文件不解析；超过 20 MiB 的文本文件按 1 MiB 块分块扫描并输出 warning，单行超过 1 MiB 会以退出码 2 fail-closed，不能用填充绕过门禁。JSON root 与错误中的 campus 根路径会按 CIS_CAMPUS_ROOT 脱敏。
 
@@ -56,9 +57,9 @@ fingerprint 是命中值本身的 SHA-256 十六进制摘要；因此白名单�
 
     node tools/secret-scan/selftest.mjs
 
-自测在临时 git 仓库中生成合成正/负例，不使用 node --test，不访问网络，不写入仓库。覆盖：quoted/unquoted JSON/YAML key、YAML list/block/inline、apiToken/csrfToken/loginToken/privateToken、lowercase/uppercase env、plain 与 JSON/quoted Authorization Bearer、句末 IPv4、压缩 IPv6、超过 20 MiB 分块文件、PGP/PEM private key、运行时 extra literal、模板占位符，以及 matchedToken/mutationToken 非凭据负例。期望输出：
+自测在临时 git 仓库中生成合成正/负例，不使用 node --test，不访问网络，不写入仓库。覆盖：quoted/unquoted JSON/YAML key、YAML list/block/inline、apiToken/csrfToken/loginToken/privateToken、lowercase/uppercase env、plain 与 JSON/quoted Authorization Bearer、句末 IPv4、压缩 IPv6、服务器物理路径（含句末标点与 /opt/homebrew 等负例）、超过 20 MiB 分块文件、PGP/PEM private key、运行时 extra literal、模板占位符，以及 matchedToken/mutationToken 非凭据负例。期望输出：
 
-    SECRET_SCAN_SELFTEST_PASS positiveFindings=26 negativeFindings=0
+    SECRET_SCAN_SELFTEST_PASS positiveFindings=31 negativeFindings=0
 
 ## cis-gate 集成
 

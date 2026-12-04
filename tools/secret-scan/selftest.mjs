@@ -41,7 +41,12 @@ const synthetic = {
   pgpHeader: join("-----BEGIN ", "PGP PRIVATE ", "KEY BLOCK-----"),
   pemHeader: join("-----BEGIN ", "PRIVATE KEY-----"),
   argExtra: join("runtime-", "arg-", "extra-value"),
-  envExtra: join("runtime-", "env-", "extra-value")
+  envExtra: join("runtime-", "env-", "extra-value"),
+  serverBackupPath: join("/", "var", "/backups/demo/db.sql"),
+  serverRootPath: join("/", "root", "/apps/demo-service"),
+  serverSrvPath: join("/", "srv", "/demo-host/repos/app.git"),
+  serverOptPath: join("/", "opt", "/demo-service/.data/state.json"),
+  serverOptSentencePath: join("/", "opt", "/demo-service/bin")
 };
 
 function writeFiles(root, files) {
@@ -127,7 +132,15 @@ const positiveRoot = makeRepo({
   "pgp.asc": synthetic.pgpHeader + "\n",
   "pem.key": synthetic.pemHeader + "\n",
   "extra-arg.txt": "literal=" + synthetic.argExtra + "\n",
-  "extra-env.txt": "literal=" + synthetic.envExtra + "\n"
+  "extra-env.txt": "literal=" + synthetic.envExtra + "\n",
+  "server-paths.txt": [
+    "backup=" + synthetic.serverBackupPath,
+    "root_dir=" + synthetic.serverRootPath,
+    "srv_dir=" + synthetic.serverSrvPath,
+    "opt_dir=" + synthetic.serverOptPath,
+    "sentence end path: " + synthetic.serverOptSentencePath + ".",
+    ""
+  ].join("\n")
 });
 
 const negativeRoot = makeRepo({
@@ -142,7 +155,17 @@ const negativeRoot = makeRepo({
   "json-auth-negative.json": "{\"Authorization\":\"Bearer " + template("TOKEN_VALUE") + "\"}\n",
   "code.js": "const matchedToken = \"abcdef123456\";\nconst mutationToken = \"abcdef123456\";\nconst mode = hasValidClaimToken ? \"HIGH_ENTROPY_CLAIM_TOKEN\" : \"TRUSTED_UNIQUE_SSO_SUBJECT\";\n",
   ".env.example": "PASSWORD=<example-password>\n",
-  "note.txt": "password and token fields are documented here without assignment. Local worktree /Volumes/example/campus-worktrees/repo/branch is allowed.\n"
+  "note.txt": "password and token fields are documented here without assignment. Local worktree /Volumes/example/campus-worktrees/repo/branch is allowed.\n",
+  "server-paths.txt": [
+    "homebrew_root=/opt/homebrew",
+    "homebrew_bin=/opt/homebrew/bin/node",
+    "container_data=/app/.data/cloud-state.json",
+    "var_log=/var/log/demo.log",
+    "api_url=https://example.test/api/v1/opt/items",
+    "placeholder_doc=/var/backups/<backup-name>",
+    "bare_prefix=" + join("/", "srv", "/."),
+    ""
+  ].join("\n")
 });
 
 {
@@ -174,6 +197,7 @@ try {
   assert((counts.get("pgp-private-key-header") || 0) === 1, "PGP private key header not detected");
   assert((counts.get("private-key-header") || 0) === 1, "PEM private key header not detected");
   assert((counts.get("extra-literal") || 0) === 2, "argument and environment supplied extra literals not detected; got " + (counts.get("extra-literal") || 0));
+  assert((counts.get("server-physical-path") || 0) === 5, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
 
   const negative = runScan(negativeRoot, [], {});
   assert(negative.rc === 0 && negative.result, "negative fixture should exit 0 with JSON result; rc=" + negative.rc + " stderr=" + negative.stderr);
