@@ -3,7 +3,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
+import { scanLines } from "./scan.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const SCAN = path.join(SCRIPT_DIR, "scan.mjs");
@@ -41,7 +43,16 @@ const synthetic = {
   pgpHeader: join("-----BEGIN ", "PGP PRIVATE ", "KEY BLOCK-----"),
   pemHeader: join("-----BEGIN ", "PRIVATE KEY-----"),
   argExtra: join("runtime-", "arg-", "extra-value"),
-  envExtra: join("runtime-", "env-", "extra-value")
+  envExtra: join("runtime-", "env-", "extra-value"),
+  serverBackupPath: join("/", "var", "/backups/demo/db.sql"),
+  serverRootPath: join("/", "root", "/apps/demo-service"),
+  serverSrvPath: join("/", "srv", "/demo-host/repos/app.git"),
+  serverOptPath: join("/", "opt", "/demo-service/.data/state.json"),
+  serverOptSentencePath: join("/", "opt", "/demo-service/bin"),
+  serverHomebrewTraversalPath: join("/", "opt", "/homebrew/../prod-deploy/run.sh"),
+  serverUnicodeOptPath: join("/", "opt", "/中文部署/app"),
+  serverUrlQueryBackupPath: "https://example.com/debug?path=" + ["", "var", "backups", "leak"].join("/"),
+  serverPipeOptPath: "https://example.com|" + ["", "opt", "prod-tool", "run.sh"].join("/")
 };
 
 function writeFiles(root, files) {
@@ -127,7 +138,19 @@ const positiveRoot = makeRepo({
   "pgp.asc": synthetic.pgpHeader + "\n",
   "pem.key": synthetic.pemHeader + "\n",
   "extra-arg.txt": "literal=" + synthetic.argExtra + "\n",
-  "extra-env.txt": "literal=" + synthetic.envExtra + "\n"
+  "extra-env.txt": "literal=" + synthetic.envExtra + "\n",
+  "server-paths.txt": [
+    "backup=" + synthetic.serverBackupPath,
+    "root_dir=" + synthetic.serverRootPath,
+    "srv_dir=" + synthetic.serverSrvPath,
+    "opt_dir=" + synthetic.serverOptPath,
+    "sentence end path: " + synthetic.serverOptSentencePath + ".",
+    "homebrew_traversal=" + synthetic.serverHomebrewTraversalPath,
+    "unicode_opt_dir=" + synthetic.serverUnicodeOptPath,
+    "url_query_backup=" + synthetic.serverUrlQueryBackupPath,
+    "pipe_opt_path=" + synthetic.serverPipeOptPath,
+    ""
+  ].join("\n")
 });
 
 const negativeRoot = makeRepo({
@@ -142,7 +165,22 @@ const negativeRoot = makeRepo({
   "json-auth-negative.json": "{\"Authorization\":\"Bearer " + template("TOKEN_VALUE") + "\"}\n",
   "code.js": "const matchedToken = \"abcdef123456\";\nconst mutationToken = \"abcdef123456\";\nconst mode = hasValidClaimToken ? \"HIGH_ENTROPY_CLAIM_TOKEN\" : \"TRUSTED_UNIQUE_SSO_SUBJECT\";\n",
   ".env.example": "PASSWORD=<example-password>\n",
-  "note.txt": "password and token fields are documented here without assignment. Local worktree /Volumes/example/campus-worktrees/repo/branch is allowed.\n"
+  "note.txt": "password and token fields are documented here without assignment. Local worktree /Volumes/example/campus-worktrees/repo/branch is allowed.\n",
+  "server-paths.txt": [
+    "homebrew_root=/opt/homebrew",
+    "homebrew_bin=/opt/homebrew/bin/node",
+    "container_data=/app/.data/cloud-state.json",
+    "var_log=/var/log/demo.log",
+    "api_url=https://example.test/api/v1/opt/items",
+    "placeholder_doc=/var/backups/<backup-name>",
+    "bare_prefix=" + join("/", "srv", "/."),
+    "ipv6_opt_url=\"https://[2001:db8::1]/opt/demo\"",
+    "ipv6_srv_url=\"https://[::1]/srv/status\"",
+    "tilde_srv=~/srv/example",
+    "home_opt=" + template("HOME") + join("/", "opt", "/demo"),
+    "unicode_prefix=构建/opt/demo",
+    ""
+  ].join("\n")
 });
 
 {
@@ -174,10 +212,30 @@ try {
   assert((counts.get("pgp-private-key-header") || 0) === 1, "PGP private key header not detected");
   assert((counts.get("private-key-header") || 0) === 1, "PEM private key header not detected");
   assert((counts.get("extra-literal") || 0) === 2, "argument and environment supplied extra literals not detected; got " + (counts.get("extra-literal") || 0));
+  assert((counts.get("server-physical-path") || 0) === 9, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
+  assert(positive.result.findings.length === 35, "unexpected positive finding count; got " + positive.result.findings.length);
 
   const negative = runScan(negativeRoot, [], {});
   assert(negative.rc === 0 && negative.result, "negative fixture should exit 0 with JSON result; rc=" + negative.rc + " stderr=" + negative.stderr);
   assert(negative.result.findings.length === 0, "negative fixture should have zero findings, got " + negative.result.findings.length);
+
+  const redosLine = ["", "opt", ".".repeat(100000) + "a"].join("/");
+  const redosFindings = [];
+  const redosStart = performance.now();
+  scanLines([redosLine], 1, {
+    findings: redosFindings,
+    seen: new Set(),
+    file: "redos-regression.txt",
+    allowlist: [],
+    runtimeNeedles: [],
+    yamlState: { pending: false, indent: 0 }
+  });
+  const redosElapsedMs = performance.now() - redosStart;
+  assert(redosElapsedMs < 2000, "server-physical-path scanLines should run in linear time (<2000ms); got " + redosElapsedMs.toFixed(1) + "ms");
+  assert(
+    redosFindings.length === 1 && redosFindings[0].rule === "server-physical-path" && redosFindings[0].line === 1,
+    "server-physical-path ReDoS regression should produce exactly 1 server-physical-path finding; got " + JSON.stringify(redosFindings)
+  );
 
   console.log("SECRET_SCAN_SELFTEST_PASS positiveFindings=" + positive.result.findings.length + " negativeFindings=0");
 } finally {
