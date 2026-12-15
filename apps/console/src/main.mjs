@@ -366,9 +366,9 @@ function renderReservationJob(job, plan, order) {
     (Array.isArray(plan.candidate_seats) ? plan.candidate_seats.join(" / ") : "");
   const actions = [];
   if (status.cancelUnknown) {
-    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-verify-seat-job="${jobId}">只读核实退座结果</button>`);
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-verify-seat-job="${jobId}" data-seat-plan="${planId}">只读核实退座结果</button>`);
   } else if (!status.manual && status.confirmed) {
-    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}">退座释放</button>`);
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}" data-seat-plan="${planId}">退座并停止后续委托</button>`);
   }
   if (status.queued) {
     if (date && plan.enabled !== false) {
@@ -3322,9 +3322,17 @@ export function renderConsoleHtml(ctx = {}) {
           if (!jobId || btn.dataset.seatBound) return;
           btn.dataset.seatBound = "1";
           var path = "/api/v1/reservation-jobs/" + encodeURIComponent(jobId);
-          function showCancellation(cancelled, manual, message) {
+          var planId = btn.getAttribute("data-seat-plan");
+          var requested = false;
+          async function showCancellation(cancelled, manual, message) {
+            var current = planId ? await readStoppedJob(jobId, planId) : null;
+            var stopped = stopRecorded(current, planId);
+            var impact = !planId ? "" : stopped ? "后续续期已停止，同计划未发出的任务已取消。" :
+              "后续委托是否停止待核实，请刷新记录。";
+            if (stopped) freezePlanActions(planId, jobId);
             var label = manual ? "退座需人工处理" : cancelled ? "学校已退座" : "退座结果待核实";
             btn.textContent = label;
+            if (planId && (requested || stopped)) updateStopRows(jobId, planId, label, stopped);
             if (!cancelled && !manual) {
               // 未知结果只能再查云端证据。即使后续读到旧的已预约快照，也不恢复退座写入。
               readOnly = true;
@@ -3333,8 +3341,8 @@ export function renderConsoleHtml(ctx = {}) {
               btn.textContent = "只读核实退座结果";
               btn.disabled = false;
             }
-            planMessage(label + "。" + (message || (cancelled ? "请刷新查看记录。" : "请在学校端核对预约号。")),
-              !cancelled, true);
+            planMessage(label + "。" + impact + (message || (cancelled ? "请刷新查看记录。" : "请在学校端核对预约号。")),
+              !cancelled || Boolean(planId && !stopped), true);
           }
           btn.addEventListener("click", async function () {
             if (btn.disabled) return;
@@ -3348,10 +3356,16 @@ export function renderConsoleHtml(ctx = {}) {
               if (readOnly || !status.confirmed || status.manual) {
                 var verified = !status.manual && !status.cancelUnknown && evidence.state === "SCHOOL_CANCELLED" &&
                   evidence.school_cancellation_state === "SCHOOL_CANCELLED";
-                showCancellation(verified, status.manual, verified ? "云端记录已确认退座。" :
+                return showCancellation(verified, status.manual, verified ? "云端记录已确认退座。" :
                   "仅查询了云端记录，请在学校端核对预约号。");
+              }
+              if (!window.confirm("确认退座并停止后续委托？提交后将停止同一计划的续期，并取消尚未发出的任务。即使退座失败、结果未知或需人工处理，后续委托也可能已停止。退座不会自动退款。")) {
+                btn.disabled = false;
+                btn.textContent = "退座并停止后续委托";
                 return;
               }
+              requested = true;
+              freezePlanActions(planId, jobId);
               var result = await apiFetch(path + "/cancel-seat", { method: "POST", body: JSON.stringify({}) });
               var data = result.data || {};
               if (data.job?.id !== jobId) throw new Error("未取得对应的退座回执");
@@ -3360,9 +3374,9 @@ export function renderConsoleHtml(ctx = {}) {
                 data.job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
               var cancelled = !manual && cancellation?.cancelled === true &&
                 cancellation.school_cancellation_state === "SCHOOL_CANCELLED" && data.job.state === "SCHOOL_CANCELLED";
-              showCancellation(cancelled, manual, typeof cancellation?.message === "string" ? cancellation.message.trim() : "");
+              return showCancellation(cancelled, manual, typeof cancellation?.message === "string" ? cancellation.message.trim() : "");
             } catch {
-              showCancellation(false, false, "请刷新记录并在学校端核对，勿重复提交。");
+              return showCancellation(false, false, "请刷新记录并在学校端核对，勿重复提交。");
             }
           });
         }

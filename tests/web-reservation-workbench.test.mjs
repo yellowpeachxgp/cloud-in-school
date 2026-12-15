@@ -19,7 +19,7 @@ const common = { user, activeNav: "reservations", pricingMicropeach: price, user
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // 运行页面完整内联脚本，通过真实按钮和请求封装验证行为。所有外部传输均替换为隔离响应。
-function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
+function workbench({ context = common, now = nowMs, intercept, inject, confirm = () => true } = {}) {
   const html = renderConsoleHtml(context);
   const nodes = new Map();
   for (const [, id] of html.matchAll(/\bid="([\w-]+)"/g)) {
@@ -63,7 +63,7 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
     if (!(url in responses)) throw new Error("未配置隔离回执 " + url);
     return Response.json({ ok: true, data: responses[url] });
   }
-  const window = { location: { search: "" } };
+  const window = { location: { search: "" }, confirm };
   const actions = [];
   const stops = [];
   for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:(?:cancel-seat|verify-seat|execute-now|cancel)-job|stop-plan)="[^"]+"[^>]*)>/g)) {
@@ -443,7 +443,7 @@ test("C02 退座未知及处理中仅允许读取本任务证据，旧确认、�
     const [button] = w.actions;
     assert.equal(button.getAttribute("data-verify-seat-job"), job.id);
     assert.equal(button.getAttribute("data-cancel-seat-job"), null);
-    assert.doesNotMatch(w.html.split("<script src=")[0], /再次核对\/退座|退座释放/);
+    assert.doesNotMatch(w.html.split("<script src=")[0], /再次核对\/退座|退座释放|退座并停止后续委托/);
     for (evidence of [null, { job_id: job.id, state: "CONFIRMED" },
       { job_id: "wrong", state: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED" }]) {
       await button.events.click();
@@ -635,4 +635,38 @@ test("C03 同计划不同任务共用停止保护，其他计划仍可操作", a
   assert.equal(stop("a").textContent, "只读核实停止结果");
   assert.equal(stop("b").disabled, true);
   assert.equal(stop("c").disabled, false);
+});
+
+test("C03 退座先披露全计划影响，取消确认零写入，人工处理与超时独立核对续期", async () => {
+  for (const mode of ["取消确认", "人工", "超时", "未核实", "成功"]) {
+    const job = { id: "seat", plan_id: "plan", state: "CONFIRMED", repeat_days: 3 };
+    const sibling = { id: "next", plan_id: "plan", state: "ARMED", booking_local_date: "2026-12-15" };
+    const state = mode === "成功" ? "SCHOOL_CANCELLED" : "DELEGATION_STOPPED_SCHOOL_CONFIRMED";
+    const outcome = mode === "成功" ? "SCHOOL_CANCELLED" : "MANUAL_ACTION_REQUIRED";
+    let prompt;
+    const w = workbench({ context: { ...common, userJobs: [job, sibling], userPlans: [{ id: "plan", enabled: true }] },
+      confirm(message) { prompt = message; return mode !== "取消确认"; },
+      intercept({ url }) {
+        if (url.endsWith("/evidence")) return Response.json({ data: { job_id: job.id, state: job.state } });
+        if (url.endsWith("/cancel-seat")) {
+          if (mode === "超时") throw new Error("写入后断网");
+          return Response.json({ data: { job: { ...job, state, school_cancellation_state: outcome },
+            live_cancel: { cancelled: mode === "成功", school_cancellation_state: outcome } } });
+        }
+        if (url.endsWith("/seat")) return Response.json({ data: { ...job, state, user_intent_state: "STOP_REQUESTED",
+          parent_plan_enabled: mode === "未核实", parent_plan_user_intent_state: "STOP_REQUESTED" } });
+      } });
+    const btn = w.actions.find(action => action.getAttribute("data-cancel-seat-job"));
+    await btn.events.click();
+    assert.match(prompt, /停止同一计划的续期.*取消尚未发出的任务.*人工处理.*不会自动退款/);
+    assert.equal(w.calls.filter(r => r.method === "POST").length, mode === "取消确认" ? 0 : 1);
+    if (mode === "取消确认") {
+      assert.equal(btn.disabled, false);
+      assert.ok(w.stops.every(action => !action.disabled));
+      continue;
+    }
+    assert.ok(w.stops.every(action => action.disabled));
+    assert.match(w.feedback(), mode === "未核实" ? /后续委托是否停止待核实/ : /后续续期已停止/);
+    assert.match(w.feedback(), mode === "超时" ? /退座结果待核实/ : mode === "成功" ? /学校已退座/ : /退座需人工处理/);
+  }
 });
