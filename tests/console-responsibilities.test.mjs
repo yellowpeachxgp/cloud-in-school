@@ -423,6 +423,44 @@ test("H05 真实展示状态按学校结果、停止和待核实分组，人工�
   assert.match(one(main, "article", "data-job-id", "rejected").text, /学校已拒绝/);
 });
 
+test("H05 真实失败任务按派发事实区分未派发、执行失败和学校明确拒绝", async () => {
+  const { app, admin } = consoleFixture();
+  const { store, reservationEngine } = app;
+  const cases = [
+    ["unsent", "NOT_DISPATCHED", "NOT_DISPATCHED", "未派发", "未派发到学校"],
+    ["failed", undefined, "FAILED", "执行失败", "执行失败，暂无匹配回执"],
+    ["rejected", "SCHOOL_REJECTED", "SCHOOL_REJECTED", "学校已拒绝", "学校已拒绝"]
+  ];
+  for (const [id, external] of cases) {
+    const plan = { id: "plan-" + id, school_id: "haut", cloud_user_id: admin.user.id };
+    store.reservationPlans.set(plan.id, plan);
+    const scope = { plan_id: plan.id, school_id: plan.school_id, cloud_user_id: plan.cloud_user_id };
+    const job = { ...scope, id, state: "EXECUTING", state_version: 1, booking_local_date: "2026-12-17" };
+    store.reservationJobs.set(id, job);
+    store.reservationJobs.set("follow-" + id, { ...scope, id: "follow-" + id, state: "ARMED",
+      external_execution_state: "NOT_DISPATCHED", booking_local_date: "2026-12-18" });
+    const patch = external ? { external_execution_state: external } : {};
+    assert.equal(reservationEngine.casJobState(id, 1, "FAILED", patch), true);
+    assert.equal(job.state, "FAILED");
+    assert.equal(job.external_execution_state, external);
+    assert.ok(job.display_status, "通过真实状态迁移生成展示字段");
+  }
+  const { main } = await interact(app, admin, "jobs");
+  for (const [id, , state, label, detail] of cases) {
+    const row = one(main, "article", "data-job-id", id);
+    const follow = one(main, "article", "data-job-id", "follow-" + id);
+    assert.equal(row.attrs["data-job-state"], state);
+    assert.equal(row.attrs["data-job-category"], "FAILED");
+    assert.ok(row.text.includes(label) && row.text.includes("学校结果 · " + detail));
+    assert.equal(follow.attrs["data-job-category"], "ACTIVE");
+    assert.ok(follow.text.includes("等待执行") && follow.text.includes(label));
+    if (state !== "SCHOOL_REJECTED") assert.doesNotMatch(row.text + follow.text, /学校已拒绝/);
+  }
+  dispatch(one(main, "button", "data-job-state-filter", "FAILED"), "click");
+  const visible = all(main, "article", "data-job-row").filter(row => !row.style.display);
+  assert.deepEqual(visible.map(row => row.attrs["data-job-id"]).sort(), ["failed", "rejected", "unsent"]);
+});
+
 for (const stopped of [false, true]) {
   test("H05 " + (stopped ? "停止后仍有预约" : "预约成功") + "须有同单学校回执，其他日期与总览同步降级", async () => {
     const { app, admin } = consoleFixture();
@@ -623,7 +661,7 @@ test("H05 总览按学校当地日期重算并保留下钻条件，统计不可�
   assert.doesNotMatch(unavailable.text, /暂无预约任务|暂无调度事件/);
 });
 
-test("H05 有效绑定按账号去重，过期、待授权、撤销和失效账号不计入", async () => {
+test("H05 有效绑定按账号去重，凭据待重确认、过期、待授权、撤销和失效账号不计入", async () => {
   const { app, admin, login } = consoleFixture();
   const { store } = app;
   const member = login("有效绑定用户", "member").user;
@@ -639,9 +677,15 @@ test("H05 有效绑定按账号去重，过期、待授权、撤销和失效账�
     withdrawn: { consent_id: "withdrawn" }, stale: { auth_version: 99 }, unknown: { cloud_user_id: "removed" }
   })) store.schoolBindings.set(key, { ...base, ...patch });
   assert.match((await admin.open("overview")).main.text, /已绑定学号：1 人/);
-  store.schoolBindings.set("valid", base);
+  store.schoolBindings.set("valid", { ...base, credential_needs_reconfirmation: true });
+  assert.match(visiblePage(await admin.read("/console", 1)).text, /已绑定学号：1 人/);
+  assert.match(visiblePage(await admin.read("/console?school=haut", 1)).text, /已绑定学号：1 人/);
+  store.schoolBindings.get("valid").credential_needs_reconfirmation = false;
   assert.match(visiblePage(await admin.read("/console", 1)).text, /已绑定学号：2 人/);
   assert.match(visiblePage(await admin.read("/console?school=east", 1)).text, /已绑定学号：1 人/);
+  store.schoolBindings.get("two").credential_needs_reconfirmation = true;
+  assert.match(visiblePage(await admin.read("/console?school=east", 1)).text, /已绑定学号：0 人/);
+  assert.match(visiblePage(await admin.read("/console", 1)).text, /已绑定学号：2 人/);
   invalid.status = "DISABLED";
   assert.match(visiblePage(await admin.read("/console", 1)).text, /已绑定学号：1 人/);
 });

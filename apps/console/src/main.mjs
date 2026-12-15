@@ -583,6 +583,7 @@ export function renderConsoleHtml(ctx = {}) {
 
   function jobStateBadge(state) {
     if (state === "SCHOOL_CONFIRMED" || state === "CONFIRMED") return xpeachBadge("预约已确认", "success");
+    if (state === "NOT_DISPATCHED") return xpeachBadge("未派发", "warning");
     if (state === "SCHOOL_REJECTED") return xpeachBadge("学校已拒绝", "danger");
     if (state === "MANUAL_ACTION_REQUIRED") return xpeachBadge("需人工处理，结果待核实", "warning");
     if (state === "DELEGATION_STOPPED_RESULT_UNKNOWN") return xpeachBadge("委托已停，结果待核实", "warning");

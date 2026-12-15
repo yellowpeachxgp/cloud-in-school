@@ -73,8 +73,10 @@ export function operationalState(job, parent, receipt) {
     return stopped ? "DELEGATION_STOPPED_SCHOOL_CONFIRMED" : "SCHOOL_CONFIRMED";
   }
   if (stopped) return "DELEGATION_STOPPED";
-  if (has("SCHOOL_REJECTED")) return "SCHOOL_REJECTED";
-  if (has("FAILED")) return "FAILED";
+  // 存储层会把普通 FAILED 也映射为 SCHOOL_REJECTED，派生展示字段不能证明学校拒绝。
+  if (job.external_execution_state === "SCHOOL_REJECTED" ||
+      (job.state === "SCHOOL_REJECTED" && job.external_execution_state == null)) return "SCHOOL_REJECTED";
+  if (has("FAILED")) return job.external_execution_state === "NOT_DISPATCHED" ? "NOT_DISPATCHED" : "FAILED";
   if (has("MISSED_WINDOW") || has("EXPIRED")) return "EXPIRED";
   if (has("SKIPPED_FINANCE")) return "SKIPPED_FINANCE";
   if (has("SKIPPED_AUTH")) return "SKIPPED_AUTH";
@@ -86,10 +88,23 @@ function jobCategory(state) {
   if (needsReview(state)) return "REVIEW";
   if (waitingStates.has(state)) return "ACTIVE";
   if (state === "SCHOOL_CONFIRMED") return "CONFIRMED";
-  if (state === "SCHOOL_REJECTED" || state === "FAILED") return "FAILED";
+  if (["SCHOOL_REJECTED", "NOT_DISPATCHED", "FAILED"].includes(state)) return "FAILED";
   if (state.startsWith("DELEGATION_STOPPED")) return "CANCELLED";
   if (state.startsWith("SKIPPED_")) return "SKIPPED";
   return state;
+}
+
+function schoolResult(state) {
+  if (needsReview(state)) return "结果待核实";
+  switch (state) {
+    case "SCHOOL_CANCELLED": return "学校已退座";
+    case "SCHOOL_CONFIRMED":
+    case "DELEGATION_STOPPED_SCHOOL_CONFIRMED": return "学校已确认预约";
+    case "NOT_DISPATCHED": return "未派发到学校";
+    case "FAILED": return "执行失败，暂无匹配回执";
+    case "SCHOOL_REJECTED": return "学校已拒绝";
+    default: return "暂无匹配回执";
+  }
 }
 
 export function activeBindingCount(store, nowMs, school = "") {
@@ -98,7 +113,7 @@ export function activeBindingCount(store, nowMs, school = "") {
     const user = store.users.get(binding.cloud_user_id);
     if (!user || user.status !== "ACTIVE" || user.deleted_at || !binding.school_id ||
         (school && binding.school_id !== school) || binding.status !== "DELEGATED_ACTIVE" || binding.revoked_at ||
-        Number(binding.auth_version ?? 1) !== Number(user.auth_version ?? 1)) continue;
+        binding.credential_needs_reconfirmation || Number(binding.auth_version ?? 1) !== Number(user.auth_version ?? 1)) continue;
     if ([binding.credential_expires_at, binding.expires_at].some(end => end != null && !(Date.parse(end) > nowMs))) continue;
     if (binding.consent_id) {
       const consent = store.consents.get(binding.consent_id);
@@ -205,9 +220,7 @@ export function jobReport(store, params) {
       generation: row.generation, created: time(row.created_at), updated: time(latest),
       zoneLabel, last_error_code: row.last_error_code, state, category: jobCategory(state),
       attempts, stages, mock: row.capability === "MOCK_ONLY",
-      receipt: needsReview(state) ? "结果待核实" : state === "SCHOOL_CANCELLED" ? "学校已退座" :
-        ["SCHOOL_CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(state) ? "学校已确认预约" :
-        state === "SCHOOL_REJECTED" ? "学校已拒绝" : "暂无匹配回执",
+      receipt: schoolResult(state),
       siblings: (byPlan.get(row.plan_id) || [])
         .filter(s => s.id !== row.id && s.cloud_user_id === row.cloud_user_id && s.school_id === row.school_id)
         .map(s => ({
