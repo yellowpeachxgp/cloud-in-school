@@ -78,8 +78,12 @@ export function renderCampusContent(ctx) {
   const metadata = encodeURIComponent(JSON.stringify({ definitions, catalog, previous }));
   return `<section class="xp-card" id="section-campus-content-admin" data-catalog="${escapeHtml(metadata)}"
       data-etag="${escapeHtml(ctx.contentETag)}">
-    <h2>校园内容 · ${escapeHtml(catalog.school_id)} · 版本 ${catalog.version}</h2>
-    <p>更新时间（北京时间） ${escapeHtml(localTime(catalog.updated_at).replace("T", " "))}</p>
+    <header class="xp-entity-header">
+      <div class="xp-entity-title-col">
+        <h2 class="xp-entity-title">校园内容 · ${escapeHtml(catalog.school_id)} · 版本 ${catalog.version}</h2>
+        <p class="xp-entity-summary">更新时间（北京时间） ${escapeHtml(localTime(catalog.updated_at).replace("T", " "))}</p>
+      </div>
+    </header>
     <p>预览只在本页显示。有效期留空表示不限。撤回后公开目录不再展示，恢复上版会生成新版本。</p>
     <p id="cc-result" role="status" aria-live="polite"></p>
     <a href="/console/content?school_id=${encodeURIComponent(catalog.school_id)}">重新读取目录</a>
@@ -222,6 +226,7 @@ export function bindCampusContent(apiFetch, showToast) {
         if (fromForm) drafts.add(kind);
         const conflict = error.status === 412 || error.status === 428;
         const reason = conflict ? "版本已变化，请保留草稿并重新读取目录后核对。" :
+          error.code === "SERVER_DRAINING" ? "服务正在停机维护，请稍后重试。" :
           error.status ? error.message : "未收到可靠回执，请先核实目录版本，勿重复提交。";
         notify(reason + " 当前输入已保留。", true);
       }

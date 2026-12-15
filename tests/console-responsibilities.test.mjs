@@ -42,7 +42,7 @@ async function interact(app, viewer, id) {
     fetch(url, { method, headers, body }) {
       const request = app.inject({ method, url, headers, body: JSON.parse(body) });
       requests.push(request);
-      return request.then(res => ({ ok: res.status < 400, json: async () => res.body }));
+      return request.then(res => ({ status: res.status, ok: res.status >= 200 && res.status < 300, json: async () => res.body }));
     }
   });
   vm.runInContext(script, context);

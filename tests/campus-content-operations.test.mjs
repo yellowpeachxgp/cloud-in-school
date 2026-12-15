@@ -15,8 +15,8 @@ const kinds = [
   ["channel", "channels", "ch", "title"]
 ];
 
-function session(app, user) {
-  const issued = app.identity.issueDeviceSession(user, "内容维护隔离回归");
+function session(app, user, flow = "WEB_CONSOLE") {
+  const issued = app.identity.issueDeviceSession(user, "内容维护隔离回归", null, 1, Date.now(), flow);
   return { authorization: "Bearer " + issued.access_token };
 }
 
@@ -126,7 +126,7 @@ function scenario(t) {
   const user = role => app.store.findOrCreateCloudUser({ issuer: app.identity.expectedIssuer, subject: "catalog-" + role, role });
   const operator = user("admin");
   const admin = client(app, session(app, operator));
-  const reader = client(app, session(app, user("member")));
+  const reader = client(app, session(app, user("member"), "MOBILE_APP"));
   app.store.flushSnapshotStrictSync();
   const restart = () => {
     clearTimeout(app.store._snapshotFlushTimer);
@@ -181,6 +181,7 @@ test("H05 安卓公开目录及同步快照回读同版本、校区和有效期�
 
 test("H05 两名维护者从同版本并发提交，仅一次生效，过期和无版本写入不得覆盖", async t => {
   const { app, admin, reader } = scenario(t);
+  assert.equal((await reader(adminPath)).status, 403);
   const peer = client(app, session(app, app.store.findOrCreateCloudUser({
     issuer: app.identity.expectedIssuer, subject: "catalog-peer", role: "admin"
   })));
