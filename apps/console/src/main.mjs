@@ -1,3 +1,4 @@
+import { renderAccountSupport } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import {
@@ -443,7 +444,7 @@ export function renderConsoleHtml(ctx = {}) {
   const pricingMicropeach = ctx.pricingMicropeach;
   const pricePeachText = reservationAmount(pricingMicropeach);
   const user = ctx.user || null;
-  if (ctx.financeDenied || (ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
+  if (ctx.financeDenied || (user && ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
     return renderUnauthenticatedLandingHtml({ mode: "console", financeDenied: true });
   }
   if (!user) {
@@ -454,13 +455,17 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   const roles = Array.isArray(ctx.roles) ? ctx.roles : [];
+  const canViewSupport = ctx.canViewSupport === true &&
+    (roles.includes("SUPPORT") || roles.includes("SUPPORT_OPERATOR"));
+  if (ctx.activeNav === "users" && (!canViewSupport || !ctx.support)) {
+    return renderUnauthenticatedLandingHtml({ mode: "console", nonAdminBlocked: true });
+  }
   const username = user.username || user.display_name || "XPeach 用户";
   const userInitial = String(username).trim().slice(0, 1).toUpperCase() || "U";
   const isAdmin =
     roles.includes("ADMIN") ||
     roles.includes("OPERATOR") ||
     roles.includes("FINANCE") ||
-    roles.includes("SUPPORT") ||
     roles.includes("PLATFORM_OWNER") ||
     user.role === "admin" ||
     user.role === "owner";
@@ -513,7 +518,6 @@ export function renderConsoleHtml(ctx = {}) {
   const refundRequests = Array.isArray(ctx.refundRequests) ? ctx.refundRequests : [];
   const legacyRefundOps = Array.isArray(ctx.legacyRefundOps) ? ctx.legacyRefundOps : [];
   const viewerUserId = ctx.user?.id || ctx.user?.subject || null;
-  const allUsers = Array.isArray(ctx.allUsers) ? ctx.allUsers : [];
   const schools = Array.isArray(ctx.schools) ? ctx.schools : [];
   const auditEvents = (Array.isArray(ctx.auditEvents) ? ctx.auditEvents : []).filter(event =>
     canViewFinance || (!["reservation_order", "refund_request", "finance_operation"].includes(event.resource_kind) &&
@@ -546,7 +550,11 @@ export function renderConsoleHtml(ctx = {}) {
     },
     console: {
       title: "运维总览",
-      subtitle: "站点运行指标、学校服务状态、接入用户与最近审计事件。"
+      subtitle: "站点运行指标、学校服务状态与最近审计事件。"
+    },
+    users: {
+      title: "账号支持",
+      subtitle: "查看本人学校身份、同步进度和旧帖归属。"
     },
     jobs: {
       title: "预约任务管理",
@@ -554,7 +562,7 @@ export function renderConsoleHtml(ctx = {}) {
     },
     orders: {
       title: "账单与退还",
-      subtitle: "全站 🍑 消费账单对账与一键退还。"
+      subtitle: "核对扣款与退还凭据，退还申请由另一名财务人员复核。"
     },
     audit: {
       title: "审计日志",
@@ -644,34 +652,6 @@ export function renderConsoleHtml(ctx = {}) {
               <span>计划时间（北京时间）：<code>${escapeHtml(dueText)}</code></span>
               <span>事件记录（北京时间）：${escapeHtml(actualText)}</span>
               ${e.diagnostic_code ? `<span>诊断：<code>${escapeHtml(e.diagnostic_code)}</code></span>` : ""}
-            </div>
-          </div>
-        </div>
-      </article>`;
-  }
-
-  function renderAdminUserRow(usr) {
-    const u = usr || {};
-    const displayName = cleanDisplayText(u.display_name || u.username, "未命名用户");
-    const userRoles = Array.isArray(u.roles) ? u.roles.filter(Boolean) : [];
-    const statusText = cleanDisplayText(u.status, "ACTIVE").toUpperCase();
-    const statusTone =
-      statusText === "ACTIVE" ? "success" : statusText === "DISABLED" || statusText === "SUSPENDED" ? "danger" : "neutral";
-    return `
-      <article class="xp-row-card" data-user-row>
-        <div class="xp-row-card-main">
-          <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">👤</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow">
-              <span class="xp-row-card-title">${escapeHtml(displayName)}</span>
-              ${xpeachBadge(`@${cleanDisplayText(u.username, "-")}`, "primary")}
-              ${xpeachBadge(statusText, statusTone)}
-              ${userRoles.slice(0, 4).map((r) => xpeachBadge(r, "peach")).join("")}
-            </div>
-            <div class="xp-row-card-meta">
-              <span>主体：<code>${escapeHtml(u.subject || "-")}</code></span>
-              <span>角色：<code>${escapeHtml(u.role || "user")}</code></span>
-              <span>ID：<code>${escapeHtml(String(u.id || "-").slice(0, 12))}</code></span>
             </div>
           </div>
         </div>
@@ -808,29 +788,10 @@ export function renderConsoleHtml(ctx = {}) {
 
       ${renderSchoolsSection()}
 
-      <section class="xp-card" style="margin-bottom: 18px;">
-        <div class="xp-entity-header" style="margin-bottom: 14px;">
-          <div class="xp-icon-box" aria-hidden="true">👥</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">接入用户 (${allUsers.length})</h2>
-              ${xpeachBadge("XPeach OIDC 接入", "primary")}
-            </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">已通过 XPeach 统一认证接入本站的全站用户与角色分配。</p>
-          </div>
-        </div>
-        <div class="xp-row-list">
-          ${
-            allUsers.length === 0
-              ? xpeachEmptyState({
-                  icon: "👥",
-                  title: "暂无接入用户",
-                  subtitle: "用户通过 XPeach SSO 登录后自动接入。"
-                })
-              : allUsers.map((u) => renderAdminUserRow(u)).join("")
-          }
-        </div>
-      </section>
+      ${canViewSupport ? `<section class="xp-card">
+        <h2 class="xp-entity-title">账号支持</h2>
+        <a href="/console/users">查看本人授权范围内的记录</a>
+      </section>` : ""}
 
       <section class="xp-card" style="margin-bottom: 18px;">
         <div class="xp-entity-header" style="margin-bottom: 14px;">
@@ -983,6 +944,20 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   function renderOrdersAdminView() {
+    const statement = ctx.statement;
+    const totals = statement?.totals;
+    const filters = statement ? `
+      <form action="/console/orders" method="get" class="xp-action-bar">
+        <label>创建月份（北京时间）<input class="input" type="month" name="month" value="${escapeHtml(statement.month)}"></label>
+        <label>任务号或订单号<input class="input" name="order" value="${escapeHtml(statement.keyword)}"></label>
+        <label><input type="checkbox" name="differences" value="1" ${statement.differences ? "checked" : ""}>只看待核实</label>
+        <button class="xp-pill xp-pill--active" type="submit">核对账单</button>
+        <a href="/console/orders">清除筛选</a>
+      </form>
+      ${statement.invalidMonth ? '<p role="alert">月份无效，请重新选择。</p>' : `
+        <p>筛选后共 ${allOrders.length + statement.orphans.length} 笔，待核实 ${statement.unresolved} 笔。金额单位为微桃，跨月退还计入原订单月。</p>
+        <p>报价合计 ${totals.quoted} · 凭据确认已收 ${totals.received} · 待扣 ${totals.pending} · 欠款 ${totals.due} · 凭据确认已退 ${totals.returned}</p>
+        <p>金额缺失或无效的记录不计入合计。上方审批队列与下方外部汇总不随此筛选变化。</p>`}` : "";
     const activeRequests = refundRequests
       .filter((r) => r.status !== "REFUNDED")
       .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
@@ -1018,19 +993,26 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box xp-icon-box--peach" aria-hidden="true">🍑</div>
           <div class="xp-entity-title-col">
             <h2 class="xp-entity-title">全站消费账单对账</h2>
-            <p class="xp-entity-summary" style="margin-top: 2px;">每一笔扣费与退还均通过幂等密钥实时同步至 XPeach 主站用户钱包与跨站财务大盘；退还须双人审批。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">按本站订单与流水核对，有差异时请回查钱包记录。</p>
           </div>
         </div>
         <div class="xp-row-list">
+          ${filters}
+          ${(statement?.orphans || []).map(op => `<p class="xp-well">缺少原订单 · ${escapeHtml(op.id || "编号缺失")} · ${op.kind === "DEBIT" ? "扣款" : "退还"}流水 ${op.amount ?? "金额未知"} 微桃，按流水月列示，不计入合计。</p>`).join("")}
           ${
-            allOrders.length === 0
+            statement?.invalidMonth || (!allOrders.length && statement?.orphans.length) ? "" : allOrders.length === 0
               ? xpeachEmptyState({
                   icon: "🍑",
-                  title: "暂无全站 🍑 消费账单记录"
+                  title: statement?.month || statement?.keyword || statement?.differences ? "暂无符合条件的消费账单" : "暂无全站 🍑 消费账单记录"
                 })
               : allOrders
                   .map((o) =>
-                    xpeachOrderRowCard(o, {
+                    (statement ? `<div class="xp-well">
+                      <p>任务 ${escapeHtml(o.job_id || "未关联")} · 订单 ${escapeHtml(o.id)} · ${escapeHtml(o.period || "日期待核实")}</p>
+                      <p>报价 ${Number.isSafeInteger(o.price_micropeach) && o.price_micropeach >= 0 ? o.price_micropeach : "待核实"} 微桃 · 版本 ${escapeHtml(o.price_version || "未记录")} · 已收 ${o.confirmed ? o.price_micropeach : "未确认"} · 已退 ${o.refund_amount_micropeach ?? "未确认"}</p>
+                      <p>${escapeHtml(o.problems.join("、") || "本站记录相符")}</p>
+                    </div>` : "") + xpeachOrderRowCard(statement && o.problems.length && ["PAID", "REFUNDED"].includes(o.payment_state)
+                      ? { ...o, payment_state: "HELD_PENDING_REVIEW" } : o, {
                       isAdmin: true,
                       pendingRefund: pendingReqOrderIds.has(o.id)
                     })
@@ -1620,6 +1602,7 @@ export function renderConsoleHtml(ctx = {}) {
   const activeMainHtml =
     activeNav === "reservations"
       ? renderReservationsView()
+      : activeNav === "users" ? renderAccountSupport(ctx.support)
       : activeNav === "jobs"
         ? renderJobsView()
         : activeNav === "orders"
@@ -1682,6 +1665,7 @@ export function renderConsoleHtml(ctx = {}) {
             </a>
           </div>
 
+          ${canViewSupport ? `<a class="nav-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>账号支持</span></a>` : ""}
           ${
             isAdmin
               ? `<div class="nav-section">
@@ -1788,6 +1772,7 @@ export function renderConsoleHtml(ctx = {}) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>抢座</span>
       </a>
+      ${canViewSupport ? `<a class="mobile-dock-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>支持</span></a>` : ""}
       ${
         isAdmin
           ? `<a class="mobile-dock-item ${activeNav === "console" ? "active" : ""}" href="/console">

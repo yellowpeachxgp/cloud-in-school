@@ -1,3 +1,4 @@
+import { buildDebitEventKey } from "../../packages/finance/src/index.mjs";
 import assert from "node:assert/strict";
 import { createCampusCloudApp } from "../../apps/api/src/app.mjs";
 
@@ -108,4 +109,15 @@ export function consoleFixture() {
   }
 
   return { app, login, admin: login("h05-admin") };
+}
+
+// 账单页面的已收正例同时需要订单和对应的成功流水。
+export function recordPaidOrder(store, order) {
+  assert.equal(order.payment_state, "PAID");
+  store.reservationOrders.set(order.id, order);
+  const key = buildDebitEventKey(order.id);
+  store.financeOperations.set(key, {
+    kind: "DEBIT", order_id: order.id, event_key: key,
+    amount_micropeach: order.price_micropeach, status: "SUCCEEDED"
+  });
 }

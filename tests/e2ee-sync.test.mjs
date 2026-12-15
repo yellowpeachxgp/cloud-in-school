@@ -1556,3 +1556,37 @@ test("W4-11 review regression: streaming past the body cap yields HTTP 413 inste
   assert.ok(responseText.includes("PAYLOAD_TOO_LARGE"), "413 response must carry the JSON error envelope");
 });
 
+
+test("H05 正式设备注册与账号索引同步提交，失败回滚、原键重试与冷启动结果一致", async t => {
+  const io = new SnapshotFs();
+  const options = { storeOptions: { snapshotPath: "/cis-device-index/state.json", requireDurableSnapshot: true, snapshotFs: io } };
+  const app = createTestApp(options);
+  t.after(() => clearTimeout(app.store._snapshotFlushTimer));
+  const owner = setupUser(app, "sync_index_owner");
+  const other = setupUser(app, "sync_index_other");
+  const consent = await grantE2ee(app, owner);
+  const deviceId = crypto.randomUUID();
+  const key = nextKey("device-index");
+  const indexed = (store, fixture) => store.recordsForUser("syncDevices", fixture.user.id).map(d => d.device_id);
+  const rename = io.renameSync;
+  io.renameSync = () => { throw new Error("模拟快照发布失败"); };
+  try {
+    const failed = await registerDevice(app, owner, consent, { deviceId, key });
+    assert.equal(failed.body.error?.code, "STORAGE_PERSISTENCE_FAILED");
+    assert.deepEqual(indexed(app.store, owner), []);
+    assert.equal(app.store.idsForUser("syncDevices", owner.user.id)?.size ?? 0, 0);
+  } finally {
+    io.renameSync = rename;
+  }
+  assert.equal((await registerDevice(app, owner, consent, { deviceId, key })).status, 201);
+  assert.deepEqual(indexed(app.store, owner), [deviceId]);
+  assert.deepEqual(indexed(app.store, other), []);
+  const replay = await registerDevice(app, owner, consent, { deviceId, key });
+  assert.equal(replay.body.code, "REQUEST_DUPLICATE");
+  assert.deepEqual(indexed(app.store, owner), [deviceId]);
+  io.crash();
+  const restarted = createTestApp(options);
+  t.after(() => clearTimeout(restarted.store._snapshotFlushTimer));
+  assert.deepEqual(indexed(restarted.store, owner), [deviceId]);
+  assert.deepEqual(indexed(restarted.store, other), []);
+});

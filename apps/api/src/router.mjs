@@ -1,3 +1,5 @@
+import { orderStatement } from "./order-statement.mjs";
+import { accountSupport, supportViewer } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -347,6 +349,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         ["/", "reservations"],
         ["/reservations", "reservations"],
         ["/console", "console"],
+        ["/console/users", "users"],
         ["/console/jobs", "jobs"],
         ["/console/orders", "orders"],
         ["/console/audit", "audit"],
@@ -405,6 +408,20 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           headers?.cookie || headers?.Cookie || "",
           nowMs
         );
+        const viewer = supportViewer(store, identity, rawCookieAuth, nowMs);
+        const support = activeNav === "users" && viewer
+          ? accountSupport(store, syncE2ee, viewer, parsedUrl.searchParams, nowMs) : null;
+        if (activeNav === "users" && rawCookieAuth && !support) {
+          // 同一拒绝响应覆盖无角色、目标未授权及不存在，避免泄露账号是否存在。
+          const denied = errorEnvelope(new ContractError("FORBIDDEN", "当前账号无权查看此支持记录"), requestId);
+          return {
+            status: denied.httpStatus,
+            headers: { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store", "referrer-policy": "no-referrer", "x-request-id": requestId },
+            rawBody: '<!doctype html><html lang="zh-CN"><title>无权访问</title><main>当前账号无权查看此支持记录。<a href="/reservations">返回工作台</a></main></html>',
+            body: denied.body
+          };
+        }
         const isCookieAdmin = Boolean(
           rawCookieAuth && store.hasAdminAccess?.(rawCookieAuth.cloudUserId)
         );
@@ -461,7 +478,15 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           pricingMicropeach: store.pricingMicropeach,
           campusContent: store.getCampusContent(DEFAULT_SCHOOL_ID, { includeDisabled: false })
         };
-        if (cookieAuth) {
+        if (support) {
+          // 仅具有支持角色时可经本人工作台进入，不提升为通用管理员，不进入共享缓存。
+          const roles = store.getUserRoles(viewer.id);
+          consoleCtx = {
+            user: { id: viewer.id, username: viewer.username, display_name: viewer.display_name },
+            roles: isCookieAdmin ? roles : roles.filter(role => role === "SUPPORT_OPERATOR" || role === "SUPPORT"),
+            activeNav, support, nowIso: new Date(nowMs).toISOString()
+          };
+        } else if (cookieAuth) {
           if (isPortalRoute) {
             const wallet = await financeService.getWalletSnapshot(cookieAuth.cloudUserId);
             const userBindings = store.recordsForUser("schoolBindings", cookieAuth.cloudUserId);
@@ -488,7 +513,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               userOrders
             };
           } else {
-            const memoEntry = consoleViewDataMemo.get(activeNav);
+            const memoEntry = activeNav === "orders" ? null : consoleViewDataMemo.get(activeNav);
             let viewData =
               memoEntry && nowMs - memoEntry.atMs < CONSOLE_VIEW_MEMO_MS ? memoEntry.data : null;
             if (!viewData) {
@@ -504,15 +529,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   parcels_count: store.parcels.size,
                   audit_events_count: store.auditEvents.length
                 };
-                viewData.allUsers = Array.from(store.users.values()).map((u) => ({
-                  id: u.id,
-                  username: u.username,
-                  display_name: u.display_name,
-                  subject: u.subject,
-                  role: u.role,
-                  status: u.status,
-                  roles: store.getUserRoles(u.id)
-                }));
                 viewData.auditEvents = store.auditEvents.slice(-10).reverse();
                 viewData.schools = Array.from(store.schoolIntegrations.values());
               } else if (activeNav === "jobs") {
@@ -527,14 +543,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 });
                 viewData.allEvents = Array.from(store.scheduleEvents.values());
               } else if (activeNav === "orders") {
-                viewData.allOrders = Array.from(store.reservationOrders.values()).map((o) => {
-                  const u = store.users.get(o.cloud_user_id);
-                  return {
-                    ...orderWithRefundAmount(store, o),
-                    username: u?.username || u?.display_name || o.cloud_user_id,
-                    sso_subject: u?.subject || "-"
-                  };
-                });
+                viewData.statement = orderStatement(store, parsedUrl.searchParams);
+                viewData.allOrders = viewData.statement.rows;
                 // Dual-person refund workflow visibility: pending requests +
                 // the legacy reconcile queue must be visible to finance staff.
                 viewData.refundRequests = Array.from(store.refundRequests.values());
@@ -550,7 +560,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   includeDisabled: true
                 });
               }
-              consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
+              if (activeNav !== "orders") consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
             }
             consoleCtx = {
               user: cookieAuth.user,
@@ -571,13 +581,14 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         return {
           status: 200,
           headers: {
+            ...SECURITY_HEADERS,
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store, no-cache, must-revalidate",
             "x-request-id": requestId,
             "x-response-time": `${Date.now() - nowMs}ms`,
             "server-timing": `app;dur=${Date.now() - nowMs}`
           },
-          rawBody: renderConsoleHtml(consoleCtx),
+          rawBody: renderConsoleHtml({ ...consoleCtx, canViewSupport: Boolean(viewer), canViewFinance }),
           body: okEnvelope("CONSOLE_PORTAL_OK", { portal: "cloud-in-school-console" }, requestId)
         };
       }
