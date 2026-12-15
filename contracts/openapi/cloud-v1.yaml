@@ -762,7 +762,15 @@ paths:
       tags: [reservations]
       security:
         - bearerAuth: []
-      summary: List user's Cloud reservation plans
+      summary: 查询本人的云端预约计划
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: 网页原建单键。仅在本人计划、任务与报价一致时附带回执，缺失回执不代表建单失败。
+          schema:
+            type: string
+            pattern: '^web-plan-q_[a-zA-Z0-9_-]{1,64}$'
       responses:
         '200':
           description: Reservation plans
@@ -7431,9 +7439,20 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [orders]
+          properties:
+            orders:
+              type: array
+              items:
+                type: object
+                properties:
+                  price_micropeach:
+                    type: integer
+                    minimum: 0
+                  refund_amount_micropeach:
+                    type: [integer, 'null']
+                    description: 已核实的实际退还金额。未核实的历史记录为 null，不以原价代替。
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     OrderEnvelope:
@@ -7496,9 +7515,13 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [consents]
+          properties:
+            consents:
+              type: array
+              items:
+                type: object
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     DataExportEnvelope:
@@ -7832,11 +7855,29 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [plans]
+          properties:
+            plans:
+              type: array
+              items:
+                type: object
         meta:
-          $ref: '#/components/schemas/ResponseMeta'
+          type: object
+          required: [request_id, api_version]
+          properties:
+            request_id:
+              type: string
+            api_version:
+              type: string
+            reservation_receipt:
+              type: object
+              required: [plan_id, job_id]
+              properties:
+                plan_id:
+                  type: string
+                job_id:
+                  type: string
     ReservationJobEnvelope:
       type: object
       required: [ok, code, request_id, data, meta]
@@ -7862,9 +7903,13 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [jobs]
+          properties:
+            jobs:
+              type: array
+              items:
+                type: object
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     ReservationEvidenceEnvelope:
