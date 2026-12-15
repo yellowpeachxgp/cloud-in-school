@@ -1031,7 +1031,16 @@ test("W4-11 review regression: authenticated malformed, over-limit, and wrong-sh
   // Aggregation invariant: same-hour attempts share one bounded bucket row per
   // direction instead of one durable row per attempt, however hard clients retry.
   const bucketRows = ingressRows().filter((row) => Number.isSafeInteger(row.bucket_start_ms));
-  assert.ok(bucketRows.length <= 1, "same-bucket attempts must aggregate into at most one ingress row, got " + bucketRows.length);
+  // 三次真实网络请求可能跨整点。逐小时检查唯一性，同时拒绝窗口外的记录。
+  const firstHour = Math.floor(httpNow / HOUR) * HOUR;
+  const lastHour = Math.floor(Date.now() / HOUR) * HOUR;
+  assert.ok(bucketRows.length > 0);
+  assert.equal(bucketRows.length, ingressRows().length);
+  assert.equal(new Set(bucketRows.map(row => row.bucket_start_ms)).size, bucketRows.length);
+  for (const row of bucketRows) {
+    assert.equal(row.bucket_start_ms % HOUR, 0);
+    assert.ok(row.bucket_start_ms >= firstHour && row.bucket_start_ms <= lastHour);
+  }
 });
 
 

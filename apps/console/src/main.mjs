@@ -35,12 +35,6 @@ export const CONSOLE_VIEWS = [
 
 export const CONSOLE_UI_VERSION = "20261117a";
 
-function renderHiddenContractViews() {
-  return `<template id="contract-views-marker" hidden>${CONSOLE_VIEWS.map(
-    (v) => `<section id="view-${v.id}" data-role="${v.role}"></section>`
-  ).join("")}</template>`;
-}
-
 function renderHead(title = "日在校园 · 运维管理控制台") {
   return `<!doctype html>
 <html lang="zh-CN" data-ui-style="liquid-glass">
@@ -134,7 +128,6 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
   const pageTitle = isConsoleGate ? "日在校园 · 运维管理控制台" : "日在校园 · 云端抢座";
   return `${renderHead(pageTitle)}
   <body class="auth-body">
-    ${renderHiddenContractViews()}
     <header class="auth-toolbar" aria-label="偏好设置">
       <div class="auth-toolbar-inner" style="display:flex;gap:8px;align-items:center;">
         <button type="button" class="xp-pill xp-pill--compact" data-ui-style-toggle title="切换 Flutter M3 / 液态毛玻璃设计风格">
@@ -1600,7 +1593,6 @@ export function renderConsoleHtml(ctx = {}) {
 
   return `${renderHead(htmlDocTitle)}
   <body class="console-body">
-    ${renderHiddenContractViews()}
     <div class="mobile-topbar">
       <a class="brand" href="/">
         <img src="/static/xpeach-logo.png" alt="XPeach" class="brand-logo brand-logo--sm" width="28" height="28" />

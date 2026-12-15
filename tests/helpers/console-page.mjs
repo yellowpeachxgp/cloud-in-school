@@ -88,9 +88,8 @@ export function consoleFixture() {
     const signed = app.identity.signWebSessionCookie({
       cloudUserId: user.id, accessToken: session.access_token, refreshToken: session.refresh_token
     });
-    async function read(url) {
-      // 推进注入时钟越过路由的 1.5 秒页面缓存，保证操作后重新读取数据。
-      nowMs += 2000;
+    async function read(url, elapsedMs = 2000) {
+      nowMs += elapsedMs;
       const res = await app.inject({ url, headers: { cookie: "dis_web_session=" + encodeURIComponent(signed) }, nowMs });
       assert.equal(res.status, 200, url);
       assert.match(res.headers["content-type"], /^text\/html/);

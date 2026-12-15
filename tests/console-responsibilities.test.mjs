@@ -145,6 +145,8 @@ test("H05 schools、audit-log 从学校开关到同一操作的审计摘要与�
   assert.match(row.text, /隔离学校.*运行正常.*暂停预约服务/);
   await page.submit(one(row, "button", "data-toggle-kill", "h05"), /已暂停/);
   assert.equal(school.kill_switch, true);
+  const refreshed = visiblePage(await admin.read("/console/schools", 400));
+  assert.match(one(refreshed, "article", "data-school-row", "h05").text, /维护暂停中.*恢复预约服务/);
   assert.equal(app.store.schoolIntegrations.get("other").kill_switch, false);
 
   const dashboard = (await admin.open("overview")).main;
@@ -314,6 +316,14 @@ test("H05 移动快捷导航的已有后台链接及总览转审计入口", asyn
   one(visiblePage(await admin.read(audit.attrs.href)), "input", "id", "audit-search");
 });
 
-// 没有业务入口的职责保留为未验，不能以声明、接口或其他职责的数据行抵扣。
-test.todo("H05 plugin-registry 缺少后台扩展发布、停用与回退入口，未验");
-test.todo("H05 user-support 缺少账号支持工单与授权处置入口，未验");
+// 缺少入口的两项职责在验收表单独跟踪。此处只验证不能用空标签冒充它们。
+for (const id of ["plugin-registry", "user-support"]) {
+  test("H05 登录页与后台不再生成空职责标记：" + id, async () => {
+    const { app, admin } = consoleFixture();
+    const login = (await app.inject({ url: "/console" })).rawBody;
+    for (const html of [login, await admin.read("/console")]) {
+      assert.doesNotMatch(html, /contract-views-marker/);
+      assert.ok(!html.includes('id="view-' + id + '"></section>'));
+    }
+  });
+}

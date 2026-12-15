@@ -695,6 +695,10 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
       });
 
       const status = result.status || 200;
+      // 写入后立即刷新不能继续看到操作前的账单、学校或内容快照。
+      if (consoleViewDataMemo.size && !["GET", "HEAD"].includes(upperMethod) && status < 400) {
+        consoleViewDataMemo.clear();
+      }
       const envelope = okEnvelope(result.code || "OK", result.data, requestId, result.nextCursor || null);
       if (result.meta && typeof result.meta === "object") Object.assign(envelope.meta, result.meta);
       return {
