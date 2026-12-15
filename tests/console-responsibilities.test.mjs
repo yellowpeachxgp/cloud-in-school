@@ -1,10 +1,9 @@
-import { buildDebitEventKey } from "../packages/finance/src/index.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderConsoleHtml } from "../apps/console/src/main.mjs";
 import { buildRefundEventKey } from "../packages/finance/src/index.mjs";
-import { all, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
+import { all, recordPaidOrder, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
 
 // 运行本站输出的内联脚本。只给真实正文节点接事件，找不到的控件不补造。
 // 请求由脚本构造并交给同实例路由，禁用定时刷新，另行从首页进入复查。
@@ -193,10 +192,7 @@ test("H05 orders、refund-approvals 账单空态、申请、第二人审批和�
   assert.match(empty.text, /暂无全站 🍑 消费账单记录/);
   assert.match(empty.text, /暂无进行中的退还申请/);
   const order = { id: "h05-bill", cloud_user_id: admin.user.id, payment_state: "PAID", created_at: "2026-12-01T00:00:00Z", price_micropeach: 15300 };
-  app.store.reservationOrders.set(order.id, order);
-  const debitKey = buildDebitEventKey("h05-bill");
-  app.store.financeOperations.set(debitKey, { kind: "DEBIT", order_id: "h05-bill", event_key: debitKey,
-    amount_micropeach: 15300, status: "SUCCEEDED" });
+  recordPaidOrder(app.store, order);
   const page = await interact(app, admin, "orders");
   const bill = one(page.main, "article", "data-order-row", order.id);
   assert.match(bill.text, /🍑 1\.53.*已扣费.*h05-bill.*h05-admin/);
