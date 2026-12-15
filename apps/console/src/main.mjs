@@ -19,9 +19,9 @@ import {
   orderPriceMicropeach,
   refundLabel,
   xpeachOrderRowCard,
-  xpeachSchoolControlCard,
-  xpeachAuditRowCard
+  xpeachSchoolControlCard
 } from "./ui-sdk.mjs";
+import { auditTrail, renderAuditSummary, renderAuditView, renderSchoolReason } from "./audit-view.mjs";
 
 export const CONSOLE_VIEWS = [
   { id: "overview", title: "运维总览", role: "ADMIN" },
@@ -512,7 +512,7 @@ export function renderConsoleHtml(ctx = {}) {
   const userJobs = Array.isArray(ctx.userJobs) ? ctx.userJobs : [];
   const userOrders = Array.isArray(ctx.userOrders) ? ctx.userOrders : [];
 
-  const adminStats = ctx.adminStats && typeof ctx.adminStats === "object" ? ctx.adminStats : {};
+  const adminStats = { ...ctx.adminStats, audit_events_count: ctx.auditReport?.total };
   const allJobs = Array.isArray(ctx.allJobs) ? ctx.allJobs : [];
   const allEvents = Array.isArray(ctx.allEvents) ? ctx.allEvents : null;
   const allOrders = Array.isArray(ctx.allOrders) ? ctx.allOrders : [];
@@ -520,9 +520,8 @@ export function renderConsoleHtml(ctx = {}) {
   const legacyRefundOps = Array.isArray(ctx.legacyRefundOps) ? ctx.legacyRefundOps : [];
   const viewerUserId = ctx.user?.id || ctx.user?.subject || null;
   const schools = Array.isArray(ctx.schools) ? ctx.schools : [];
-  const auditEvents = (Array.isArray(ctx.auditEvents) ? ctx.auditEvents : []).filter(event =>
-    canViewFinance || (!["reservation_order", "refund_request", "finance_operation"].includes(event.resource_kind) &&
-      !/(?:REFUND|DEBIT|FINANCE|PAYMENT)/i.test(event.action || "")));
+  const canViewAudit = ctx.canViewAudit === true;
+  const trail = (kind, id) => canViewAudit ? auditTrail(kind, id) : "";
   const financeMatrix = canViewFinance && ctx.financeMatrix && typeof ctx.financeMatrix === "object" ? ctx.financeMatrix : null;
 
   const campusContent = ctx.campusContent || {
@@ -587,9 +586,23 @@ export function renderConsoleHtml(ctx = {}) {
   };
 
   function jobStateBadge(state) {
-    if (state === "CONFIRMED") return xpeachBadge("已成功", "success");
+    if (state === "SCHOOL_CONFIRMED" || state === "CONFIRMED") return xpeachBadge("预约已确认", "success");
+    if (state === "NOT_DISPATCHED") return xpeachBadge("未派发", "warning");
+    if (state === "SCHOOL_REJECTED") return xpeachBadge("学校已拒绝", "danger");
+    if (state === "MANUAL_ACTION_REQUIRED") return xpeachBadge("需人工处理，结果待核实", "warning");
+    if (state === "DELEGATION_STOPPED_RESULT_UNKNOWN") return xpeachBadge("委托已停，结果待核实", "warning");
+    if (state === "DELEGATION_STOPPED" || state === "REVOKED") return xpeachBadge("已停止委托", "neutral");
+    if (state === "SKIPPED_FINANCE") return xpeachBadge("余额不足已跳过", "warning");
+    if (state === "SKIPPED_AUTH") return xpeachBadge("授权失效已跳过", "warning");
+    if (state === "EXECUTING") return xpeachBadge("执行中", "primary");
+    if (["ARMED", "READY_TO_FIRE", "QUEUED"].includes(state)) return xpeachBadge("等待执行", "primary");
+    if (state === "RESULT_UNKNOWN") return xpeachBadge("结果待核实", "warning");
+    if (state === "CANCEL_RESULT_UNKNOWN") return xpeachBadge("退座待核实", "warning");
+    if (state === "SCHOOL_CANCELLED") return xpeachBadge("学校已退座", "neutral");
+    if (state === "NEEDS_RECONFIRMATION") return xpeachBadge("待重新授权", "warning");
+    if (state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED") return xpeachBadge("委托已停，学校仍有预约", "warning");
     if (state === "FAILED") return xpeachBadge("执行失败", "danger");
-    if (state === "CANCELLED") return xpeachBadge("已取消", "neutral");
+    if (state === "CANCELLED") return xpeachBadge("已停止委托", "neutral");
     if (state === "EXPIRED") return xpeachBadge("已过期", "warning");
     if (state === "FINAL_CHECK_OK") return xpeachBadge("终检通过", "primary");
     if (state === "PRECHECK_OK") return xpeachBadge("预检通过", "primary");
@@ -602,11 +615,11 @@ export function renderConsoleHtml(ctx = {}) {
     const ownerLabel = cleanDisplayText(j.username || j.cloud_user_id, "-");
     const planLabel = cleanDisplayText(j.plan_label || j.plan_id, "-");
     const repDays = Number(j.repeat_days || 1);
-    const createdText = cleanDisplayText((j.created_at || "").replace("T", " ").slice(0, 19), "-");
+    const zone = escapeHtml(j.zoneLabel || "北京时间");
     const searchText =
-      `${j.id || ""} ${ownerLabel} ${j.cloud_user_id || ""} ${planLabel} ${j.school_id || ""} ${state} ${j.booking_local_date || ""}`.toLowerCase();
+      `${j.id || ""} ${ownerLabel} ${j.cloud_user_id || ""} ${planLabel} ${j.plan_id || ""} ${j.school_id || ""} ${state} ${j.booking_local_date || ""}`.toLowerCase();
     return `
-      <article class="xp-row-card" data-job-row data-job-state="${escapeHtml(state)}" data-job-search="${escapeHtml(searchText)}">
+      <article class="xp-row-card" data-job-row data-job-id="${escapeHtml(j.id)}" data-job-category="${escapeHtml(j.category)}" data-job-state="${escapeHtml(state)}" data-job-search="${escapeHtml(searchText)}">
         <div class="xp-row-card-main">
           <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">💺</div>
           <div class="xp-entity-title-col">
@@ -615,15 +628,29 @@ export function renderConsoleHtml(ctx = {}) {
               <code class="xp-code-pill">${escapeHtml(planLabel)}</code>
               ${repDays > 1 ? xpeachBadge(`连续 ${repDays} 天`, "primary") : ""}
               ${jobStateBadge(state)}
+              ${trail("reservation_job", j.id)}
             </div>
             <div class="xp-row-card-meta">
               <span>预约日期：<strong>${escapeHtml(j.booking_local_date || "-")}</strong></span>
-              <span>目标时刻（北京时间）：<code>${escapeHtml(j.target_local_time || "-")}</code></span>
+              <span>目标时刻（${zone}）：<code>${escapeHtml(j.target_local_time || "-")}</code></span>
               <span>代次：${escapeHtml(String(j.generation ?? 1))}</span>
               <span>任务：<code>${escapeHtml(String(j.id || "-").slice(0, 12))}</code></span>
-              <span>创建：${escapeHtml(createdText)}</span>
+              <span>学校：${escapeHtml(j.school_id || "未记录")}</span>
+              <span>创建（${zone}）：${escapeHtml(j.created || "未记录")}</span>
+              <span>更新（${zone}）：${escapeHtml(j.updated || "未记录")}</span>
               ${j.last_error_code ? `<span>错误：<code>${escapeHtml(j.last_error_code)}</code></span>` : ""}
             </div>
+            <details>
+              <summary>查看调度、候选座位和学校回执</summary>
+              <p>计划编号 ${escapeHtml(j.plan_id || "未关联")} · 任务编号 ${escapeHtml(j.id)}</p>
+              <p>学校结果 · ${j.mock ? "模拟环境 · " : ""}${escapeHtml(j.receipt || "暂无匹配回执")}</p>
+              <h4>阶段记录（${zone}）</h4>
+              ${(j.stages || []).map(e => `<p>${escapeHtml(e.kind)} · 计划 ${escapeHtml(e.due || "未记录")} · 实际 ${escapeHtml(e.actual || "未执行")} · ${escapeHtml(e.status)}${e.diagnostic_code ? " · 诊断 " + escapeHtml(e.diagnostic_code) : ""}</p>`).join("") || "<p>暂无调度记录</p>"}
+              <h4>候选座位与执行回读</h4>
+              ${(j.attempts || []).map(a => `<p>${escapeHtml(a.area)} ${escapeHtml(a.seat)} · ${escapeHtml(a.at || "未记录")} · ${escapeHtml(a.finished || "无完成记录")} · ${escapeHtml(a.result)} · ${a.verified ? "已回读" : "待回读"}</p>`).join("") || "<p>暂无发出记录</p>"}
+              <h4>同计划其他日期</h4>
+              ${(j.siblings || []).map(s => `<p>${escapeHtml(s.date)} · ${escapeHtml(s.id)} · ${jobStateBadge(s.state)}</p>`).join("") || "<p>暂无其他日期任务</p>"}
+            </details>
           </div>
         </div>
       </article>`;
@@ -640,10 +667,9 @@ export function renderConsoleHtml(ctx = {}) {
       : status === "DONE" || status === "FIRED" || status === "COMPLETED"
         ? "success"
         : "primary";
-    const dueText = reservationTime(e.due_at);
-    const actualText = reservationTime(e.actual_at);
+    const zone = escapeHtml(e.zoneLabel || "北京时间");
     return `
-      <article class="xp-row-card" data-event-row>
+      <article class="xp-row-card" data-event-row data-event-job="${escapeHtml(e.job_id)}">
         <div class="xp-row-card-main">
           <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">⏱️</div>
           <div class="xp-entity-title-col">
@@ -654,42 +680,9 @@ export function renderConsoleHtml(ctx = {}) {
             </div>
             <div class="xp-row-card-meta">
               <span>任务：<code>${escapeHtml(String(e.job_id || "-").slice(0, 12))}</code></span>
-              <span>计划时间（北京时间）：<code>${escapeHtml(dueText)}</code></span>
-              <span>事件记录（北京时间）：${escapeHtml(actualText)}</span>
+              <span>计划时间（${zone}）：<code>${escapeHtml(e.due || "未记录")}</code></span>
+              <span>事件记录（${zone}）：${escapeHtml(e.actual || "暂无记录")}</span>
               ${e.diagnostic_code ? `<span>诊断：<code>${escapeHtml(e.diagnostic_code)}</code></span>` : ""}
-            </div>
-          </div>
-        </div>
-      </article>`;
-  }
-
-  function renderAdminAuditRow(ev) {
-    const e = ev || {};
-    const timeText = cleanDisplayText((e.created_at || "").replace("T", " ").slice(0, 19), "-");
-    const outcome = cleanDisplayText(e.outcome, "SUCCESS");
-    const outcomeTone =
-      outcome === "DENY" || outcome === "ERROR" || outcome === "FAILED"
-        ? "danger"
-        : outcome === "SUCCESS" || outcome === "ALLOW"
-          ? "success"
-          : "warning";
-    const searchText =
-      `${e.actor_kind || ""} ${e.actor_ref || ""} ${e.action || ""} ${e.resource_kind || ""} ${e.resource_ref || ""} ${outcome}`.toLowerCase();
-    return `
-      <article class="xp-row-card" data-audit-row data-audit-search="${escapeHtml(searchText)}">
-        <div class="xp-row-card-main">
-          <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">🛡️</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow">
-              <span class="xp-row-card-title">${escapeHtml(e.action || "AUDIT_EVENT")}</span>
-              ${xpeachBadge(outcome, outcomeTone)}
-              ${xpeachBadge(e.actor_kind || "SYSTEM", "neutral")}
-            </div>
-            <div class="xp-row-card-meta">
-              <span>👤 操作者：<code>${escapeHtml(e.actor_ref || "-")}</code></span>
-              <span>🎯 资源：<code>${escapeHtml(e.resource_kind || "resource")}:${escapeHtml(String(e.resource_ref || "-").slice(0, 24))}</code></span>
-              <span>🕒 ${escapeHtml(timeText)}</span>
-              ${e.detail ? `<span>详情：<code>${escapeHtml(JSON.stringify(e.detail)).slice(0, 80)}</code></span>` : ""}
             </div>
           </div>
         </div>
@@ -755,39 +748,68 @@ export function renderConsoleHtml(ctx = {}) {
                   title: "暂无接入学校",
                   subtitle: "学校服务集成由部署配置下发。"
                 })
-              : schools.map((s) => xpeachSchoolControlCard(s)).join("")
+              : renderSchoolReason() + schools.map(s =>
+                  xpeachSchoolControlCard(s) + trail("school_integration", s.school_id)).join("")
           }
         </div>
       </section>`;
   }
 
+  function jobLink(scope, unresolved) {
+    const query = new URLSearchParams();
+    if (unresolved) query.set("scope", "unresolved");
+    if (scope.school) query.set("school", scope.school);
+    if (scope.date) query.set("date", scope.date);
+    return escapeHtml("/console/jobs" + (query.size ? "?" + query : ""));
+  }
+
+  function jobScopeForm(scope, path) {
+    return `<form class="xp-search-bar" method="get" action="${path}">
+      ${scope.unresolved ? '<input type="hidden" name="scope" value="unresolved">' : ""}
+      <label>学校标识 <input name="school" class="input" value="${escapeHtml(scope.school || "")}" placeholder="全部学校"></label>
+      <label>预约日期（学校当地） <input name="date" type="date" class="input" value="${escapeHtml(scope.date || "")}"></label>
+      <button type="submit" class="xp-pill">筛选预约</button>
+      <a href="${path}">重置范围</a>
+    </form>`;
+  }
+
   function renderDashboardView() {
     const stats = adminStats;
+    const count = value => Number.isInteger(value) ? String(value) : "未取得统计";
     return `
+      ${jobScopeForm(stats, "/console")}
       <section class="xp-bento-grid" aria-label="站点运行指标">
         ${xpeachBentoTile({
           label: "已接入 XPeach 用户",
-          value: String(stats.users_count ?? 0),
-          hint: `已绑定学号：${stats.active_bindings_count ?? 0} 人`,
+          value: count(stats.users_count),
+          hint: Number.isInteger(stats.active_bindings_count)
+            ? `${stats.school ? "所选学校" : ""}已绑定学号：${stats.active_bindings_count} 人` : "有效绑定人数未取得统计",
           badge: xpeachBadge("OIDC PKCE", "primary")
         })}
         ${xpeachBentoTile({
-          label: "累计占座预约任务",
-          value: String(stats.jobs_count ?? 0),
+          label: stats.school || stats.date ? "筛选范围内预约任务" : "累计占座预约任务",
+          value: count(stats.jobs_count),
           hint: "三阶段调度 (T-30m/T-5m/T)",
-          badge: xpeachBadge("ADR-005", "success")
+          badge: xpeachBadge("按任务时间调度", "primary")
         })}
+        ${Number.isInteger(stats.review_count)
+          ? `<a class="xp-card" href="${jobLink(stats, true)}">需要核实的预约 · ${stats.review_count}</a>`
+          : '<p role="status">需要核实的预约 · 未取得统计，请稍后重试</p>'}
         ${canViewFinance ? xpeachBentoTile({
           label: "累计 🍑 结算账单",
-          value: String(stats.orders_count ?? 0),
+          value: count(stats.orders_count),
           hint: "实时上报 XPeach 主站账本",
           badge: xpeachBadge(`${pricePeachText} 🍑/次`, "peach")
         }) : ""}
-        ${xpeachBentoTile({
+        ${canViewAudit && Number.isInteger(stats.audit_events_count) ? xpeachBentoTile({
           label: "全站同步快递包裹",
-          value: String(stats.parcels_count ?? 0),
-          hint: `安全审计记录：${stats.audit_events_count ?? 0} 条`,
+          value: count(stats.parcels_count),
+          hint: Number.isInteger(stats.audit_events_count) ? `安全审计记录：${stats.audit_events_count} 条` : "审计记录未取得统计",
           badge: xpeachBadge("KMS 加密", "primary")
+        }) : xpeachBentoTile({
+          label: "全站同步快递包裹",
+          value: Number.isInteger(stats.parcels_count) ? String(stats.parcels_count) : "未取得统计",
+          hint: "云端快递汇总"
         })}
       </section>
 
@@ -798,43 +820,22 @@ export function renderConsoleHtml(ctx = {}) {
         <a href="/console/users">查看本人授权范围内的记录</a>
       </section>` : ""}
 
-      <section class="xp-card" style="margin-bottom: 18px;">
-        <div class="xp-entity-header" style="margin-bottom: 14px;">
-          <div class="xp-icon-box" aria-hidden="true">🛡️</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">最近安全与操作审计记录</h2>
-              <a class="xp-pill xp-pill--compact" href="/console/audit">查看全部 →</a>
-            </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">自动记录凭据加密托管、预约执行、社团云控变更${canViewFinance ? "与账单退还" : ""}操作。</p>
-          </div>
-        </div>
-        <div class="xp-row-list">
-          ${
-            auditEvents.length === 0
-              ? xpeachEmptyState({
-                  icon: "🛡️",
-                  title: "暂无操作记录"
-                })
-              : auditEvents
-                  .slice(0, 10)
-                  .map((ev) => xpeachAuditRowCard(ev))
-                  .join("")
-          }
-        </div>
-      </section>
+      ${canViewAudit ? renderAuditSummary(ctx.auditReport) : ""}
 
       ${renderFinanceMatrixCard()}`;
   }
 
   function renderJobsView() {
+    if (ctx.jobReportUnavailable) return '<p role="status">未取得预约任务和调度事件，请稍后重试</p>';
     return `
+      ${jobScopeForm(ctx, "/console/jobs")}
+      ${ctx.unresolved ? `<p>只显示需要核实的预约 · <a href="${jobLink(ctx, false)}">查看全部任务</a></p>` : ""}
       <section class="xp-card" id="section-jobs" style="margin-bottom: 18px;">
         <div class="xp-entity-header" style="margin-bottom: 14px;">
           <div class="xp-icon-box" aria-hidden="true">💺</div>
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">全站预约任务 (${allJobs.length})</h2>
+              <h2 class="xp-entity-title" id="jobs-count" aria-live="polite">预约任务 (${allJobs.length})</h2>
               ${xpeachBadge("三阶段调度", "primary")}
             </div>
             <p class="xp-entity-summary" style="margin-top: 2px;">按状态筛选或搜索任务 ID、用户名与计划标识，监控占座任务执行结果。</p>
@@ -843,11 +844,14 @@ export function renderConsoleHtml(ctx = {}) {
         <div class="xp-search-bar" style="margin-bottom: 12px;">
           <input class="input xp-search-input" id="jobs-search" type="search" placeholder="搜索任务 ID、用户名、计划或日期…" />
           <div class="xp-pill-bar" id="jobs-state-pills">
-            <button type="button" class="xp-pill xp-pill--compact xp-pill--active" data-job-state-filter="ALL">全部 (${allJobs.length})</button>
+            <button type="button" class="xp-pill xp-pill--compact xp-pill--active" data-job-state-filter="ALL" id="jobs-all">全部 (${allJobs.length})</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="ACTIVE">进行中</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CONFIRMED">已成功</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="REVIEW">待核实</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="SCHOOL_CANCELLED">退座已核实</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="SKIPPED">已跳过</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="FAILED">失败</button>
-            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CANCELLED">已取消</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CANCELLED">已停止委托</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="EXPIRED">已过期</button>
           </div>
         </div>
@@ -871,7 +875,7 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box" aria-hidden="true">⏱️</div>
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">调度事件 (${allEvents.length})</h2>
+              <h2 class="xp-entity-title" id="events-count" aria-live="polite">调度事件 (${allEvents.length})</h2>
               ${xpeachBadge("PRECHECK · FINAL_CHECK · FIRE", "primary")}
             </div>
             <p class="xp-entity-summary" style="margin-top: 2px;">每个占座任务的三段式持久化调度事件与诊断状态。</p>
@@ -912,9 +916,10 @@ export function renderConsoleHtml(ctx = {}) {
     parts.push('<span class="xp-row-card-title">退还申请 ' + escapeHtml(peach) + ' 🍑</span>');
     parts.push(xpeachBadge(statusLabel, req.status === "REFUNDED" ? "success" : req.status === "FAILED" ? "danger" : "neutral"));
     parts.push('</div><div class="xp-row-card-meta">');
+    parts.push(trail("refund_request", req.id));
     parts.push('<span>申请号：<code>' + escapeHtml(String(req.id).slice(-8)) + '</code></span>');
     parts.push('<span>账单：<code>' + escapeHtml(String(req.order_id || "").slice(-8)) + '</code></span>');
-    parts.push('<span>原因：' + escapeHtml(req.reason || "-") + '</span>');
+    if (req.status !== "REFUNDED") parts.push('<span>原因：' + escapeHtml(req.reason || "-") + '</span>');
     parts.push('</div></div></div><div class="xp-row-card-actions">');
     if (req.status === "PENDING_APPROVAL" && !mine) {
       parts.push('<button type="button" class="xp-pill xp-pill--compact" data-approve-refund="' + escapeHtml(req.id) + '">审批（第二人）</button>');
@@ -963,9 +968,9 @@ export function renderConsoleHtml(ctx = {}) {
         <p>筛选后共 ${allOrders.length + statement.orphans.length} 笔，待核实 ${statement.unresolved} 笔。金额单位为微桃，跨月退还计入原订单月。</p>
         <p>报价合计 ${totals.quoted} · 凭据确认已收 ${totals.received} · 待扣 ${totals.pending} · 欠款 ${totals.due} · 凭据确认已退 ${totals.returned}</p>
         <p>金额缺失或无效的记录不计入合计。上方审批队列与下方外部汇总不随此筛选变化。</p>`}` : "";
-    const activeRequests = refundRequests
-      .filter((r) => r.status !== "REFUNDED")
-      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    const requests = [...refundRequests].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    const activeRequests = requests.filter(r => r.status !== "REFUNDED");
+    const completedRequests = canViewAudit ? requests.filter(r => r.status === "REFUNDED") : [];
     const pendingReqOrderIds = new Set(
       refundRequests
         .filter((r) => ["PENDING_APPROVAL", "APPROVED", "EXECUTING", "RESULT_UNKNOWN"].includes(r.status))
@@ -977,7 +982,7 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box xp-icon-box--peach" aria-hidden="true">🧾</div>
           <div class="xp-entity-title-col">
             <h2 class="xp-entity-title">退还申请（双人审批）(${activeRequests.length})</h2>
-            <p class="xp-entity-summary" style="margin-top: 2px;">发起申请后须由另一名财务管理员审批，再执行退还；执行结果真实同步 XPeach 主站。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">发起申请后须由另一名财务管理员审批，再执行退还。到账情况请核对钱包记录。</p>
           </div>
         </div>
         <div class="xp-row-list">
@@ -985,6 +990,9 @@ export function renderConsoleHtml(ctx = {}) {
             ? xpeachEmptyState({ icon: "🧾", title: "暂无进行中的退还申请" })
             : activeRequests.map(renderRefundRequestRow).join("")}
         </div>
+        ${completedRequests.length ? `
+          <h3 class="xp-entity-title">已退还申请（只读）</h3>
+          <div class="xp-row-list">${completedRequests.map(renderRefundRequestRow).join("")}</div>` : ""}
         ${legacyRefundOps.length > 0 ? `
           <div class="xp-entity-title-col" style="margin-top: 14px;">
             <h3 class="xp-entity-title" style="font-size: 15px;">历史遗留退还待人工核对 (${legacyRefundOps.length})</h3>
@@ -1020,7 +1028,7 @@ export function renderConsoleHtml(ctx = {}) {
                       ? { ...o, payment_state: "HELD_PENDING_REVIEW" } : o, {
                       isAdmin: true,
                       pendingRefund: pendingReqOrderIds.has(o.id)
-                    })
+                    }) + trail("reservation_order", o.id)
                   )
                   .join("")
           }
@@ -1028,36 +1036,6 @@ export function renderConsoleHtml(ctx = {}) {
       </section>
 
       ${renderFinanceMatrixCard()}`;
-  }
-
-  function renderAuditView() {
-    return `
-      <section class="xp-card" id="section-audit">
-        <div class="xp-entity-header" style="margin-bottom: 14px;">
-          <div class="xp-icon-box" aria-hidden="true">🛡️</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">安全与操作审计日志 (${auditEvents.length})</h2>
-              ${xpeachBadge("服务端已脱敏", "success")}
-            </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">按操作者、动作、资源或结果关键字检索全站审计事件。</p>
-          </div>
-        </div>
-        <div class="xp-search-bar" style="margin-bottom: 12px;">
-          <input class="input xp-search-input" id="audit-search" type="search" placeholder="搜索操作者、动作、资源或结果…" />
-        </div>
-        <div class="xp-row-list" id="audit-admin-list">
-          ${
-            auditEvents.length === 0
-              ? xpeachEmptyState({
-                  icon: "🛡️",
-                  title: "暂无审计事件",
-                  subtitle: "管理操作与系统事件将自动记录在此。"
-                })
-              : auditEvents.map((ev) => renderAdminAuditRow(ev)).join("")
-          }
-        </div>
-      </section>`;
   }
 
   function renderSchoolsView() {
@@ -1614,7 +1592,7 @@ export function renderConsoleHtml(ctx = {}) {
         : activeNav === "orders"
           ? renderOrdersAdminView()
           : activeNav === "audit"
-            ? renderAuditView()
+            ? canViewAudit && ctx.auditReport ? renderAuditView(ctx.auditReport) : "<p>当前账号没有审计查看权限。</p>"
             : activeNav === "schools"
               ? renderSchoolsView()
               : activeNav === "content"
@@ -1688,10 +1666,10 @@ export function renderConsoleHtml(ctx = {}) {
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                     <span>账单退还</span>
                   </a>` : ""}
-                  <a class="nav-item ${activeNav === "audit" ? "active" : ""}" href="/console/audit">
+                  ${canViewAudit ? `<a class="nav-item ${activeNav === "audit" ? "active" : ""}" href="/console/audit">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                     <span>审计日志</span>
-                  </a>
+                  </a>` : ""}
                   <a class="nav-item ${activeNav === "schools" ? "active" : ""}" href="/console/schools">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/></svg>
                     <span>学校服务</span>
@@ -1794,6 +1772,7 @@ export function renderConsoleHtml(ctx = {}) {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
               <span>账单</span>
             </a>` : ""}
+            ${canViewAudit ? `<a class="mobile-dock-item ${activeNav === "audit" ? "active" : ""}" href="/console/audit"><span>审计</span></a>` : ""}
             <a class="mobile-dock-item ${activeNav === "schools" ? "active" : ""}" href="/console/schools">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/></svg>
               <span>学校</span>
@@ -1900,7 +1879,10 @@ export function renderConsoleHtml(ctx = {}) {
             var currentKill = btn.getAttribute("data-current-kill") === "true";
             apiFetch("/api/v1/admin/schools/" + encodeURIComponent(schoolId) + "/kill-switch", {
               method: "POST",
-              body: JSON.stringify({ kill_switch: !currentKill })
+              body: JSON.stringify({
+                kill_switch: !currentKill,
+                reason: document.getElementById("school-change-reason").value
+              })
             })
               .then(function () {
                 showToast(!currentKill ? "已暂停该校预约服务" : "已恢复该校预约服务");
@@ -2011,7 +1993,7 @@ export function renderConsoleHtml(ctx = {}) {
                   rec === "SUCCEEDED"
                     ? "上游确认已退还，账单状态已同步。"
                     : rec === "NEVER_RECEIVED"
-                      ? "上游确认未收到该操作，可创建新的双人退还申请。"
+                      ? "上游确认未收到该操作，仍需核对退还申请条件，符合条件后再提交双人审批。"
                       : "查单无法确认结果，保持人工核对队列。"
                 );
                 setTimeout(function () { window.location.reload(); }, 800);
@@ -2026,30 +2008,31 @@ export function renderConsoleHtml(ctx = {}) {
         // Admin: jobs table state pills + text search
         var jobsSearchInput = document.getElementById("jobs-search");
         var activeJobStateFilter = "ALL";
-        var TERMINAL_JOB_STATES = [
-          "CONFIRMED",
-          "DELEGATION_STOPPED_SCHOOL_CONFIRMED",
-          "FAILED",
-          "CANCELLED",
-          "REVOKED",
-          "SCHOOL_CANCELLED",
-          "EXPIRED",
-          "SKIPPED_FINANCE",
-          "SKIPPED_AUTH"
-        ];
         function filterAdminJobs() {
           var q = jobsSearchInput ? jobsSearchInput.value.trim().toLowerCase() : "";
+          var visible = new Set();
+          var matching = 0;
           document.querySelectorAll("[data-job-row]").forEach(function (row) {
-            var st = row.getAttribute("data-job-state") || "";
-            var haystack = row.getAttribute("data-job-search") || "";
-            var stOk =
-              activeJobStateFilter === "ALL" ||
-              (activeJobStateFilter === "ACTIVE"
-                ? TERMINAL_JOB_STATES.indexOf(st) === -1
-                : st === activeJobStateFilter);
-            var qOk = !q || haystack.indexOf(q) !== -1;
-            row.style.display = stOk && qOk ? "" : "none";
+            var category = row.getAttribute("data-job-category");
+            var text = row.getAttribute("data-job-search") || "";
+            var matches = !q || text.includes(q);
+            if (matches) matching++;
+            var show = matches && (activeJobStateFilter === "ALL" || activeJobStateFilter === category);
+            row.style.display = show ? "" : "none";
+            if (show) visible.add(row.getAttribute("data-job-id"));
           });
+          var eventCount = 0;
+          document.querySelectorAll("[data-event-row]").forEach(function (row) {
+            var show = visible.has(row.getAttribute("data-event-job"));
+            row.style.display = show ? "" : "none";
+            if (show) eventCount++;
+          });
+          var jobsCount = document.getElementById("jobs-count");
+          var allCount = document.getElementById("jobs-all");
+          if (allCount) allCount.textContent = "全部 (" + matching + ")";
+          var eventsCount = document.getElementById("events-count");
+          if (jobsCount) jobsCount.textContent = "预约任务 (" + visible.size + ")" + (visible.size ? "" : " · 暂无匹配任务");
+          if (eventsCount) eventsCount.textContent = "调度事件 (" + eventCount + ")" + (eventCount ? "" : " · 暂无匹配事件");
         }
         if (jobsSearchInput) {
           jobsSearchInput.addEventListener("input", filterAdminJobs);
