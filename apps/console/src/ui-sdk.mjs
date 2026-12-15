@@ -6,6 +6,8 @@
  * ============================================================================
  */
 
+import { MICROPEACH_PER_PEACH } from "../../../packages/contracts/src/index.mjs";
+
 export function cleanDisplayText(val, fallback = "") {
   if (val === null || val === undefined) return fallback;
   const trimmed = String(val).trim();
@@ -372,7 +374,7 @@ export function xpeachCompetitionCard(comp, { isAdmin = false } = {}) {
     </article>`;
 }
 
-export function xpeachJobRowCard(job, plan = {}, { pricePeachText = "1" } = {}) {
+export function xpeachJobRowCard(job, plan = {}) {
   const j = job || {};
   const p = plan || {};
   const areaLabel = cleanDisplayText(p.area_name || p.area_code || j.area_name, "图书馆自习室");
@@ -423,7 +425,7 @@ export function xpeachJobRowCard(job, plan = {}, { pricePeachText = "1" } = {}) 
       ? xpeachBadge(
           j.billing_state === "PAYMENT_DUE"
             ? "抢座已成功 (待补扣 🍑)"
-            : `抢座已成功 (-${pricePeachText} 🍑)`,
+            : "学校已确认预约，结算请查看账单",
           "success"
         )
       : j.state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED"
@@ -541,21 +543,40 @@ export function xpeachParcelRowCard(parcel) {
     </article>`;
 }
 
-export function xpeachOrderRowCard(
-  order,
-  { isAdmin = false, pricingMicropeach = 10000, micropeachPerPeach = 10000, pendingRefund = false } = {}
-) {
+// 金额优先使用整型微桃。旧账单若缺价，不能用今天的报价补写历史。
+export function reservationAmount(micro) {
+  if (!Number.isSafeInteger(micro) || micro < 0) return "待核实";
+  const digits = String(micro).padStart(5, "0");
+  const fraction = digits.slice(-4).replace(/0+$/, "");
+  return digits.slice(0, -4) + (fraction ? "." + fraction : "");
+}
+
+export function orderPriceMicropeach(order) {
+  return order.price_micropeach ??
+    (Number.isFinite(order.price_peach) ? Math.round(order.price_peach * MICROPEACH_PER_PEACH) : null);
+}
+
+export function refundLabel(order) {
+  const refund = order.refund_amount_micropeach;
+  const price = orderPriceMicropeach(order);
+  if (!Number.isSafeInteger(refund) || refund <= 0 || !Number.isSafeInteger(price) || refund > price) {
+    return "退还金额待核实";
+  }
+  return "已退还 " + reservationAmount(refund) + " 🍑" + (refund < price ? "（部分退还）" : "");
+}
+
+export function xpeachOrderRowCard(order, { isAdmin = false, pendingRefund = false } = {}) {
   const o = order || {};
   const shortId = String(o.id || "").slice(0, 12);
-  const peachAmt = Number(
-    o.price_peach ?? (o.price_micropeach || pricingMicropeach) / micropeachPerPeach
-  ).toFixed(2);
-  const stBadge =
-    o.payment_state === "PAID"
-      ? xpeachBadge(isAdmin ? "已扣费" : "已从 XPeach 扣除", "success")
-      : o.payment_state === "REFUNDED"
-        ? xpeachBadge(isAdmin ? "已退还 🍑" : "已退还 🍑 至 XPeach", "neutral")
-        : xpeachBadge("待结算", "warning");
+  const peachAmt = reservationAmount(orderPriceMicropeach(o));
+  const stBadge = {
+    PAID: xpeachBadge(isAdmin ? "已扣费" : "已从 XPeach 扣除", "success"),
+    REFUNDED: xpeachBadge(refundLabel(o), "neutral"),
+    PAYMENT_DUE: xpeachBadge("欠费待补扣", "warning"),
+    DEBIT_PENDING: xpeachBadge("待扣费", "warning"),
+    HELD_PENDING_REVIEW: xpeachBadge("暂停结算，待核实", "warning"),
+    NOT_REQUIRED: xpeachBadge("无需扣费", "neutral")
+  }[o.payment_state] || xpeachBadge("结算状态待核实", "warning");
   const timeText = cleanDisplayText((o.paid_at || o.created_at || "").replace("T", " ").slice(0, 19), "-");
 
   return `
@@ -565,7 +586,7 @@ export function xpeachOrderRowCard(
         <div class="xp-entity-title-col">
           <div class="xp-badge-flow">
             <span class="xp-row-card-title">图书馆座位自动预约</span>
-            <span class="xp-meta-highlight">🍑 ${escapeHtml(peachAmt)}</span>
+            <span class="xp-meta-highlight">原价 🍑 ${escapeHtml(peachAmt)}</span>
             ${stBadge}
           </div>
           <div class="xp-row-card-meta">

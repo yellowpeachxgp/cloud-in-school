@@ -8,6 +8,11 @@ import {
   validateManualExecution
 } from "../../../../packages/reservations/src/index.mjs";
 
+// 已消费的报价在建单事务中删除。只为仍在未消费集合的过期报价留下不可复用的核对摘要。
+function unusedQuoteKey(userId, quoteId) {
+  return "expired-quote|" + crypto.createHash("sha256").update(JSON.stringify([userId, quoteId])).digest("base64url");
+}
+
 export function createReservationsRoutes(ctx) {
   const {
     store,
@@ -19,9 +24,34 @@ export function createReservationsRoutes(ctx) {
   const PRICE_QUOTE_TTL_MS = 10 * 60 * 1000;
 
   return [
-  route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth }) => {
+  route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth, headers, nowMs }) => {
+    reservationEngine.assertUserReservationsPersisted(auth.cloudUserId);
     const plans = store.recordsForUser("reservationPlans", auth.cloudUserId);
-    return { status: 200, code: "RESERVATION_PLANS_LISTED", data: { plans } };
+    const result = { status: 200, code: "RESERVATION_PLANS_LISTED", data: { plans } };
+    // 原键只定位本人已经提交的回执，不消费报价、不创建或重放任务。
+    const key = headers?.["idempotency-key"] || headers?.["Idempotency-Key"];
+    if (typeof key === "string" && /^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) {
+      store.assertStorageWritable?.();
+      const cached = store.idempotencyRecords.get(`createReservationPlan|${auth.cloudUserId}|${key}`);
+      const receipt = cached?.data;
+      const quoteId = key.slice("web-plan-".length);
+      const unused = store.priceQuotes.get(quoteId);
+      const expired = unused
+        ? unused.quote_id === quoteId && unused.cloud_user_id === auth.cloudUserId && Date.parse(unused.expires_at) <= nowMs
+        : store.idempotencyRecords.get(unusedQuoteKey(auth.cloudUserId, quoteId))?.expired_unused === true;
+      if (!cached && expired && !plans.some(p => p.accepted_quote_id === quoteId)) {
+        result.meta = { expired_unused_quote_id: quoteId };
+      }
+      const plan = receipt && plans.find(p => p.id === receipt.plan_id);
+      const job = receipt && store.reservationJobs.get(receipt.job_id);
+      if (plan && job && plan.cloud_user_id === auth.cloudUserId && job.cloud_user_id === auth.cloudUserId &&
+          job.plan_id === plan.id && job.school_binding_id === plan.school_binding_id &&
+          job.auth_version === plan.auth_version && plan.acceptance_source === "SERVER_QUOTE" &&
+          key === "web-plan-" + plan.accepted_quote_id) {
+        result.meta = { reservation_receipt: { plan_id: plan.id, job_id: job.id } };
+      }
+    }
+    return result;
   }),
 
   route("GET", "/api/v1/reservation-quote", "getReservationQuote", "bearer", async ({ auth, nowMs }) => {
@@ -48,16 +78,28 @@ export function createReservationsRoutes(ctx) {
       )
       .digest("hex");
     store.priceQuotes = store.priceQuotes || new Map();
+    const retired = [];
     if (store.priceQuotes.size > 10_000) {
       for (const [k, q] of store.priceQuotes) {
-        if (Date.parse(q.expires_at) <= nowMs) store.priceQuotes.delete(k);
+        if (q.quote_id !== k || !q.cloud_user_id || !(Date.parse(q.expires_at) <= nowMs)) continue;
+        const marker = unusedQuoteKey(q.cloud_user_id, k);
+        if (store.idempotencyRecords.has(marker)) continue;
+        retired.push([k, q, marker]);
+        store.idempotencyRecords.set(marker, { expired_unused: true });
+        store.priceQuotes.delete(k);
       }
     }
     store.priceQuotes.set(quoteId, quote);
     try {
       store.flushSnapshotStrictSync?.();
     } catch (err) {
-      if (err.commitPublished === false) store.priceQuotes.delete(quoteId);
+      if (err.commitPublished === false) {
+        store.priceQuotes.delete(quoteId);
+        for (const [id, record, marker] of retired) {
+          store.priceQuotes.set(id, record);
+          store.idempotencyRecords.delete(marker);
+        }
+      }
       throw err;
     }
     return { status: 200, code: "RESERVATION_QUOTE_ISSUED", data: quote };
@@ -226,6 +268,7 @@ export function createReservationsRoutes(ctx) {
   ),
 
   route("GET", "/api/v1/reservation-jobs", "listReservationJobs", "bearer", async ({ auth }) => {
+    reservationEngine.assertUserReservationsPersisted(auth.cloudUserId);
     const jobs = store.recordsForUser("reservationJobs", auth.cloudUserId).map((j) => {
       store.syncJobDisplayStatus?.(j);
       return j;
@@ -244,6 +287,7 @@ export function createReservationsRoutes(ctx) {
       if (job.cloud_user_id !== auth.cloudUserId) {
         throw new ContractError("FORBIDDEN", "Cross-user reservation job access denied");
       }
+      reservationEngine.assertReservationEvidencePersisted(job);
       store.syncJobDisplayStatus?.(job);
       const parentPlan = job.plan_id ? store.reservationPlans.get(job.plan_id) : null;
       const events = store.eventsForJob(job.id);
@@ -341,6 +385,7 @@ export function createReservationsRoutes(ctx) {
       if (job.cloud_user_id !== auth.cloudUserId) {
         throw new ContractError("FORBIDDEN", "Cross-user evidence access denied");
       }
+      reservationEngine.assertReservationEvidencePersisted(job);
       store.syncJobDisplayStatus?.(job);
       const schoolRes = store.schoolReservations.get(job.id) || null;
       const attempts = store.attemptsForJob?.(job.id) || [];
@@ -356,8 +401,8 @@ export function createReservationsRoutes(ctx) {
           display_status: job.display_status,
           status_label: job.status_label,
           billing_state: job.billing_state,
-          school_reservation: schoolRes,
-          attempts
+          school_reservation: structuredClone(schoolRes),
+          attempts: structuredClone(attempts)
         }
       };
     }
@@ -435,7 +480,7 @@ export function createReservationsRoutes(ctx) {
         ) {
           if (preRes.job.state === "SKIPPED_FINANCE") {
             preRes.job.last_error_message =
-              "当前 XPeach 账户余额不足（云端抢座成功需 1 🍑），请先补充余额后再执行";
+              preRes.job.last_diagnostic_message || "账户余额不足，本次已跳过，请核对计划报价与余额";
           } else if (preRes.job.state === "SKIPPED_AUTH") {
             preRes.job.last_error_message = "校园学号登录凭据已失效，请重新验证绑定学号";
           }

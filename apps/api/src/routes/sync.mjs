@@ -30,6 +30,7 @@ export function createSyncRoutes(ctx) {
   }),
 
   route("POST", "/api/v1/sync/snapshot", "pushUserSyncSnapshot", "bearer", async ({ auth, body, nowMs }) => {
+    reservationEngine.assertUserReservationsPersisted(auth.cloudUserId);
     if (body && typeof body === "object") {
       const serverAuthVersion = Number(store.users.get(auth.cloudUserId)?.auth_version || 1);
       const hasHistoricalRevocationOrWithdrawal =

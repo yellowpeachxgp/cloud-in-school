@@ -1,4 +1,5 @@
 import { route } from "./route-table.mjs";
+import { FINANCE_WRITE_ROLES } from "../../../../packages/finance/src/index.mjs";
 import {
   ContractError,
   DEFAULT_RESERVATION_PRICE_MICROPEACH,
@@ -150,8 +151,8 @@ export function createAdminRoutes(ctx) {
     "reconcileAdminOrder",
     "bearer_rbac",
     async ({ auth, params, nowMs }) => {
-      store.requireRole(auth, ["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
-      const order = await financeService.executeDebitForOrder(params.orderId, nowMs);
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
+      const order = await financeService.executeDebitForOrder(params.orderId, nowMs, auth.cloudUserId);
       return { status: 200, code: "ADMIN_ORDER_RECONCILED", data: order };
     }
   ),
@@ -162,7 +163,7 @@ export function createAdminRoutes(ctx) {
     "refundAdminOrder",
     "bearer_rbac",
     async ({ auth, params, body, nowMs }) => {
-      store.requireRole(auth, ["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
       // Back-compat: a bare refund call now creates a dual-approval REQUEST and
       // returns 202. The refund only executes after a SECOND authenticated
       // admin approves it via /admin/refund-requests/{id}/approve + /execute.
@@ -185,7 +186,7 @@ export function createAdminRoutes(ctx) {
     "createRefundRequest",
     "bearer_rbac",
     async ({ auth, params, body, nowMs }) => {
-      store.requireRole(auth, ["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
       const req = await financeService.createRefundRequest(
         {
           orderId: params.orderId,
@@ -236,7 +237,7 @@ export function createAdminRoutes(ctx) {
     "reconcileLegacyRefund",
     "bearer_rbac",
     async ({ auth, params, nowMs }) => {
-      store.requireRole(auth, ["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
       const result = await financeService.reconcileLegacyRefundOperation(
         params.orderId,
         { actorRef: auth.cloudUserId },
@@ -253,7 +254,7 @@ export function createAdminRoutes(ctx) {
     "approveRefundRequest",
     "bearer_rbac",
     async ({ auth, params, nowMs }) => {
-      store.requireRole(auth, ["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
       // Approver identity comes from the authenticated session ONLY.
       const req = await financeService.approveRefundRequest(
         { requestId: params.requestId, approverRef: auth.cloudUserId },
@@ -269,7 +270,7 @@ export function createAdminRoutes(ctx) {
     "executeRefundRequest",
     "bearer_rbac",
     async ({ auth, params, nowMs }) => {
-      store.requireRole(auth, ["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
       const { request, order } = await financeService.executeRefundRequest(
         { requestId: params.requestId, actorRef: auth.cloudUserId },
         nowMs
@@ -341,15 +342,7 @@ export function createAdminRoutes(ctx) {
     "quickRefundAdminOrder",
     "bearer_admin",
     async ({ auth, params, body, nowMs }) => {
-      const isAdminUser =
-        auth.roles.includes("ADMIN") ||
-        auth.roles.includes("PLATFORM_OWNER") ||
-        auth.roles.includes("FINANCE") ||
-        auth.roles.includes("FINANCE_OPERATOR") ||
-        store.users.get(auth.cloudUserId)?.role === "admin";
-      if (!isAdminUser) {
-        throw new ContractError("FORBIDDEN", "Admin privileges required for quick refund");
-      }
+      store.requireRole(auth, FINANCE_WRITE_ROLES);
       const orderId = params.orderId;
       const targetOrder = store.reservationOrders.get(orderId);
       if (!targetOrder) {
