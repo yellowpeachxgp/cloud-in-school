@@ -431,8 +431,8 @@ function pluginCommitScenario(t) {
     body: { action: "DISABLE", scope: "global", reason } });
   const own = (current = app) => current.pluginBroker._findInstallation(user.id, id)?.installation;
   const center = (current = app) => renderPluginCenter(pluginCenterRows(current.store, current.pluginBroker, user.id));
-  function restart() {
-    clearTimeout(app.store._snapshotFlushTimer);
+  function restart(current = app) {
+    clearTimeout(current.store._snapshotFlushTimer);
     snapshotFs.crash();
     return open();
   }
@@ -723,4 +723,214 @@ test("J14 安装状态提交结果未核实时不提供确认标记，恢复后�
   assert.equal(recovered.status, 200);
   assert.equal(recovered.body.data.status, "DISABLED");
   assert.match(recovered.headers.etag, /^"[a-f0-9]{64}"$/);
+});
+
+const storagePermissions = ["ui.slot.render", "storage.scoped"];
+
+function storageFor(app, user, id, schoolId = "haut") {
+  const read = (cache, key = "座位", namespace = "偏好") =>
+    app.pluginBroker.getPluginStorage(user.id, id, key, { schoolId, namespace, cache });
+  const write = (cache, value, key = "座位", namespace = "偏好") =>
+    app.pluginBroker.putPluginStorage(user.id, id, key, value, { schoolId, namespace, cache });
+  function denied() {
+    for (const cache of [false, true]) {
+      assert.throws(() => read(cache), { code: "PLUGIN_PERMISSION_DENIED" });
+      assert.throws(() => write(cache, "禁止写入"), { code: "PLUGIN_PERMISSION_DENIED" });
+    }
+  }
+  return { read, write, denied };
+}
+
+test("J14 同权限升级和回退各自恢复该版本的偏好及缓存，卸载清除所有版本", async t => {
+  const { app, user, headers, id, change, install, own } = pluginCommitScenario(t);
+  const { read, write } = storageFor(app, user, id);
+  assert.equal((await install("1.0.0", storagePermissions)).status, 201);
+  const installationId = own().installation_id;
+  const value = { seat: "甲" };
+  const saved = write(false, value);
+  value.seat = "外部变化";
+  saved.value.seat = "修改回执";
+  read(false).value.seat = "修改副本";
+  assert.deepEqual(read(false).value, { seat: "甲" });
+  write(true, "旧缓存");
+  assert.equal((await install("1.1.0", storagePermissions)).body.data.active_version, "1.1.0");
+  assert.equal(own().installation_id, installationId);
+  for (const cache of [false, true]) assert.equal(read(cache), null);
+  write(false, { seat: "乙" });
+  write(true, "新缓存");
+  assert.equal((await change({ action: "ROLLBACK" })).body.data.active_version, "1.0.0");
+  assert.deepEqual(read(false).value, { seat: "甲" });
+  assert.equal(read(true).value, "旧缓存");
+  const update = await app.inject({ method: "POST", url: "/api/v1/plugins/install", headers,
+    body: { plugin_id: id, version: "1.1.0", school_id: "haut" } });
+  assert.equal(update.body.data.active_version, "1.1.0");
+  assert.deepEqual(read(false).value, { seat: "乙" });
+  assert.equal(read(true).value, "新缓存");
+  const cleanup = (await change({ action: "UNINSTALL" })).body.data.cleanup;
+  assert.equal(cleanup.storage_entries, 2);
+  assert.equal(cleanup.cache_entries, 2);
+  assert.deepEqual(app.pluginBroker.pluginDataCounts(installationId),
+    { permission_grants: 0, storage_entries: 0, cache_entries: 0 });
+  assert.equal(read(false), null);
+});
+
+test("J14 新增存储须先复核，暂停、撤权、回退收权后存储与缓存同步停用", async t => {
+  const { app, user, headers, id, change, install, own } = pluginCommitScenario(t);
+  const { read, write, denied } = storageFor(app, user, id);
+  const confirm = async () => {
+    const status = await app.inject({ method: "GET", url: "/api/v1/plugins/" + id + "/installation?school_id=haut", headers });
+    assert.equal(status.status, 200);
+    assert.equal((await change({ action: "ENABLE", school_id: "haut" }, { "If-Match": status.headers.etag })).status, 200);
+  };
+  assert.equal((await install()).status, 201);
+  denied();
+  assert.equal((await install("1.1.0", storagePermissions)).body.data.status, "PENDING_PERMISSION_REVIEW");
+  denied();
+  await confirm();
+  write(false, "已确认");
+  write(true, "已加载");
+  assert.equal((await change({ action: "DISABLE" })).status, 200);
+  denied();
+  await confirm();
+  assert.equal(read(false).value, "已确认");
+  const grant = app.store.pluginPermissionGrants.get(own().installation_id + ":storage.scoped");
+  grant.revoked_at = new Date().toISOString();
+  denied();
+  grant.revoked_at = null;
+  assert.equal((await change({ action: "ROLLBACK" })).body.data.active_version, "1.0.0");
+  denied();
+  const reselect = await app.inject({ method: "POST", url: "/api/v1/plugins/install", headers,
+    body: { plugin_id: id, version: "1.1.0", school_id: "haut" } });
+  assert.deepEqual(reselect.body.data.pending_permissions, ["storage.scoped"]);
+  denied();
+  await confirm();
+  assert.equal(read(true).value, "已加载");
+  assert.equal((await change({ action: "REVOKE_PERMISSION", permission: "storage.scoped" })).status, 200);
+  denied();
+});
+
+test("J14 不同账号、学校及带分隔符的命名空间独立，删除账号保留另一人的数据", async t => {
+  const { app, user, headers, id, install } = pluginCommitScenario(t);
+  const other = createUserSession(app, "independent-member");
+  assert.equal((await install("1.0.0", storagePermissions)).status, 201);
+  const primary = storageFor(app, user, id);
+  primary.write(false, "原偏好", "乙:丙", "甲");
+  primary.write(false, "其他偏好", "丙", "甲:乙");
+  assert.equal(primary.read(false, "乙:丙", "甲").value, "原偏好");
+  assert.equal(primary.read(false, "丙", "甲:乙").value, "其他偏好");
+  primary.write(false, "本校");
+  primary.write(true, "本校缓存");
+  for (const [who, school] of [[{ user, headers }, "other"], [other, "haut"]]) {
+    const response = await app.inject({ method: "POST", url: "/api/v1/plugins/install", headers: who.headers,
+      body: { plugin_id: id, version: "1.0.0", school_id: school } });
+    assert.equal(response.status, 201);
+    const scoped = storageFor(app, who.user, id, school);
+    assert.equal(scoped.read(false), null);
+    assert.equal(scoped.read(true), null);
+    scoped.write(false, "独立偏好");
+    scoped.write(true, "独立缓存");
+  }
+  assert.equal(primary.read(false).value, "本校");
+  assert.equal(primary.read(true).value, "本校缓存");
+  const purged = app.store.purgeUserPluginData(user.id);
+  assert.equal(purged.removed_installations, 2);
+  assert.equal(purged.removed_storage_entries, 4);
+  assert.equal(purged.removed_cache_entries, 2);
+  assert.equal(primary.read(false), null);
+  assert.equal(storageFor(app, user, id, "other").read(true), null);
+  assert.equal(storageFor(app, other.user, id).read(false).value, "独立偏好");
+  assert.equal(storageFor(app, other.user, id).read(true).value, "独立缓存");
+});
+
+test("J14 旧快照在首次恢复时绑定生效版，先确认升级再读不会把旧数据带入新版", async t => {
+  const { app, user, id, headers, url, install, restart, own } = pluginCommitScenario(t);
+  assert.equal((await install("1.0.0", storagePermissions)).status, 201);
+  const first = storageFor(app, user, id);
+  first.write(false, "旧偏好");
+  first.write(true, "旧缓存");
+  assert.equal((await install("1.1.0", [...storagePermissions, "network.request"])).body.data.status,
+    "PENDING_PERMISSION_REVIEW");
+  const installationId = own().installation_id;
+  const oldKey = installationId + ":偏好:座位";
+  for (const target of [app.store.pluginStorageEntries, app.store.pluginCacheEntries]) {
+    const [[key, row]] = target;
+    target.delete(key);
+    delete row.plugin_version;
+    target.set(oldKey, row);
+  }
+  app.store.flushSnapshotStrictSync();
+  const restored = restart();
+  for (const target of [restored.store.pluginStorageEntries, restored.store.pluginCacheEntries]) {
+    assert.equal(target.size, 1);
+    assert.equal(target.has(oldKey), false);
+    assert.equal([...target.values()][0].plugin_version, "1.0.0");
+  }
+  const second = restart(restored);
+  assert.equal(second.store.pluginStorageEntries.has(oldKey), false);
+  const state = await second.inject({ method: "GET", url: "/api/v1/plugins/" + id + "/installation?school_id=haut", headers });
+  assert.equal(state.body.data.active_version, "1.0.0");
+  assert.equal(state.body.data.pending_version, "1.1.0");
+  const confirm = await second.inject({ method: "POST", url, headers: { ...headers, "If-Match": state.headers.etag },
+    body: { action: "ENABLE", school_id: "haut" } });
+  assert.equal(confirm.body.data.active_version, "1.1.0");
+  const current = storageFor(second, user, id);
+  assert.equal(current.read(false), null);
+  assert.equal(current.read(true), null);
+  current.write(false, "新偏好");
+  current.write(true, "新缓存");
+  const third = restart(second);
+  const recovered = storageFor(third, user, id);
+  assert.equal(recovered.read(false).value, "新偏好");
+  assert.equal(recovered.read(true).value, "新缓存");
+  const rollback = await third.inject({ method: "POST", url, headers, body: { action: "ROLLBACK", school_id: "haut" } });
+  assert.equal(rollback.body.data.active_version, "1.0.0");
+  assert.equal(recovered.read(false).value, "旧偏好");
+  assert.equal(recovered.read(true).value, "旧缓存");
+  const cleanup = third.store.purgeUserPluginData(user.id);
+  assert.equal(cleanup.removed_storage_entries, 2);
+  assert.equal(cleanup.removed_cache_entries, 2);
+  assert.deepEqual(third.pluginBroker.pluginDataCounts(installationId),
+    { permission_grants: 0, storage_entries: 0, cache_entries: 0 });
+});
+
+test("J14 权限复核中继续用旧版，缩权后回退也不自动恢复已收回的存储授权", async t => {
+  const { app, user, id, install, change, restart } = pluginCommitScenario(t);
+  const { read, write, denied } = storageFor(app, user, id);
+  assert.equal((await install("1.0.0", storagePermissions)).status, 201);
+  write(false, "原有数据");
+  const pending = await install("1.1.0", ["ui.slot.render", "network.request"]);
+  assert.equal(pending.body.data.status, "PENDING_PERMISSION_REVIEW");
+  assert.equal(read(false).value, "原有数据");
+  assert.equal(write(true, "待复核缓存").plugin_version, "1.0.0");
+  const updated = await change({ action: "ENABLE" }, { "If-Match": pending.headers.etag });
+  assert.equal(updated.body.data.active_version, "1.1.0");
+  denied();
+  const rollback = await change({ action: "ROLLBACK" });
+  assert.equal(rollback.body.data.active_version, "1.0.0");
+  assert.deepEqual(rollback.body.data.granted_permissions, ["ui.slot.render"]);
+  denied();
+  storageFor(restart(), user, id).denied();
+});
+
+test("J14 偏好与缓存保存失败时恢复旧值，发布后结果未决须先恢复快照", async t => {
+  const { app, user, id, install, restart } = pluginCommitScenario(t);
+  assert.equal((await install("1.0.0", storagePermissions)).status, 201);
+  const { read, write } = storageFor(app, user, id);
+  write(false, "原偏好");
+  write(true, "原缓存");
+  app.store._persistFaultInject = "tmp_open";
+  for (const cache of [false, true]) {
+    assert.throws(() => write(cache, "未提交"), { code: "STORAGE_PERSISTENCE_FAILED" });
+  }
+  app.store._persistFaultInject = null;
+  assert.equal(read(false).value, "原偏好");
+  assert.equal(read(true).value, "原缓存");
+  app.store._persistFaultInject = "verify_content";
+  assert.throws(() => write(false, "已发布"), { code: "STORAGE_COMMIT_UNKNOWN" });
+  assert.throws(() => read(false), { code: "STORAGE_COMMIT_UNKNOWN" });
+  assert.throws(() => write(true, "等待恢复"), { code: "STORAGE_COMMIT_UNKNOWN" });
+  app.store._persistFaultInject = null;
+  const recovered = storageFor(restart(), user, id);
+  assert.equal(recovered.read(false).value, "已发布");
+  assert.equal(recovered.read(true).value, "原缓存");
 });

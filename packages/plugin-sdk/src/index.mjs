@@ -280,8 +280,9 @@ function permissionGrantKey(installationId, permission) {
   return String(installationId) + ":" + String(permission);
 }
 
-function scopedEntryKey(installationId, namespace, key) {
-  return String(installationId) + ":" + String(namespace || "default") + ":" + String(key);
+function scopedEntryKey(installationId, version, namespace, key) {
+  // 各字段独立编码，命名空间和数据键中的冒号不能改变分区。
+  return JSON.stringify([installationId, version, String(namespace || "default"), String(key)]);
 }
 
 function normalizeArtifactMapForPersistence(artifactMap = {}) {
@@ -593,6 +594,7 @@ export class PluginRegistryAndBroker {
 
     this._migrateLegacyInstallations();
     this._rebuildRegistryIndexes();
+    this._migrateLegacyStorage();
   }
 
   _persist() {
@@ -747,6 +749,38 @@ export class PluginRegistryAndBroker {
       }
     }
     if (mutated) this._persist();
+  }
+
+  _migrateLegacyStorage() {
+    // 无版本的旧快照只在恢复时归属当时生效的版本，不能在首次读取时猜测归属。
+    const active = new Map();
+    for (const inst of this.userInstallations.values()) {
+      if (!inst?.installation_id) continue;
+      // 归属不唯一的旧记录保留原件，不开放给任何版本。
+      active.set(inst.installation_id, active.has(inst.installation_id) ? null : inst.active_version);
+    }
+    const changes = [];
+    for (const target of [this.pluginStorageEntries, this.pluginCacheEntries]) {
+      for (const [oldKey, row] of target) {
+        if (!row || row.plugin_version != null || row.key == null) continue;
+        const version = active.get(row.installation_id);
+        if (!version || oldKey !== row.installation_id + ":" + (row.namespace || "default") + ":" + row.key) continue;
+        const key = scopedEntryKey(row.installation_id, version, row.namespace, row.key);
+        changes.push({ target, oldKey, key, row: { ...row, plugin_version: version } });
+      }
+    }
+    if (!changes.length) return;
+    this._commitPluginChange(() => {
+      for (const { target, oldKey, key, row } of changes) {
+        // 混合快照以已分区记录为准。冲突的旧原件保留版本标记，后续重启不再归到其他版本。
+        if (target.has(key)) {
+          this._writePluginRow(target, oldKey, row);
+          continue;
+        }
+        this._writePluginRow(target, key, row);
+        this._writePluginRow(target, oldKey);
+      }
+    });
   }
 
   _rebuildRegistryIndexes() {
@@ -1710,39 +1744,59 @@ export class PluginRegistryAndBroker {
     return descriptors;
   }
 
-  putPluginStorage(userId, pluginId, key, value, { schoolId = null, namespace = "default", cache = false } = {}) {
+  _storageInstallation(userId, pluginId, schoolId) {
     this._assertPluginAvailable(pluginId);
-    const found = this._findInstallation(userId, pluginId, schoolId);
-    if (!found) throw new ContractError("NOT_FOUND", "Plugin is not installed in this scope");
-    const installation = found.installation;
-    if (!cache && !(installation.granted_permissions || []).includes("storage.scoped")) {
-      throw new ContractError(
-        "PLUGIN_PERMISSION_DENIED",
-        "Plugin lacks storage.scoped permission"
-      );
+    const inst = this._findInstallation(userId, pluginId, schoolId)?.installation;
+    if (!inst || ownerIdOfInstallation(inst) !== userId || inst.plugin_id !== pluginId ||
+        (schoolId && inst.school_id !== normalizeSchoolId(schoolId))) return null;
+    const permission = "storage.scoped";
+    const grant = this.pluginPermissionGrants.get(permissionGrantKey(inst.installation_id, permission));
+    if (!isOperationallyEnabled(inst) || !inst.granted_permissions?.includes(permission) ||
+        !grant || grant.installation_id !== inst.installation_id || grant.permission !== permission || grant.revoked_at) {
+      throw new ContractError("PLUGIN_PERMISSION_DENIED", "当前安装未启用或存储权限未获授权");
     }
+    // 升级待确认时只使用旧版的签名清单与授权。缓存和持久数据遵循同一规则。
+    const packageKey = pluginPackageKey(pluginId, inst.active_version);
+    const pkg = this.packages.get(packageKey);
+    if (!pkg) throw new ContractError("NOT_FOUND", "找不到生效版本的扩展包");
+    const manifest = this._verifyStoredPackageIntegrityOrQuarantine(pkg, { packageKey, source: "storage" });
+    if (manifest.plugin_id !== pluginId || manifest.version !== inst.active_version ||
+        !manifest.permissions?.includes(permission)) {
+      throw new ContractError("PLUGIN_PERMISSION_DENIED", "生效版本未声明存储权限");
+    }
+    return inst;
+  }
+
+  putPluginStorage(userId, pluginId, key, value, { schoolId = null, namespace = "default", cache = false } = {}) {
+    const inst = this._storageInstallation(userId, pluginId, schoolId);
+    if (!inst) throw new ContractError("NOT_FOUND", "该学校下未安装此扩展");
     const target = cache ? this.pluginCacheEntries : this.pluginStorageEntries;
-    const rowKey = scopedEntryKey(installation.installation_id, namespace, key);
-    const nowIso = new Date().toISOString();
-    target.set(rowKey, {
-      id: crypto.randomUUID(),
-      installation_id: installation.installation_id,
-      namespace,
+    const rowKey = scopedEntryKey(inst.installation_id, inst.active_version, namespace, key);
+    const existing = target.get(rowKey);
+    const now = new Date().toISOString();
+    const row = {
+      id: existing?.id || crypto.randomUUID(),
+      installation_id: inst.installation_id,
+      plugin_version: inst.active_version,
+      namespace: String(namespace || "default"),
       key: String(key),
-      value,
-      created_at: target.get(rowKey)?.created_at || nowIso,
-      updated_at: nowIso
+      value: structuredClone(value),
+      created_at: existing?.created_at || now,
+      updated_at: now
+    };
+    return this._commitPluginChange(() => {
+      this._writePluginRow(target, rowKey, row);
+      return structuredClone(row);
     });
-    this._persist();
-    return target.get(rowKey);
   }
 
   getPluginStorage(userId, pluginId, key, { schoolId = null, namespace = "default", cache = false } = {}) {
-    this._assertPluginAvailable(pluginId);
-    const found = this._findInstallation(userId, pluginId, schoolId);
-    if (!found) return null;
+    const inst = this._storageInstallation(userId, pluginId, schoolId);
+    if (!inst) return null;
     const target = cache ? this.pluginCacheEntries : this.pluginStorageEntries;
-    return target.get(scopedEntryKey(found.installation.installation_id, namespace, key)) || null;
+    const row = target.get(scopedEntryKey(inst.installation_id, inst.active_version, namespace, key));
+    if (!row || row.installation_id !== inst.installation_id || row.plugin_version !== inst.active_version) return null;
+    return structuredClone(row);
   }
 
   pluginDataCounts(installationId) {
