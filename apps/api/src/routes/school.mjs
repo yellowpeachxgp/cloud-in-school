@@ -101,6 +101,8 @@ export function createSchoolRoutes(ctx) {
         student_no: b.student_no || b.student_no_masked || "",
         student_no_masked: b.student_no_masked,
         status: b.status,
+        auth_version: b.auth_version ?? 1,
+        consent_id: b.consent_id ?? null,
         created_at: b.created_at,
         revoked_at: b.revoked_at
       }));

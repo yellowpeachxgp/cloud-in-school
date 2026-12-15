@@ -762,7 +762,15 @@ paths:
       tags: [reservations]
       security:
         - bearerAuth: []
-      summary: List user's Cloud reservation plans
+      summary: 查询本人的云端预约计划
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: 网页原建单键。仅在本人计划、任务与报价一致时附带回执，缺失回执不代表建单失败。
+          schema:
+            type: string
+            pattern: '^web-plan-q_[a-zA-Z0-9_-]{1,64}$'
       responses:
         '200':
           description: Reservation plans
@@ -772,6 +780,12 @@ paths:
                 $ref: '#/components/schemas/ReservationPlanListEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
     post:
       operationId: createReservationPlan
       tags: [reservations]
@@ -889,6 +903,12 @@ paths:
                 $ref: '#/components/schemas/ReservationJobListEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-jobs/{jobId}:
     get:
       operationId: getReservationJob
@@ -911,6 +931,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-jobs/{jobId}/cancel:
     post:
       operationId: cancelReservationJob
@@ -957,6 +983,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/pricing/library-booking:
     get:
       operationId: getLibraryBookingPricing
@@ -4574,6 +4606,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 存储写入失败或结果待核。保留原订单和事件键，先核对原记录。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/audit-events:
     get:
       operationId: listAdminAuditEvents
@@ -4640,6 +4678,12 @@ paths:
       responses:
         '200':
           description: Unified sync snapshot
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
     post:
       operationId: pushUserSyncSnapshot
       tags: [identity]
@@ -4649,6 +4693,12 @@ paths:
       responses:
         '200':
           description: Unified sync snapshot after push
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/orders/{orderId}/quick-refund:
     post:
       operationId: quickRefundAdminOrder
@@ -4676,6 +4726,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RefundRequestEnvelope'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-jobs/{jobId}/execute-now:
     post:
       operationId: executeReservationJobNow
@@ -4700,6 +4756,12 @@ paths:
       responses:
         '200':
           description: Seat reservation released
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/school-bindings/bind-live:
     post:
       operationId: bindLiveSchoolAccount
@@ -4890,6 +4952,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: STORAGE_PERSISTENCE_FAILED 表示本次未提交，STORAGE_COMMIT_UNKNOWN 表示持久性待核实。保留原申请和事件键，恢复后先回读，禁止另建申请重复退款。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/refund-requests:
     get:
       operationId: listRefundRequests
@@ -4931,6 +4999,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: STORAGE_PERSISTENCE_FAILED 表示本次未提交，STORAGE_COMMIT_UNKNOWN 表示持久性待核实。保留原申请和事件键，恢复后先回读，禁止另建申请重复退款。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/refund-requests/{requestId}/execute:
     post:
       operationId: executeRefundRequest
@@ -4952,10 +5026,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RefundExecutionEnvelope'
+        '202':
+          description: PAYMENT_RECONCILING，ok 为 false。资金结果仍待对账，仅允许按原申请的事件键核实。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: STORAGE_PERSISTENCE_FAILED 表示本次未提交，STORAGE_COMMIT_UNKNOWN 表示持久性待核实。保留原申请和事件键，恢复后先回读，禁止另建申请重复退款。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/credential-integrity:
     get:
       operationId: auditCredentialIntegrity
@@ -5003,6 +5089,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 存储写入失败或结果待核。保留原订单和事件键，先核对原记录。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-quote:
     get:
       operationId: getReservationQuote
@@ -7431,9 +7523,20 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [orders]
+          properties:
+            orders:
+              type: array
+              items:
+                type: object
+                properties:
+                  price_micropeach:
+                    type: integer
+                    minimum: 0
+                  refund_amount_micropeach:
+                    type: [integer, 'null']
+                    description: 已核实的实际退还金额。未核实的历史记录为 null，不以原价代替。
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     OrderEnvelope:
@@ -7496,9 +7599,13 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [consents]
+          properties:
+            consents:
+              type: array
+              items:
+                type: object
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     DataExportEnvelope:
@@ -7633,9 +7740,34 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [bindings]
+          properties:
+            bindings:
+              type: array
+              items:
+                type: object
+                required: [id, school_id, status, auth_version, consent_id]
+                properties:
+                  id:
+                    type: string
+                  school_id:
+                    type: string
+                  status:
+                    type: string
+                  auth_version:
+                    type: integer
+                    minimum: 1
+                  consent_id:
+                    type: [string, 'null']
+                  student_no:
+                    type: string
+                  student_no_masked:
+                    type: [string, 'null']
+                  created_at:
+                    type: string
+                  revoked_at:
+                    type: [string, 'null']
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     CreateReservationPlanRequest:
@@ -7807,11 +7939,32 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [plans]
+          properties:
+            plans:
+              type: array
+              items:
+                type: object
         meta:
-          $ref: '#/components/schemas/ResponseMeta'
+          type: object
+          required: [request_id, api_version]
+          properties:
+            request_id:
+              type: string
+            api_version:
+              type: string
+            expired_unused_quote_id:
+              type: string
+              description: 仅当本人报价已过期、未消费且没有对应计划和幂等回执时返回。不能据此自动提交。
+            reservation_receipt:
+              type: object
+              required: [plan_id, job_id]
+              properties:
+                plan_id:
+                  type: string
+                job_id:
+                  type: string
     ReservationJobEnvelope:
       type: object
       required: [ok, code, request_id, data, meta]
@@ -7837,9 +7990,13 @@ components:
         request_id:
           type: string
         data:
-          type: array
-          items:
-            type: object
+          type: object
+          required: [jobs]
+          properties:
+            jobs:
+              type: array
+              items:
+                type: object
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     ReservationEvidenceEnvelope:

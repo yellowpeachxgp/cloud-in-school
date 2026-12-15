@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# cis-gate integration wrapper. Runtime-only sensitive literals are gathered in
-# the process environment or from the executing account/host; they are exported
-# through CIS_SECRET_SCAN_EXTRA_LITERALS rather than exposed as command-line argv.
+# 仅通过环境变量传递运行时采集的登录名和主机名，避免将其写入命令行参数。
 set -euo pipefail
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -22,7 +20,9 @@ $value"
 
 if env | grep -q '^CIS_CAMPUS_ROOT='; then
   if command -v id >/dev/null 2>&1; then
-    append_extra_literal "$(id -un 2>/dev/null || true)"
+    # 只有自动登录名适用逐处核对的业务词规则，显式字面量始终独立检查。
+    CIS_SCAN_LOCAL_LOGIN=$(id -un 2>/dev/null || true)
+    export CIS_SCAN_LOCAL_LOGIN
   fi
   append_extra_literal "$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
 fi
