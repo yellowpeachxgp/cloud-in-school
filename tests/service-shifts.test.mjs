@@ -321,6 +321,110 @@ test("J23 忙闲只提示本人，驳回请假保留名额，代班须对方接�
   assert.equal((await get(b, first)).registrations[0].status, "ENROLLED");
 });
 
+async function leaveApproved(f) {
+  const { owner, a, lead, write, mutate, get } = f;
+  await mutate(owner, null, { action: "CONFIGURE", rules: { ...(await get(owner)).rules, days: [1, 3], credit_leave: true } });
+  const [x, y] = (await f.publish()).shifts.map(s => s.shift_id);
+  const registration_id = data(await write(a, first, { action: "JOIN", shift_id: x })).resource_id;
+  const request_id = data(await write(a, first, { action: "LEAVE", registration_id, reason })).resource_id;
+  await mutate(lead, first, { action: "REVIEW", request_id, approve: true, shift_id: x });
+  return { x, y, registration_id, request_id };
+}
+
+test("J23 请假获批不能重报、候补、代班或换回原班，其他班次与其他成员仍可报名", async t => {
+  const f = await fixture(t, true);
+  const { a, b, lead, owner, get, write, mutate, call } = f;
+  const { x, y, registration_id, request_id } = await leaveApproved(f);
+  const approved = await get(a, first);
+  assert.equal(approved.shifts[0].enrolled, 0);
+  assert.ok(approved.shifts[0].conflicts.includes("OVERLAP"));
+  assert.equal(approved.registrations[0].status, "ON_LEAVE");
+  const join = { action: "JOIN", shift_id: x };
+  assert.equal((await write(a, first, join)).status, 409);
+  assert.equal((await write(a, first, { action: "WITHDRAW", registration_id, reason })).status, 409);
+  assert.deepEqual(await get(a, first), approved);
+  const other = data(await write(b, first, join));
+  assert.equal(other.status, "ENROLLED");
+  assert.equal((await write(f.otherDevice(a), first, join)).status, 409);
+  assert.equal((await write(b, first, { action: "SUBSTITUTE", registration_id: other.resource_id,
+    partner_id: a.member, reason })).status, 409);
+  const different = data(await write(a, first, { action: "JOIN", shift_id: y }));
+  assert.equal(different.status, "ENROLLED");
+  for (const [actor, source, partner, target] of [[a, different, b, x], [b, other, a, y]]) {
+    assert.equal((await write(actor, first, { action: "SWAP", registration_id: source.resource_id,
+      partner_id: partner.member, target_shift_id: target, reason })).status, 409);
+  }
+  data(await write(a, first, { action: "WITHDRAW", registration_id: different.resource_id, reason }));
+  f.restart();
+  assert.equal((await write(a, first, join)).status, 409);
+  f.advance(first + "T19:05:00");
+  assert.equal((await write(a, first, { action: "REPORT", registration_id, claim: "PRESENT", reason })).status, 409);
+  await mutate(lead, first, { action: "ATTENDANCE", registration_id: other.resource_id, mark: "PRESENT" });
+  f.advance("2026-12-16T21:05:00");
+  await mutate(owner, first, { action: "CLOSE" });
+  const closed = await get(a, first);
+  assert.equal(closed.requests.find(r => r.request_id === request_id).status, "APPROVED");
+  assert.deepEqual(closed.statistics[0].records, [registration_id]);
+  assert.equal(closed.statistics[0].leave, 1);
+  assert.equal(closed.statistics[0].present, 0);
+  assert.equal(closed.statistics[0].credited, 1);
+  const report = data(await call(owner, "GET", f.root + "/" + first + "/export"));
+  assert.deepEqual(report.statistics.find(row => row.member_id === a.member), closed.statistics[0]);
+  assert.equal(report.statistics.find(row => row.member_id === b.member).present, 1);
+});
+
+test("J23 整周停排撤下已批假登记，保留申请和变更依据且全部计数归零", async t => {
+  const f = await fixture(t, true);
+  const { a, owner, get, mutate } = f;
+  const { registration_id, request_id } = await leaveApproved(f);
+  await mutate(owner, first, { action: "CANCEL_WEEK" });
+  f.restart();
+  const week = await get(a, first);
+  assert.equal(week.status, "CANCELLED");
+  assert.equal(week.registrations[0].status, "CANCELLED");
+  assert.equal(week.requests.find(r => r.request_id === request_id).status, "APPROVED");
+  const cancelled = week.history.find(e => e.resource_id === registration_id && e.action === "CANCEL_WEEK");
+  assert.equal(cancelled.before.status, "ON_LEAVE");
+  assert.equal(cancelled.before.mark, "LEAVE");
+  assert.equal(cancelled.after.status, "CANCELLED");
+  const empty = { member_id: a.member, expected: 0, present: 0, late: 0, leave: 0,
+    absent: 0, pending: 0, exempt: 0, credited: 0, records: [] };
+  assert.deepEqual(week.statistics, [empty]);
+  // 旧版停排仍留有请假行，读取时同样不能计入。
+  const [org] = f.app.store.shiftOrganizations.values();
+  Object.assign(org.weeks[0].registrations[0], { status: "ON_LEAVE", mark: "LEAVE" });
+  assert.deepEqual((await get(a, first)).statistics, [empty]);
+});
+
+test("J23 已有同班重复记录的旧快照按获批假单结算，保留原件和更正历史", async t => {
+  const f = await fixture(t, true);
+  const { a, owner, get, mutate, write } = f;
+  const { registration_id } = await leaveApproved(f);
+  const [org] = f.app.store.shiftOrganizations.values();
+  const week = org.weeks[0];
+  const duplicate = { ...week.registrations[0], registration_id: randomUUID(), status: "ENROLLED", mark: "PRESENT" };
+  week.registrations.push(duplicate);
+  f.app.store.flushSnapshotStrictSync();
+  f.restart();
+  f.advance("2026-12-16T21:05:00");
+  await mutate(owner, first, { action: "CLOSE" });
+  const old = await get(a, first);
+  assert.equal(old.registrations.length, 2);
+  assert.deepEqual(old.statistics[0].records, [registration_id]);
+  assert.equal(old.statistics[0].present, 0);
+  assert.equal(old.statistics[0].leave, 1);
+  assert.equal((await write(owner, first, { action: "CORRECT", registration_id: duplicate.registration_id,
+    expected_version: old.version, mark: "PRESENT", reason })).status, 409);
+  await mutate(owner, first, { action: "CORRECT", registration_id, mark: "PRESENT" });
+  f.restart();
+  const after = await get(a, first);
+  assert.equal(after.registrations.length, 2);
+  assert.equal(after.statistics[0].present, 1);
+  assert.equal(after.statistics[0].leave, 0);
+  assert.deepEqual(after.statistics[0].records, [registration_id]);
+  assert.ok(after.history.some(e => e.action === "CORRECT" && e.before.mark === "LEAVE" && e.after.mark === "PRESENT"));
+});
+
 test("J23 本人申报不等于考勤，补录与核对、周结更正、最小导出以当周规则为准", async t => {
   const f = await fixture(t, true);
   const { owner, lead, backup, a, b, c, write, mutate, get, call } = f;

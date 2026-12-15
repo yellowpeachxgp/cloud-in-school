@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { bad, conflict, defaults, denied, missing, rulesWithExemption } from "./input.mjs";
 import {
-  active, audit, change, checkPlace, clock, currentTerm, eligible, invalidate, leads, overlaps,
+  active, approvedLeave, audit, change, checkPlace, clock, currentTerm, eligible, invalidate, leads, overlaps,
   participants, pending, promote, reconcile, recordOf, register, related, resetApprovals,
   shiftDate, slotOf, stats, updateRequest
 } from "./model.mjs";
@@ -163,6 +163,8 @@ function attendance(ctx, week, row, body) {
   if (clock(week, slot) > ctx.now || !["ENROLLED", "ON_LEAVE"].includes(row.status)) {
     conflict("须在班次开始后按实际名单记录");
   }
+  const leave = approvedLeave(week, row.shift_id, row.member_id);
+  if (leave && row !== leave) conflict("同班已有生效记录，请核对原登记");
   if (body.action === "REPORT") {
     if (row.member_id !== ctx.actor) denied();
     if (row.status !== "ENROLLED") conflict("已请假，不能自行改写考勤");
@@ -197,8 +199,8 @@ function updateWeek(ctx, week, body) {
     }
     week.status = cancel ? "CANCELLED" : "CLOSED";
     for (const row of week.registrations) {
-      if ((cancel && active(row)) || row.status === "WAITLISTED") {
-        change(ctx, week, row, { status: "CANCELLED" }, action);
+      if ((cancel && (active(row) || row.status === "ON_LEAVE")) || row.status === "WAITLISTED") {
+        change(ctx, week, row, { status: "CANCELLED", mark: "PENDING" }, action);
         invalidate(ctx, week, row);
       }
     }

@@ -89,11 +89,16 @@ export function invalidate(ctx, week, row) {
   }
 }
 
+// 请假获批后释放容量，但本班已有生效记录。换班、代班与直接报名共用此判断。
+export const approvedLeave = (week, shiftId, member) => week.registrations.find(row =>
+  row.shift_id === shiftId && row.member_id === member && row.status === "ON_LEAVE");
+
 export function conflicts(week, slot, member, exclude) {
   const rows = week.registrations.filter(r => r.member_id === member && active(r) && r.registration_id !== exclude);
   const reasons = [];
   if (rows.length >= week.rules.weekly_limit) reasons.push("LIMIT");
-  if (rows.some(r => overlaps(slotOf(week, r.shift_id), slot))) reasons.push("OVERLAP");
+  if (approvedLeave(week, slot.shift_id, member) ||
+      rows.some(r => overlaps(slotOf(week, r.shift_id), slot))) reasons.push("OVERLAP");
   return reasons;
 }
 
@@ -157,9 +162,15 @@ export function reconcile(ctx, week, { advanceVersion = true } = {}) {
       resetApprovals(ctx, week, slot);
     }
     if (clock(week, slot) > ctx.now) {
+      // 旧版可能在获批后另建同班正选或候补。只在未开班时释放重复名额，不改写历史考勤。
+      const onLeave = new Set(week.registrations.filter(r => r.shift_id === slot.shift_id &&
+        r.status === "ON_LEAVE").map(r => r.member_id));
       for (const row of week.registrations) {
         if (row.shift_id !== slot.shift_id || !active(row)) continue;
-        if (!eligible(ctx, row.member_id) || !eligible(ctx, row.member_id, day)) {
+        if (onLeave.has(row.member_id)) {
+          change(ctx, week, row, { status: "CANCELLED" }, "VOID", "同班已有生效记录");
+          invalidate(ctx, week, row);
+        } else if (!eligible(ctx, row.member_id) || !eligible(ctx, row.member_id, day)) {
           change(ctx, week, row, { status: "DEPARTED" }, "DEPART", "成员已离任");
           invalidate(ctx, week, row);
         }
@@ -210,10 +221,17 @@ export function participants(ctx, week) {
 }
 
 export function stats(week, id) {
-  const rows = week.registrations.filter(r => r.member_id === id && ["ENROLLED", "ON_LEAVE"].includes(r.status));
   const result = { member_id: id, expected: week.status === "CANCELLED" ? 0 : week.rules.weekly_limit,
     present: 0, late: 0, leave: 0, absent: 0, pending: 0, exempt: 0, credited: 0, records: [] };
-  for (const r of rows) {
+  if (week.status === "CANCELLED") return result;
+  // 旧快照仍保留全部原件。每班只统计一条，以先获批的请假记录（含其封账更正）为准。
+  const byShift = new Map();
+  for (const row of week.registrations) {
+    if (row.member_id !== id || !["ENROLLED", "ON_LEAVE"].includes(row.status)) continue;
+    const previous = byShift.get(row.shift_id);
+    if (!previous || (row.status === "ON_LEAVE" && previous.status !== "ON_LEAVE")) byShift.set(row.shift_id, row);
+  }
+  for (const r of byShift.values()) {
     result.records.push(r.registration_id);
     const mark = r.verification === "DISPUTED" ? "PENDING" : r.mark;
     if (mark === "LATE") result.present++;
@@ -224,6 +242,6 @@ export function stats(week, id) {
     if (credit && (!r.substitute || week.rules.credit_substitute)) result.credited++;
   }
   result.credited = Math.min(result.expected, result.credited);
-  result.pending += Math.max(0, result.expected - rows.length);
+  result.pending += Math.max(0, result.expected - byShift.size);
   return result;
 }
