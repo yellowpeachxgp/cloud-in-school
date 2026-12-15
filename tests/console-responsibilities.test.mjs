@@ -76,7 +76,7 @@ function search(main, id, value) {
   dispatch(input, "input");
 }
 
-test("H05 overview、users 局部核对总览计数、接入用户行和最近记录入口", async () => {
+test("H05 总览只显示计数，普通管理员不能从总览读取账号行或进入支持页", async () => {
   const { app, admin, login } = consoleFixture();
   app.store.auditEvents.length = 0;
   const empty = (await admin.open("overview")).main;
@@ -92,10 +92,9 @@ test("H05 overview、users 局部核对总览计数、接入用户行和最近�
   assert.equal(metric(empty, "累计占座预约任务"), "0");
   assert.equal(metric(main, "累计占座预约任务"), "1");
   assert.equal(metric(main, "已接入 XPeach 用户"), "2");
-  const users = all(main, "article", "data-user-row");
-  assert.equal(users.length, 2);
-  assert.ok(users.some(row => row.text.includes("@h05-reader") && row.text.includes("ACTIVE") &&
-    row.text.includes(member.user.id.slice(0, 12))));
+  assert.equal(all(main, "article", "data-user-row").length, 0);
+  assert.equal(all(main, "a", "href", "/console/users").length, 0);
+  assert.ok(!main.text.includes("@h05-reader") && !main.text.includes(member.user.id.slice(0, 12)));
   assert.match(one(main, "a", "href", "/console/audit").text, /查看全部/);
 });
 
