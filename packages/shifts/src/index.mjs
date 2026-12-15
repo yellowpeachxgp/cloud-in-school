@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ContractError } from "../../contracts/src/index.mjs";
 import { bad, conflict, dateOnly, denied, missing, validateCommand } from "./input.mjs";
 import { clock, conflicts, context, eligible, leads, organization, participants, reconcile, related, shiftDate, stats } from "./model.mjs";
 import { apply, authorize } from "./workflow.mjs";
@@ -102,6 +103,10 @@ export class ShiftService {
   }
 
   handle({ auth, params, method, query, body, headers, nowMs }, exporting = false) {
+    // 共享鉴权也支持网页会话。排班只接受已验证的 Bearer，重放和导出同样检查。
+    if (auth?.auth_kind !== "DEVICE_BEARER") {
+      throw new ContractError("CLOUD_AUTH_REQUIRED", "排班需要有效的 Bearer 身份凭证");
+    }
     this.store.assertStorageWritable();
     if (query.size) bad("排班接口不接受查询参数");
     const group = this.community._requireActiveGroup(params.groupId);

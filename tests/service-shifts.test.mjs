@@ -420,3 +420,50 @@ test("J23 部长擦除后清除成员核对前后值中的旧理由，保留本�
     assert.ok(!JSON.stringify(exported).includes(oldReason));
   }
 });
+
+test("J23 五条正式排班路由仅接受有效 Bearer，网页会话不能读取、写入或重放", async t => {
+  const issued = local(first + "T18:00:00");
+  t.mock.method(Date, "now", () => issued);
+  const f = await fixture(t);
+  const { owner, a, call, root, get, write } = f;
+  const week = await f.publish();
+  const url = root + "/" + first;
+  const session = f.app.identity.issueDeviceSession(f.app.store.users.get(owner.id),
+    "隔离网页", null, 1, issued, "WEB_PORTAL");
+  const web = f.app.identity.signWebSessionCookie({
+    cloudUserId: owner.id, accessToken: session.access_token, refreshToken: session.refresh_token
+  });
+  const browser = { auth: { cookie: "dis_web_session=" + encodeURIComponent(web) } };
+  // 先证明同一网页会话可访问原有群页面，避免因无效会话而误判排班拦截成功。
+  assert.equal((await call(browser, "GET", f.base)).status, 200);
+  const once = key();
+  const join = { action: "JOIN", shift_id: week.shifts[0].shift_id };
+  const applied = data(await write(a, first, join, once));
+  const version = (await get(owner)).version;
+  const before = JSON.stringify([...f.app.store.shiftOrganizations]);
+  for (const caller of [browser, { auth: { ...browser.auth, authorization: "Bearer " + randomUUID() } }]) {
+    for (const [method, path, body] of [
+      ["GET", root], ["GET", url], ["GET", url + "/export"],
+      ["POST", root, { action: "CONFIGURE", expected_version: version, reason }],
+      ["POST", url, { action: "CANCEL_WEEK", expected_version: applied.version, reason }]
+    ]) {
+      const result = await call(caller, method, path, body);
+      assert.equal(result.status, 401, method + " " + path);
+      assert.equal(result.body.code, "CLOUD_AUTH_REQUIRED");
+      assert.equal(result.body.data, undefined);
+    }
+  }
+  const memberWeb = f.app.identity.issueDeviceSession(f.app.store.users.get(a.id), "隔离成员网页", null, 1, issued, "WEB_PORTAL");
+  const signed = f.app.identity.signWebSessionCookie({
+    cloudUserId: a.id, accessToken: memberWeb.access_token, refreshToken: memberWeb.refresh_token
+  });
+  const memberBrowser = { auth: { cookie: "dis_web_session=" + encodeURIComponent(signed) } };
+  assert.equal((await call(memberBrowser, "POST", url, join, once)).status, 401);
+  assert.equal((await write(a, first, join, once)).body.code, "REQUEST_DUPLICATE");
+  const mixed = { auth: { ...browser.auth, ...a.auth } };
+  const read = data(await call(mixed, "GET", url));
+  assert.equal(read.my_member_id, a.member);
+  assert.equal(read.manager, false);
+  assert.equal((await call(mixed, "GET", url + "/export")).status, 403);
+  assert.ok(JSON.stringify([...f.app.store.shiftOrganizations]) === before);
+});
