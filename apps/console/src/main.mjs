@@ -562,7 +562,7 @@ export function renderConsoleHtml(ctx = {}) {
     },
     orders: {
       title: "账单与退还",
-      subtitle: "全站 🍑 消费账单对账与一键退还。"
+      subtitle: "核对扣款与退还凭据，退还申请由另一名财务人员复核。"
     },
     audit: {
       title: "审计日志",
@@ -944,6 +944,20 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   function renderOrdersAdminView() {
+    const statement = ctx.statement;
+    const totals = statement?.totals;
+    const filters = statement ? `
+      <form action="/console/orders" method="get" class="xp-action-bar">
+        <label>创建月份（北京时间）<input class="input" type="month" name="month" value="${escapeHtml(statement.month)}"></label>
+        <label>任务号或订单号<input class="input" name="order" value="${escapeHtml(statement.keyword)}"></label>
+        <label><input type="checkbox" name="differences" value="1" ${statement.differences ? "checked" : ""}>只看待核实</label>
+        <button class="xp-pill xp-pill--active" type="submit">核对账单</button>
+        <a href="/console/orders">清除筛选</a>
+      </form>
+      ${statement.invalidMonth ? '<p role="alert">月份无效，请重新选择。</p>' : `
+        <p>筛选后共 ${allOrders.length + statement.orphans.length} 笔，待核实 ${statement.unresolved} 笔。金额单位为微桃，跨月退还计入原订单月。</p>
+        <p>报价合计 ${totals.quoted} · 凭据确认已收 ${totals.received} · 待扣 ${totals.pending} · 欠款 ${totals.due} · 凭据确认已退 ${totals.returned}</p>
+        <p>金额缺失或无效的记录不计入合计。上方审批队列与下方外部汇总不随此筛选变化。</p>`}` : "";
     const activeRequests = refundRequests
       .filter((r) => r.status !== "REFUNDED")
       .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
@@ -979,19 +993,26 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box xp-icon-box--peach" aria-hidden="true">🍑</div>
           <div class="xp-entity-title-col">
             <h2 class="xp-entity-title">全站消费账单对账</h2>
-            <p class="xp-entity-summary" style="margin-top: 2px;">每一笔扣费与退还均通过幂等密钥实时同步至 XPeach 主站用户钱包与跨站财务大盘；退还须双人审批。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">按本站订单与流水核对，有差异时请回查钱包记录。</p>
           </div>
         </div>
         <div class="xp-row-list">
+          ${filters}
+          ${(statement?.orphans || []).map(op => `<p class="xp-well">缺少原订单 · ${escapeHtml(op.id || "编号缺失")} · ${op.kind === "DEBIT" ? "扣款" : "退还"}流水 ${op.amount ?? "金额未知"} 微桃，按流水月列示，不计入合计。</p>`).join("")}
           ${
-            allOrders.length === 0
+            statement?.invalidMonth || (!allOrders.length && statement?.orphans.length) ? "" : allOrders.length === 0
               ? xpeachEmptyState({
                   icon: "🍑",
-                  title: "暂无全站 🍑 消费账单记录"
+                  title: statement?.month || statement?.keyword || statement?.differences ? "暂无符合条件的消费账单" : "暂无全站 🍑 消费账单记录"
                 })
               : allOrders
                   .map((o) =>
-                    xpeachOrderRowCard(o, {
+                    (statement ? `<div class="xp-well">
+                      <p>任务 ${escapeHtml(o.job_id || "未关联")} · 订单 ${escapeHtml(o.id)} · ${escapeHtml(o.period || "日期待核实")}</p>
+                      <p>报价 ${Number.isSafeInteger(o.price_micropeach) && o.price_micropeach >= 0 ? o.price_micropeach : "待核实"} 微桃 · 版本 ${escapeHtml(o.price_version || "未记录")} · 已收 ${o.confirmed ? o.price_micropeach : "未确认"} · 已退 ${o.refund_amount_micropeach ?? "未确认"}</p>
+                      <p>${escapeHtml(o.problems.join("、") || "本站记录相符")}</p>
+                    </div>` : "") + xpeachOrderRowCard(statement && o.problems.length && ["PAID", "REFUNDED"].includes(o.payment_state)
+                      ? { ...o, payment_state: "HELD_PENDING_REVIEW" } : o, {
                       isAdmin: true,
                       pendingRefund: pendingReqOrderIds.has(o.id)
                     })
