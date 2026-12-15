@@ -945,6 +945,17 @@ test("C03 #61 学校回查后快照故障，退座证据和任务详情连续拒
       const foreign = await app.inject({ method: "GET", url: path + "/evidence", nowMs,
         headers: { authorization: "Bearer " + session.access_token } });
       assert.equal(foreign.status, 403);
+      if (stage === "verify_content") {
+        // 发布后恢复须仅凭原快照和只读查询完成，不借助第二次资金或学校写入。
+        for (const url of [path, path + "/evidence", plansUrl, "/api/v1/reservation-jobs", "/api/v1/sync/snapshot"]) {
+          const result = await inject({ method: "GET", url });
+          assert.equal(result.status, 200, url);
+        }
+        assert.equal(job._stopPersistencePending, undefined);
+        assert.equal((await read()).body.data.school_reservation.official_status, "SCHOOL_CANCELLED");
+        assert.equal(cancel.mock.callCount(), 1);
+        return;
+      }
       const w = workbench({ context: { ...context, userJobs: [job], userPlans: [plan] }, inject });
       const [btn] = w.actions;
       assert.equal(btn.getAttribute("data-verify-seat-job"), job.id);

@@ -2626,6 +2626,29 @@ export class CloudDatabaseStore {
         io.unlinkSync(intentPath);
         this._syncSnapshotDirectory("intent_clear_fsync");
       }
+      // 只解除确已发布、重新校验且与当前任务完全相符的记录。发布前失败仍需重新保存。
+      if (!startup && bytes && this.lastPersistenceError?.commitPublished === true &&
+          digest === this._unknownSnapshotHash) {
+        const saved = JSON.parse(bytes.toString("utf8"));
+        const receipts = new Map(saved.schoolReservations || []);
+        const verified = [];
+        let matches = true;
+        for (const name of ["reservationPlans", "reservationJobs"]) {
+          const records = new Map(saved[name] || []);
+          for (const [id, row] of this[name]) {
+            if (!row?._stopPersistencePending) continue;
+            const { _stopPersistencePending, ...data } = row;
+            if (JSON.stringify(records.get(id)) !== JSON.stringify(data) ||
+                (name === "reservationJobs" &&
+                  JSON.stringify(receipts.get(id)) !== JSON.stringify(this.schoolReservations.get(id)))) {
+              matches = false;
+              break;
+            }
+            verified.push(row);
+          }
+        }
+        if (matches) for (const row of verified) delete row._stopPersistencePending;
+      }
       this.storageCommitUnknown = false;
       this._unknownSnapshotHash = undefined;
       this.lastPersistenceError = null;
