@@ -12332,6 +12332,10 @@ components:
           type: boolean
         credit_substitute:
           type: boolean
+        credit_exempt:
+          type: boolean
+          default: true
+          description: 豁免是否抵扣周任务。未提供时沿用旧规则，已发布周使用保存的规则。
     ShiftDefinition:
       type: object
       additionalProperties: false
