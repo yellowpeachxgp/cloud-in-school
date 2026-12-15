@@ -1102,3 +1102,77 @@ test("#64 授权行撤销后，暂停恢复、重新选择和回退都不得替�
   assert.equal(slots().length, 1);
   assert.equal((await invokePing(app, headers)).status, 200);
 });
+
+test("#64 扩展中心在待复核时可单独暂停本人旧版，恢复旧版后仍须明确确认升级", async t => {
+  const { app, user, id, headers, install, own, change, center, url, restart } = pluginCommitScenario(t);
+  assert.equal((await install()).status, 201);
+  const other = await app.inject({ method: "POST", url: "/api/v1/plugins/install", headers,
+    body: { plugin_id: id, version: "1.0.0", school_id: "other" } });
+  assert.equal(other.status, 201);
+  const pending = await install("1.1.0", storagePermissions);
+  assert.equal(pending.body.data.status, "PENDING_PERMISSION_REVIEW");
+  const section = html => html.split("<h3>我的安装 · haut</h3>")[1].split("</section>")[0];
+  const reviewing = section(center());
+  assert.match(reviewing, /确认新版本权限/);
+  assert.match(reviewing, /当前版本仍可运行/);
+  const match = reviewing.match(/data-command="([^"]+)" data-if-match="([^"]+)">暂停我的安装/);
+  assert.ok(match);
+  const button = { textContent: "暂停我的安装", dataset: {
+    extension: id, command: match[1].replaceAll("&quot;", '"'), ifMatch: match[2].replaceAll("&quot;", '"')
+  } };
+  const panel = { dataset: {}, querySelector: () => ({}), querySelectorAll: () => [button] };
+  let reloaded = 0;
+  const bind = Function("document", "window", "return (" + bindPluginCenter.toString() + ")")(
+    { getElementById: () => panel }, { confirm: () => true, location: { reload: () => { reloaded++; } } });
+  let pause;
+  bind(async (path, options) => {
+    assert.equal(path, url);
+    assert.equal(options.headers["If-Match"], pending.headers.etag);
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body, { school_id: "haut", scope: "installation", action: "DISABLE" });
+    pause = await change(body, options.headers);
+    return pause.body;
+  });
+  assert.equal((await invokePing(app, headers)).status, 200);
+  await button.onclick();
+  assert.equal(pause.status, 200);
+  assert.equal(reloaded, 1);
+  assert.equal(own().status, "DISABLED");
+  assert.equal(own().active_version, "1.0.0");
+  assert.equal(own().pending_version, "1.1.0");
+  assert.equal(app.pluginBroker.getMyPluginInstallation(user.id, id, "other").status, "ENABLED");
+  assert.match(section(center()), /恢复权限复核/);
+  assert.doesNotMatch(section(center()), /暂停我的安装|确认新版本权限/);
+  assert.equal((await invokePing(app, headers)).status, 403);
+  const activate = tag => change({ action: "ENABLE", scope: "installation", school_id: "haut" }, { "If-Match": tag });
+  assert.equal((await activate(pending.headers.etag)).status, 412);
+  const resume = await activate(pause.headers.etag);
+  assert.equal(resume.body.data.status, "PENDING_PERMISSION_REVIEW");
+  assert.equal(own().active_version, "1.0.0");
+  assert.deepEqual(own().pending_permissions, ["storage.scoped"]);
+  assert.equal((await invokePing(app, headers)).status, 200);
+  storageFor(app, user, id).denied();
+  const confirm = await activate(resume.headers.etag);
+  assert.equal(confirm.body.data.active_version, "1.1.0");
+  assert.equal(own(restart()).active_version, "1.1.0");
+});
+
+test("#64 扩展中心预览的保留权限与回退回执一致，撤回后旧按钮失效", async t => {
+  const { app, install, own, change, center } = pluginCommitScenario(t);
+  await install("1.0.0", storagePermissions);
+  const current = await install("1.1.0", storagePermissions);
+  assert.match(center(), /回退后保留 ui\.slot\.render、storage\.scoped/);
+  app.store.pluginPermissionGrants.get(own().installation_id + ":storage.scoped").revoked_at = new Date().toISOString();
+  const html = center();
+  assert.match(html, /声明权限 ui\.slot\.render、storage\.scoped · 回退后保留 ui\.slot\.render<\/p>/);
+  assert.doesNotMatch(html, /撤回 storage\.scoped/);
+  assert.match(html, /data-review="回退版本 1\.0\.0 · 声明权限 ui\.slot\.render、storage\.scoped · 回退后保留 ui\.slot\.render"/);
+  const match = html.match(/data-command="([^"]+)" data-if-match="([^"]+)">回到版本 1\.0\.0/);
+  assert.ok(match);
+  const body = JSON.parse(match[1].replaceAll("&quot;", '"'));
+  assert.equal((await change(body, { "If-Match": current.headers.etag })).status, 412);
+  const response = await change(body, { "If-Match": match[2].replaceAll("&quot;", '"') });
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body.data.granted_permissions, ["ui.slot.render"]);
+  assert.equal(response.body.data.previous_version, "1.1.0");
+});
