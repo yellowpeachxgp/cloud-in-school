@@ -222,6 +222,32 @@ test("H05 两名维护者从同版本并发提交，仅一次生效，过期和�
   assert.ok(!(await reader(publicPath)).body.data.clubs.some(row => row.id === body.id));
 });
 
+for (const [, table, , title] of kinds.slice(1)) {
+  test("H05 " + table + " 仅无编号新增兼容旧版，删除后拒绝原编号无条件写回", async t => {
+    const { admin, reader } = scenario(t);
+    const url = adminPath + "/" + table;
+    const post = (body, tag) => admin(url, { method: "POST", body, tag });
+    const item = { id: "operator-id", [title]: "自定义编号" };
+    const initial = await admin(adminPath);
+    assert.equal((await post(item)).status, 428);
+    const created = await post(item, initial.headers.etag);
+    assert.equal(created.status, 200);
+    const removed = await admin(url + "/" + item.id, { method: "DELETE", tag: created.headers.etag });
+    assert.equal(removed.status, 200);
+    assert.equal((await post(item)).status, 428);
+    assert.equal((await post(item, created.headers.etag)).status, 412);
+    assert.equal((await admin(adminPath)).headers.etag, removed.headers.etag);
+    assert.ok(!(await reader(publicPath)).body.data[table].some(row => row.id === item.id));
+
+    const legacy = await post({ [title]: "旧版新增" });
+    assert.equal(legacy.status, 200);
+    const added = legacy.body.data[table].find(row => row[title] === "旧版新增");
+    assert.ok(added.id && added.id !== item.id);
+    assert.equal((await post({ ...added, [title]: "无条件覆盖" })).status, 428);
+    assert.equal((await post({ ...added, [title]: "版本确认后修改" }, legacy.headers.etag)).status, 200);
+  });
+}
+
 test("H05 内容提交断网后保留草稿，迟到重试不能重复新增", async () => {
   const { app, admin } = consoleFixture();
   const request = client(app, session(app, admin.user));

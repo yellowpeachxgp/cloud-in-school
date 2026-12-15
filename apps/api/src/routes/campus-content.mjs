@@ -39,14 +39,13 @@ export function createCampusContentRoutes({ store, redisBuffer }) {
     return { status: 200, code, headers: { ...baseHeaders, etag: catalogETag(data) }, data };
   }
 
-  // 从核对原版本到严格提交之间不等待缓存或网络。无条件请求仅兼容新增，不允许覆盖。
+  // 只有服务端分配编号的新增可省略版本。已删除的编号同样不能被旧页无条件写回。
   async function write(request, code, method, collection, deleteId) {
     const { auth, body, headers, nowMs } = request;
     const before = adminCatalog(request);
-    const id = String(body?.id ?? "").trim();
-    const creates = collection && deleteId === undefined && !before[collection].some(item => item.id === id);
+    const autoIdCreate = collection && deleteId === undefined && !String(body?.id ?? "").trim();
     const tags = Object.entries(headers).filter(([name]) => name.toLowerCase() === "if-match");
-    if (!tags.length && !creates) throw new ContractError("BAD_REQUEST", "请先读取当前内容版本", undefined, 428);
+    if (!tags.length && !autoIdCreate) throw new ContractError("BAD_REQUEST", "请先读取当前内容版本", undefined, 428);
     if (tags.length && (tags.length !== 1 || tags[0][1] !== catalogETag(before))) {
       throw new ContractError("CONFLICT", "内容已有新版本，请保留草稿并刷新核对", undefined, 412);
     }
