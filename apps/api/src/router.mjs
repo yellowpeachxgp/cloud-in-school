@@ -1,3 +1,4 @@
+import { jobReport, operationSummary } from "./operations-view.mjs";
 import { orderStatement } from "./order-statement.mjs";
 import { accountSupport, supportViewer } from "./account-support.mjs";
 import http from "node:http";
@@ -522,7 +523,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               userOrders
             };
           } else {
-            const memoEntry = activeNav === "orders" ? null : consoleViewDataMemo.get(activeNav);
+            const fresh = activeNav === "orders" || activeNav === "jobs" || activeNav === "console" || activeNav === "audit";
+            const memoEntry = !fresh && consoleViewDataMemo.get(activeNav);
             let viewData =
               memoEntry && nowMs - memoEntry.atMs < CONSOLE_VIEW_MEMO_MS ? memoEntry.data : null;
             if (!viewData || activeNav === "console") {
@@ -530,25 +532,21 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               if (activeNav === "console") {
                 viewData.adminStats = {
                   users_count: store.users.size,
-                  active_bindings_count: Array.from(store.schoolBindings.values()).filter(
-                    (b) => !b.revoked_at
-                  ).length,
-                  jobs_count: store.reservationJobs.size,
                   orders_count: store.reservationOrders.size,
                   parcels_count: store.parcels.size
                 };
+                try {
+                  Object.assign(viewData.adminStats, operationSummary(store, parsedUrl.searchParams, nowMs));
+                } catch {
+                  viewData.adminStats.unavailable = true;
+                }
                 viewData.schools = Array.from(store.schoolIntegrations.values());
               } else if (activeNav === "jobs") {
-                viewData.allJobs = Array.from(store.reservationJobs.values()).map((j) => {
-                  const u = store.users.get(j.cloud_user_id);
-                  const p = j.plan_id ? store.reservationPlans.get(j.plan_id) : null;
-                  return {
-                    ...j,
-                    username: u?.username || u?.display_name || j.cloud_user_id,
-                    plan_label: p?.area_name || p?.area_code || null
-                  };
-                });
-                viewData.allEvents = Array.from(store.scheduleEvents.values());
+                try {
+                  viewData = jobReport(store, parsedUrl.searchParams);
+                } catch {
+                  viewData.jobReportUnavailable = true;
+                }
               } else if (activeNav === "orders") {
                 viewData.statement = orderStatement(store, parsedUrl.searchParams);
                 viewData.allOrders = viewData.statement.rows;
@@ -565,7 +563,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   includeDisabled: true
                 });
               }
-              if (activeNav !== "orders") consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
+              if (!fresh) consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
             }
             consoleCtx = {
               user: cookieAuth.user,
