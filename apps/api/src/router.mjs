@@ -23,6 +23,7 @@ import {
   CONSOLE_UI_VERSION
 } from "../../console/src/main.mjs";
 
+import { orderWithRefundAmount } from "./routes/me.mjs";
 import { MOMENTS_CLAIM_PATH } from "./routes/moments-claim.mjs";
 
 export function compileRoutePattern(pathTemplate) {
@@ -404,9 +405,12 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         const isCookieAdmin = Boolean(
           rawCookieAuth && store.hasAdminAccess?.(rawCookieAuth.cloudUserId)
         );
+        const canViewFinance = isCookieAdmin && store.getUserRoles(rawCookieAuth.cloudUserId)
+          .some(role => role === "PLATFORM_OWNER" || role === "FINANCE_OPERATOR");
+        const financeDenied = activeNav === "orders" && !canViewFinance;
         const cookieAuth = isPortalRoute
           ? rawCookieAuth
-          : isCookieAdmin
+          : isCookieAdmin && !financeDenied
             ? rawCookieAuth
             : null;
         const referer = String(headers?.referer || headers?.Referer || "");
@@ -449,7 +453,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         let consoleCtx = {
           activeNav,
           authLandingMode: isPortalRoute ? "portal" : "console",
-          nonAdminBlocked: Boolean(!isPortalRoute && rawCookieAuth && !isCookieAdmin),
+          financeDenied: isCookieAdmin && financeDenied,
+          nonAdminBlocked: Boolean(!isPortalRoute && rawCookieAuth && (!isCookieAdmin || financeDenied)),
           pricingMicropeach: store.pricingMicropeach,
           campusContent: store.getCampusContent(DEFAULT_SCHOOL_ID, { includeDisabled: false })
         };
@@ -464,7 +469,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 store.syncJobDisplayStatus?.(j);
                 return j;
               });
-            const userOrders = store.recordsForUser("reservationOrders", cookieAuth.cloudUserId);
+            const userOrders = store.recordsForUser("reservationOrders", cookieAuth.cloudUserId)
+              .map(order => orderWithRefundAmount(store, order));
             consoleCtx = {
               user: cookieAuth.user,
               roles: cookieAuth.roles,
@@ -506,7 +512,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 }));
                 viewData.auditEvents = store.auditEvents.slice(-10).reverse();
                 viewData.schools = Array.from(store.schoolIntegrations.values());
-                viewData.financeMatrix = getFinanceMatrixCached(nowMs);
               } else if (activeNav === "jobs") {
                 viewData.allJobs = Array.from(store.reservationJobs.values()).map((j) => {
                   const u = store.users.get(j.cloud_user_id);
@@ -522,7 +527,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 viewData.allOrders = Array.from(store.reservationOrders.values()).map((o) => {
                   const u = store.users.get(o.cloud_user_id);
                   return {
-                    ...o,
+                    ...orderWithRefundAmount(store, o),
                     username: u?.username || u?.display_name || o.cloud_user_id,
                     sso_subject: u?.subject || "-"
                   };
@@ -533,7 +538,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 viewData.legacyRefundOps = Array.from(store.financeOperations.values()).filter(
                   (op) => op.kind === "REFUND" && op.legacy_reconcile_required
                 );
-                viewData.financeMatrix = getFinanceMatrixCached(nowMs);
               } else if (activeNav === "audit") {
                 viewData.auditEvents = store.auditEvents.slice(-200).reverse();
               } else if (activeNav === "schools") {
@@ -552,7 +556,11 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               nowIso: new Date(nowMs).toISOString(),
               pricingMicropeach: store.pricingMicropeach,
               accessToken: cookieAuth.accessToken,
-              ...viewData
+              ...viewData,
+              canViewFinance,
+              // 共享页面缓存不能决定当前访问者的财务权限。
+              financeMatrix: canViewFinance && (activeNav === "console" || activeNav === "orders")
+                ? getFinanceMatrixCached(nowMs) : null
             };
           }
         }
