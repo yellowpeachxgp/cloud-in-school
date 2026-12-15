@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import vm from "node:vm";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { renderConsoleHtml } from "../apps/console/src/main.mjs";
@@ -85,7 +86,7 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
   const consentId = consent.body.data.id;
   const binding = await post("/api/v1/school-bindings", { school_id: "haut", student_no: "20990001", consent_id: consentId });
   const complete = await post(`/api/v1/school-bindings/${binding.body.data.id}/complete`, {
-    consent_id: consentId, delegated_secret: "隔离测试" });
+    consent_id: consentId, delegated_secret: randomUUID() });
   assert.equal(complete.status, 200);
   const w = workbench({ context: { ...common, user: member }, inject });
   assert.match(w.html, /当前报价 1\.5001 🍑/);
