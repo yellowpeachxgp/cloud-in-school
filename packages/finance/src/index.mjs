@@ -1029,26 +1029,10 @@ export class FinanceSagaService {
       const order = this.store.reservationOrders.get(req.order_id);
       if (!order) throw new ContractError("NOT_FOUND", "Order not found");
 
-      // Idempotent convergence: a retry after a completed refund (or an order
-      // that reached REFUNDED by the same request) returns the settled state
-      // instead of failing — never produces a second refund.
-      if (req.status === "REFUNDED" || order.payment_state === "REFUNDED") {
-        if (req.status !== "REFUNDED") {
-          req.status = "REFUNDED";
-          req.result_error = null;
-          if (typeof this.store.flushSnapshotStrictSync === "function") {
-            try {
-              this.store.flushSnapshotStrictSync();
-            } catch {
-              /* convergence marker stays in memory */
-            }
-          }
-        }
-        return { request: req, order };
+      // 已退还的订单可能来自另一份申请。只按本次申请的资金流水确认结果。
+      if (order.id !== req.order_id || order.cloud_user_id !== req.cloud_user_id) {
+        throw new ContractError("CONFLICT", "退款申请与账单归属不一致，请先核对");
       }
-
-      // Split semantics: "permission to dispatch for the first time" vs
-      // "reconcile an already-dispatched result".
       const isFirstDispatch = req.status === "APPROVED";
       if (isFirstDispatch) {
         // First dispatch: re-verify the immutable hash AND that both approval
@@ -1076,14 +1060,8 @@ export class FinanceSagaService {
           if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
           throw new ContractError("CONFLICT", "Order is no longer in a refundable state");
         }
-        req.status = "EXECUTING";
-        req.executed_at = new Date(nowMs).toISOString();
       } else {
-        // Resume reconcile (EXECUTING / RESULT_UNKNOWN): the intent already
-        // dispatched or was durably committed. The original approver losing
-        // their role must NEVER freeze this lane — any currently-qualified
-        // operator finishes it. Read-back FIRST: a same-key POST is only
-        // legal after proven-safe key reuse; without it, query-only.
+        // 资金可能已经发出，原审批人撤权不妨碍当前财务人员按原事件键核对。
         const resumeEventKey = buildRefundEventKey(order.id);
         const existingOp = this.store.financeOperations.get(resumeEventKey);
         if (!existingOp) {
@@ -1096,8 +1074,19 @@ export class FinanceSagaService {
             "Refund marked dispatched but no operation record exists — route to manual reconciliation instead of re-dispatching"
           );
         }
+        const expectedMicropeach = req.amount_micropeach;
+        const cloudUserId = order.cloud_user_id;
+        const matchesRequest = () => existingOp.kind === "REFUND" && existingOp.event_key === resumeEventKey &&
+          existingOp.order_id === order.id && order.id === req.order_id &&
+          existingOp.amount_micropeach === expectedMicropeach && req.amount_micropeach === expectedMicropeach &&
+          existingOp.refund_request_id === requestId && req.id === requestId &&
+          req.cloud_user_id === cloudUserId && order.cloud_user_id === cloudUserId;
+        if (!matchesRequest()) {
+          throw new ContractError("CONFLICT", "退款流水与申请不一致，请人工核对");
+        }
         if (existingOp.status === "SUCCEEDED") {
-          // Upstream applied it but the local convergence was lost.
+          if (req.status === "REFUNDED" && order.payment_state === "REFUNDED") return { request: req, order };
+          // 已确认的原流水可以修复同一申请的本机状态。
           order.payment_state = "REFUNDED";
           order.refunded_at = order.refunded_at || new Date(nowMs).toISOString();
           req.status = "REFUNDED";
@@ -1105,15 +1094,20 @@ export class FinanceSagaService {
           if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
           return { request: req, order };
         }
+        if (req.status === "REFUNDED" || order.payment_state === "REFUNDED") {
+          throw new ContractError("CONFLICT", "退款状态与原流水不一致，请人工核对");
+        }
         const probe =
           typeof this.financeBridge.queryOperationResult === "function"
-            ? await this.financeBridge.queryOperationResult(resumeEventKey, {
-                expectedMicropeach: existingOp.amount_micropeach,
-                cloudUserId: order.cloud_user_id
-              })
+            ? await this.financeBridge.queryOperationResult(resumeEventKey, { expectedMicropeach, cloudUserId })
             : { outcome: "UNKNOWN", reason: "no_readback_probe" };
         // 只读查询尚未改变资金。等待回执期间操作人失权就保留原状态，交由在权人员接手。
         this._requireFinanceOperator(actorRef);
+        if (this.store.refundRequests.get(requestId) !== req ||
+            this.store.reservationOrders.get(order.id) !== order ||
+            this.store.financeOperations.get(resumeEventKey) !== existingOp || !matchesRequest()) {
+          throw new ContractError("CONFLICT", "核对期间退款记录已变化，请重新查询");
+        }
         existingOp.last_reconcile_evidence = probe;
         if (probe.outcome === "APPLIED") {
           existingOp.status = "SUCCEEDED";
@@ -1126,20 +1120,19 @@ export class FinanceSagaService {
           if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
           return { request: req, order };
         }
-        if (this.financeBridge.realDebitsEnabled || (probe.outcome !== "PROVEN_NOT_APPLIED" && !this.financeBridge.supportsProvenKeyReuse)) {
-          // Cannot prove the write landed AND cannot safely re-POST — keep the
-          // lane open for manual reconcile; never guess or mint a new key.
-          req.result_error = "MANUAL_REVIEW: upstream result unresolved; key reuse unverified";
+        // 真实资金只回查。仅隔离账本明确证明未收到且支持原键复用时可继续模拟执行。
+        const sandboxRetry = this.financeBridge.realDebitsEnabled === false &&
+          this.financeBridge.supportsProvenKeyReuse === true && probe.outcome === "PROVEN_NOT_APPLIED";
+        if (!sandboxRetry) {
+          req.result_error = "MANUAL_REVIEW: 退款未确认到账，请按原事件核对";
           if (typeof this.store.flushSnapshotStrictSync === "function") {
             try { this.store.flushSnapshotStrictSync(); } catch { /* recoverable */ }
           }
           throw new ContractError(
             "CONFLICT",
-            "退款结果无法核实且上游幂等合同未验证 —— 进入人工核对，不重复发起资金写入"
+            "退款未确认到账，请按原记录核对，不重复发起退款"
           );
         }
-        // PROVEN_NOT_APPLIED, or unverifiable but key reuse is proven safe:
-        // the shared dispatch below re-issues the ORIGINAL event key.
       }
 
       const eventKey = buildRefundEventKey(order.id);
@@ -1173,9 +1166,24 @@ export class FinanceSagaService {
         this.store.financeOperations.set(eventKey, op);
       } else {
         if (op.payload_hash && op.payload_hash !== payloadHash) {
-          throw new ContractError("CONFLICT", "Idempotency key payload mismatch for refund operation");
+          throw new ContractError("CONFLICT", "退款流水与原金额不一致，请先核对");
+        }
+        // 旧流水已证实未收到、重新走双人审批后，新一轮核对要能定位本次申请。
+        if (isFirstDispatch) {
+          if (op.status !== "FAILED" || op.reconcile_evidence?.outcome !== "PROVEN_NOT_APPLIED" ||
+              op.kind !== "REFUND" || op.event_key !== eventKey || op.order_id !== order.id ||
+              op.amount_micropeach !== resolvedMicro) {
+            throw new ContractError("CONFLICT", "原退款流水尚未核清，不能发起新的退款");
+          }
+          op.refund_request_id = req.id;
+          op.status = "IN_FLIGHT";
+          op.legacy_reconcile_required = false;
         }
         if (!op.payload_hash) op.payload_hash = payloadHash;
+      }
+      if (isFirstDispatch) {
+        req.status = "EXECUTING";
+        req.executed_at = new Date(nowMs).toISOString();
       }
 
       op.attempt_count += 1;
@@ -1278,10 +1286,13 @@ export class FinanceSagaService {
     const eventKey = buildRefundEventKey(orderId);
     const preOp = this.store.financeOperations.get(eventKey);
     if (!preOp) throw new ContractError("NOT_FOUND", "No refund operation exists for this order");
-    const probe = await this.financeBridge.queryOperationResult(eventKey, {
-      expectedMicropeach: preOp.amount_micropeach,
-      cloudUserId: preOrder.cloud_user_id
-    });
+    if (preOp.kind !== "REFUND" || preOp.order_id !== orderId || preOp.event_key !== eventKey ||
+        (preOp.refund_request_id && this.store.refundRequests.has(preOp.refund_request_id))) {
+      throw new ContractError("CONFLICT", "请核对原退款流水，双人审批的退款须从原申请核对");
+    }
+    const expectedMicropeach = preOp.amount_micropeach;
+    const cloudUserId = preOrder.cloud_user_id;
+    const probe = await this.financeBridge.queryOperationResult(eventKey, { expectedMicropeach, cloudUserId });
 
     // 核对回执和等待订单锁期间都可能发生撤权，写入前重新检查操作人。
     return this.withOrderLock(orderId, async () => {
@@ -1289,6 +1300,10 @@ export class FinanceSagaService {
       const order = this.store.reservationOrders.get(orderId);
       const op = this.store.financeOperations.get(eventKey);
       if (!order || !op) throw new ContractError("NOT_FOUND", "Order or operation vanished");
+      if (op !== preOp || order !== preOrder || op.amount_micropeach !== expectedMicropeach ||
+          order.cloud_user_id !== cloudUserId) {
+        throw new ContractError("CONFLICT", "核对期间原账单或流水已变化，请重新查询");
+      }
       if (op.refund_request_id && this.store.refundRequests.get(op.refund_request_id)) {
         throw new ContractError(
           "CONFLICT",

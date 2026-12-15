@@ -150,3 +150,167 @@ test("手动补扣等待订单锁期间撤权，禁止创建资金流水", async
   assert.equal(store.financeOperations.size, 0);
   assert.deepEqual(writes, []);
 });
+
+async function uncertainRefund(ctx) {
+  const req = await ctx.approved();
+  const path = "refund-requests/" + req.id + "/execute";
+  ctx.bridge.adjustBalanceIdempotent = async ({ eventKey }) => {
+    ctx.writes.push(eventKey);
+    return { ok: false };
+  };
+  const first = await ctx.executor.post(path);
+  assert.equal(first.body.code, "PAYMENT_RECONCILING");
+  const eventKey = buildRefundEventKey(ctx.order.id);
+  assert.deepEqual(ctx.writes, [eventKey]);
+  assert.equal(req.status, "RESULT_UNKNOWN");
+  return { req, path, eventKey, op: ctx.store.financeOperations.get(eventKey) };
+}
+
+test("原申请人和复核人撤权后，其他财务人员按原键核对，未知结果不重发", async () => {
+  const ctx = fixture();
+  const { req, path, eventKey, op } = await uncertainRefund(ctx);
+  ctx.initiator.revoke();
+  ctx.reviewer.revoke();
+  assert.equal((await ctx.reviewer.post(path)).status, 403);
+  assert.deepEqual(ctx.reads, []);
+  ctx.bridge.supportsProvenKeyReuse = true;
+  assert.equal((await ctx.owner.post(path)).status, 409);
+  assert.equal(req.status, "RESULT_UNKNOWN");
+  assert.equal(ctx.order.payment_state, "PAID");
+  assert.deepEqual(ctx.reads, [eventKey]);
+  assert.deepEqual(ctx.writes, [eventKey]);
+
+  ctx.bridge.queryOperationResult = async (key, scope) => {
+    ctx.reads.push(key);
+    assert.deepEqual(scope, { cloudUserId: ctx.order.cloud_user_id, expectedMicropeach: req.amount_micropeach });
+    return { outcome: "APPLIED", event_key: key };
+  };
+  assert.equal((await ctx.owner.post(path)).status, 200);
+  assert.equal(req.status, "REFUNDED");
+  assert.equal(ctx.order.payment_state, "REFUNDED");
+  assert.equal(op.status, "SUCCEEDED");
+  assert.equal(op.attempt_count, 1);
+  assert.deepEqual(ctx.reads, [eventKey, eventKey]);
+  assert.deepEqual(ctx.writes, [eventKey]);
+});
+
+test("原键回查中撤销操作人权限，迟到证据不能改账，其他财务人员可继续核实", async () => {
+  const ctx = fixture();
+  const { req, path, eventKey, op } = await uncertainRefund(ctx);
+  ctx.bridge.queryOperationResult = async key => {
+    ctx.reads.push(key);
+    ctx.executor.revoke();
+    return { outcome: "APPLIED", event_key: key };
+  };
+  assert.equal((await ctx.executor.post(path)).status, 403);
+  assert.equal(req.status, "RESULT_UNKNOWN");
+  assert.equal(op.status, "FAILED_RETRYABLE");
+  assert.equal(op.last_reconcile_evidence, undefined);
+  assert.equal(ctx.order.payment_state, "PAID");
+  assert.equal((await ctx.owner.post(path)).status, 200);
+  assert.equal(req.status, "REFUNDED");
+  assert.deepEqual(ctx.reads, [eventKey, eventKey]);
+  assert.deepEqual(ctx.writes, [eventKey]);
+});
+
+test("退款发出后操作人撤权，已收到的资金成功回执仍须落账，禁止再次退款", async () => {
+  const ctx = fixture();
+  const req = await ctx.approved();
+  ctx.bridge.adjustBalanceIdempotent = async ({ eventKey }) => {
+    ctx.writes.push(eventKey);
+    ctx.executor.revoke();
+    return { ok: true };
+  };
+  const path = "refund-requests/" + req.id + "/execute";
+  assert.equal((await ctx.executor.post(path)).status, 200);
+  assert.equal(req.status, "REFUNDED");
+  assert.equal(ctx.order.payment_state, "REFUNDED");
+  assert.equal((await ctx.executor.post(path)).status, 403);
+  assert.equal((await ctx.owner.post(path)).status, 200);
+  assert.deepEqual(ctx.writes, [buildRefundEventKey(ctx.order.id)]);
+});
+
+test("已发出申请不能借用其他申请的成功流水", async () => {
+  const ctx = fixture();
+  const { req, op, eventKey, path } = await uncertainRefund(ctx);
+  op.refund_request_id = randomUUID();
+  op.status = "SUCCEEDED";
+  for (const payment of ["PAID", "REFUNDED"]) {
+    ctx.order.payment_state = payment;
+    assert.equal((await ctx.owner.post(path)).status, 409);
+    assert.equal(req.status, "RESULT_UNKNOWN");
+    assert.equal(ctx.order.payment_state, payment);
+  }
+  assert.deepEqual(ctx.reads, []);
+  assert.deepEqual(ctx.writes, [eventKey]);
+});
+
+test("旧退款对账回执到达前撤权，订单和旧流水保留，后续接手者只读原键", async () => {
+  const { order, service, store, executor, owner, bridge, reads, writes } = fixture();
+  const key = buildRefundEventKey(order.id);
+  const op = {
+    event_key: key, order_id: order.id, kind: "REFUND", amount_micropeach: 5001,
+    status: "IN_FLIGHT", legacy_reconcile_required: true
+  };
+  store.financeOperations.set(key, op);
+  bridge.queryOperationResult = async eventKey => {
+    reads.push(eventKey);
+    executor.revoke();
+    return { outcome: "APPLIED", event_key: eventKey };
+  };
+  const path = "orders/" + order.id + "/refund-reconcile";
+  assert.equal((await executor.post(path)).status, 403);
+  assert.equal(op.status, "IN_FLIGHT");
+  assert.equal(order.payment_state, "PAID");
+  await assert.rejects(service.reconcileLegacyRefundOperation(order.id, { actorRef: executor.id }), { code: "FORBIDDEN" });
+  assert.equal((await owner.post(path)).status, 200);
+  assert.equal(op.status, "SUCCEEDED");
+  assert.equal(order.payment_state, "REFUNDED");
+  assert.deepEqual(reads, [key, key]);
+  assert.deepEqual(writes, []);
+});
+
+test("恢复执行中申请时只核对原流水，原复核人停用不影响接手，回查金额变化拒绝落账", async () => {
+  const ctx = fixture();
+  const { req, path, op, eventKey } = await uncertainRefund(ctx);
+  req.status = "EXECUTING";
+  op.status = "IN_FLIGHT";
+  ctx.store.users.get(ctx.reviewer.id).status = "DISABLED";
+  await assert.rejects(ctx.service.executeRefundRequest({
+    requestId: req.id, actorRef: ctx.reviewer.id
+  }), { code: "FORBIDDEN" });
+  ctx.bridge.queryOperationResult = async key => {
+    ctx.reads.push(key);
+    op.amount_micropeach++;
+    return { outcome: "APPLIED", event_key: key };
+  };
+  assert.equal((await ctx.executor.post(path)).status, 409);
+  assert.equal(ctx.order.payment_state, "PAID");
+  assert.equal(req.status, "EXECUTING");
+  assert.equal(op.status, "IN_FLIGHT");
+  assert.deepEqual(ctx.reads, [eventKey]);
+  assert.deepEqual(ctx.writes, [eventKey]);
+});
+
+test("旧流水明确未发生后重新双人审批，仅本次申请可核对后续资金回执", async () => {
+  const ctx = fixture();
+  const key = buildRefundEventKey(ctx.order.id);
+  const op = {
+    event_key: key, order_id: ctx.order.id, kind: "REFUND", amount_micropeach: ctx.body.amount_micropeach,
+    status: "IN_FLIGHT", attempt_count: 1, legacy_reconcile_required: true
+  };
+  ctx.store.financeOperations.set(key, op);
+  ctx.bridge.queryOperationResult = async eventKey => ({ outcome: "PROVEN_NOT_APPLIED", event_key: eventKey });
+  const legacyPath = ctx.path + "refund-reconcile";
+  assert.equal((await ctx.owner.post(legacyPath)).status, 200);
+  assert.equal(op.status, "FAILED");
+  const { req, path } = await uncertainRefund(ctx);
+  assert.equal(op.refund_request_id, req.id);
+  assert.equal(op.legacy_reconcile_required, false);
+  assert.equal((await ctx.owner.post(legacyPath)).status, 409);
+  ctx.reviewer.revoke();
+  ctx.bridge.queryOperationResult = async eventKey => ({ outcome: "APPLIED", event_key: eventKey });
+  assert.equal((await ctx.owner.post(path)).status, 200);
+  assert.equal(req.status, "REFUNDED");
+  assert.deepEqual(ctx.writes, [key]);
+});
