@@ -74,9 +74,9 @@ export function navLink(page, id) {
   return link;
 }
 
-export function consoleFixture() {
+export function consoleFixture({ snapshotPath = null } = {}) {
   const app = createCampusCloudApp({
-    requireAdminAccess: true, storeOptions: { adminSsoSubjects: [] }, redisEnabled: false,
+    requireAdminAccess: true, storeOptions: { adminSsoSubjects: [], snapshotPath }, redisEnabled: false,
     financeBridge: { getSiteFinanceMatrix: async () => null }
   });
   let nowMs = Date.now();
