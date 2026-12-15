@@ -1073,6 +1073,8 @@ export class SyncService {
         acknowledged_cursor_position: 0
       };
       setMapCommitted(this.store.syncDevices, key, record, undo);
+      // 注册与索引在同一提交内可见。发布前失败时 _commitWithReceipt 会回滚主表并重建索引。
+      this.store.indexUserScoped?.("syncDevices", key, auth.cloudUserId);
       this._appendDeviceEvent(record, "registered", nowMs, undo);
       return { status: 201, code: "SYNC_DEVICE_REGISTERED", data: deviceView(record) };
     }, receipt, nowMs);
