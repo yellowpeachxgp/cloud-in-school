@@ -161,6 +161,15 @@ QUARANTINED
 | `group.poll.vote` | CT-02 active 语义：在投票 OPEN 期间投出或修改调用者的单选投票 |
 | `group.poll.confirm` | CT-02 active 语义：把投票选项确认为终态群组事项；限投票创建者或同 school 作用域 GROUP_OWNER/GROUP_ADMIN |
 
+CT-J23 服务社排班使用下列用户与学校作用域权限（`scope: user_school_scope`）。插件不能申请或继承这些权限。五条群内路由按当前学校绑定、有效群成员和任期核对权限，普通平台管理员也须具备相应群内身份。详见 [排班与考勤契约](../contracts/shifts.md)。
+
+| 权限 | 允许的操作 |
+|---|---|
+| `group.shifts.read` | 成员查看本人的冲突提示、报名、申请、考勤和当日必要名单。指定部长增看所辖班次。 |
+| `group.shifts.manage` | 社团群主或群管理员配置规则、登记与结束任期。 |
+| `group.shifts.write` | 成员报名、申请换班或请假、申报与核对本人考勤。指定部长审核所辖班次并手动记录他人考勤。群主或群管理员发布周表、交接、停排、封账与更正。 |
+| `group.shifts.export` | 仅社团群主或群管理员可导出已封账统计和依据编号。导出不含请假理由、姓名或忙闲原文。 |
+
 CT-03 contract-first planned 权限（同样全部是 `scope: user_school_scope`；此处登记的是 CT-03 契约线授权语义，**不是插件可声明权限**，也不表示账本/值日/报修运行时实现已经 active）：
 
 | 权限 | 当前语义与诚实状态 |

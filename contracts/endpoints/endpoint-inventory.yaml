@@ -1154,3 +1154,39 @@ endpoints:
     session_auth: none
     owner: moments
     status: active
+# CT-J23 对应机器编号 CT-23。
+  - method: GET
+    path: /api/v1/groups/{groupId}/shifts
+    operationId: getGroupShifts
+    auth: bearer
+    owner: shifts
+    status: active
+    contract_card: CT-23
+  - method: POST
+    path: /api/v1/groups/{groupId}/shifts
+    operationId: manageGroupShifts
+    auth: bearer
+    owner: shifts
+    status: active
+    contract_card: CT-23
+  - method: GET
+    path: /api/v1/groups/{groupId}/shifts/{weekStart}
+    operationId: getGroupShiftWeek
+    auth: bearer
+    owner: shifts
+    status: active
+    contract_card: CT-23
+  - method: POST
+    path: /api/v1/groups/{groupId}/shifts/{weekStart}
+    operationId: updateGroupShiftWeek
+    auth: bearer
+    owner: shifts
+    status: active
+    contract_card: CT-23
+  - method: GET
+    path: /api/v1/groups/{groupId}/shifts/{weekStart}/export
+    operationId: exportGroupShiftWeek
+    auth: bearer
+    owner: shifts
+    status: active
+    contract_card: CT-23

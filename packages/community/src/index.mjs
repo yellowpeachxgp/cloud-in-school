@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { endShiftMembership } from "../../shifts/src/storage.mjs";
 import { ContractError } from "../../contracts/src/index.mjs";
 import { withdrawAvailabilityForMembershipTransition } from "../../availability/src/index.mjs";
 
@@ -598,7 +599,7 @@ export class CommunityService {
     const idem = this._idempotency("deleteGroup", auth, headers, {}, String(params?.groupId || ""));
     if (idem.replay) return idem.replay;
     const group = this._requireActiveGroup(params.groupId);
-    this._requireGroupManager(group, auth);
+    const manager = this._requireGroupManager(group, auth);
     return this._commitWithReceipt((undo) => {
       const ts = iso(nowMs);
       mutateObject(group, { status: "ARCHIVED", archived_at: ts, updated_at: ts }, undo);
@@ -609,6 +610,7 @@ export class CommunityService {
           { status: "LEFT", sharing_level: "NONE", left_at: ts },
           undo
         );
+        endShiftMembership(this.store, member, manager, nowMs, undo);
         // W4-02 privacy invariant: group archival withdraws busy-block sharing
         // immediately and deletes the raw time blocks in the same commit unit.
         withdrawAvailabilityForMembershipTransition(
@@ -941,6 +943,7 @@ export class CommunityService {
         },
         undo
       );
+      endShiftMembership(this.store, target, actorMember, nowMs, undo);
       // W4-02 privacy invariant: self-leave and admin removal both withdraw
       // busy-block sharing immediately; raw blocks never wait for TTL expiry.
       withdrawAvailabilityForMembershipTransition(
