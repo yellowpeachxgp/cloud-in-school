@@ -1002,6 +1002,23 @@ export class SyncService {
     }
   }
 
+  // 本人支持页仅取进度摘要，不枚举设备标识，也不通过只读页面触发清理或续期。
+  deviceProgressForOwner(userId, nowMs = Date.now()) {
+    const state = this._stateFor(userId);
+    if (state?.consent_withdrawn_at) return { withdrawn: true };
+    if (!this._hasActiveE2eeConsent(userId, nowMs)) return { authorized: false };
+    const devices = this.store.recordsForUser("syncDevices", userId)
+      .filter(d => d.cloud_user_id === userId && d.status === "ACTIVE" && !d.revoked_at);
+    const sequence = state?.latest_change_sequence;
+    const known = state?.cloud_user_id === userId && Number.isSafeInteger(sequence) && sequence >= 0 &&
+      devices.every(d => Number.isSafeInteger(d.acknowledged_cursor_position) &&
+        d.acknowledged_cursor_position >= 0 && d.acknowledged_cursor_position <= sequence);
+    return {
+      authorized: true, devices: devices.length,
+      behind: known ? devices.filter(d => d.acknowledged_cursor_position < sequence).length : null
+    };
+  }
+
   listSyncDevices(auth, query, nowMs = Date.now()) {
     this._settleConsentLifecycle(auth.cloudUserId, nowMs);
     return this._commitMutation((undo) => {

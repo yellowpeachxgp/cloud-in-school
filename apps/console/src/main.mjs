@@ -132,7 +132,7 @@ export function renderMobileCallbackHtml({ ticket, txn }) {
 </html>`;
 }
 
-function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = false } = {}) {
+function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = false, financeDenied = false } = {}) {
   const isConsoleGate = mode === "console";
   const pageTitle = isConsoleGate ? "日在校园 · 运维管理控制台" : "日在校园 · 云端抢座";
   return `${renderHead(pageTitle)}
@@ -172,14 +172,16 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
                 <div class="auth-eyebrow">🍑 XPeach 管理员认证</div>
                 <h1 class="auth-title">日在校园 · 运维管理控制台</h1>
                 <p class="auth-subtitle" id="landing-subtitle">${
-                  nonAdminBlocked
+                  financeDenied ? "当前账号没有账单查看权限" : nonAdminBlocked
                     ? "当前登录账号无管理员权限（仅限 owner/admin 访问运维后台）。您可以直接前往云端抢座工作台。"
                     : "仅限 owner/admin 管理员登录。登录后可执行预约任务监控、账单对账退还、学校服务熔断与校园内容云控。"
                 }</p>
               </div>
               <div class="stack gap-3">
                 ${
-                  nonAdminBlocked
+                  financeDenied
+                    ? `<a class="btn btn-primary btn-block btn-lg" href="/console">返回运维总览</a>`
+                    : nonAdminBlocked
                     ? `<a class="btn btn-primary btn-block btn-lg" href="/reservations">返回我的云端抢座工作台</a>
                        <a class="btn btn-secondary btn-block btn-lg" href="/api/v1/auth/web/logout">切换管理员账号登录</a>`
                     : `<a class="btn btn-primary btn-block btn-lg" id="sso-login-btn" href="/api/v1/auth/web/start?flow=console&return_to=/console">使用 XPeach 管理员账号登录</a>
@@ -279,6 +281,9 @@ export function renderConsoleHtml(ctx = {}) {
   const pricingMicropeach = Number(ctx.pricingMicropeach ?? DEFAULT_RESERVATION_PRICE_MICROPEACH);
   const pricePeachText = formatPeachFromMicropeach(pricingMicropeach);
   const user = ctx.user || null;
+  if (ctx.financeDenied || (ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
+    return renderUnauthenticatedLandingHtml({ mode: "console", financeDenied: true });
+  }
   if (!user) {
     return renderUnauthenticatedLandingHtml({
       mode: ctx.authLandingMode || (ctx.activeNav && ctx.activeNav !== "reservations" ? "console" : "portal"),
@@ -287,13 +292,17 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   const roles = Array.isArray(ctx.roles) ? ctx.roles : [];
+  const canViewSupport = ctx.canViewSupport === true &&
+    (roles.includes("SUPPORT") || roles.includes("SUPPORT_OPERATOR"));
+  if (ctx.activeNav === "users" && (!canViewSupport || !ctx.support)) {
+    return renderUnauthenticatedLandingHtml({ mode: "console", nonAdminBlocked: true });
+  }
   const username = user.username || user.display_name || "XPeach 用户";
   const userInitial = String(username).trim().slice(0, 1).toUpperCase() || "U";
   const isAdmin =
     roles.includes("ADMIN") ||
     roles.includes("OPERATOR") ||
     roles.includes("FINANCE") ||
-    roles.includes("SUPPORT") ||
     roles.includes("PLATFORM_OWNER") ||
     user.role === "admin" ||
     user.role === "owner";
@@ -314,6 +323,9 @@ export function renderConsoleHtml(ctx = {}) {
                   ? "运维成员"
                   : "校园通行证";
   const activeNav = ctx.activeNav || (isAdmin ? "console" : "reservations");
+  // 学生工作台也可能带管理员导航，未传财务标记时只按当前财务角色展示后台链接。
+  const canViewFinance = ctx.canViewFinance ?? (activeNav !== "reservations" ||
+    roles.includes("PLATFORM_OWNER") || roles.includes("FINANCE_OPERATOR"));
 
   const wallet = ctx.wallet && typeof ctx.wallet === "object" ? ctx.wallet : user.peach_wallet || {};
   const peachBalanceNum = Number(wallet.peach_balance ?? wallet.peachBalance ?? 0);
@@ -346,10 +358,11 @@ export function renderConsoleHtml(ctx = {}) {
   const refundRequests = Array.isArray(ctx.refundRequests) ? ctx.refundRequests : [];
   const legacyRefundOps = Array.isArray(ctx.legacyRefundOps) ? ctx.legacyRefundOps : [];
   const viewerUserId = ctx.user?.id || ctx.user?.subject || null;
-  const allUsers = Array.isArray(ctx.allUsers) ? ctx.allUsers : [];
   const schools = Array.isArray(ctx.schools) ? ctx.schools : [];
-  const auditEvents = Array.isArray(ctx.auditEvents) ? ctx.auditEvents : [];
-  const financeMatrix = ctx.financeMatrix && typeof ctx.financeMatrix === "object" ? ctx.financeMatrix : null;
+  const auditEvents = (Array.isArray(ctx.auditEvents) ? ctx.auditEvents : []).filter(event =>
+    canViewFinance || (!["reservation_order", "refund_request", "finance_operation"].includes(event.resource_kind) &&
+      !/(?:REFUND|DEBIT|FINANCE|PAYMENT)/i.test(event.action || "")));
+  const financeMatrix = canViewFinance && ctx.financeMatrix && typeof ctx.financeMatrix === "object" ? ctx.financeMatrix : null;
 
   const campusContent = ctx.campusContent || {
     version: 2,
@@ -377,11 +390,11 @@ export function renderConsoleHtml(ctx = {}) {
     },
     console: {
       title: "运维总览",
-      subtitle: "站点运行指标、学校服务状态、接入用户与最近审计事件。"
+      subtitle: "站点运行指标、学校服务状态与最近审计事件。"
     },
     users: {
-      title: "接入用户",
-      subtitle: "查询云账号、学校身份、同步设备及旧帖归属。"
+      title: "账号支持",
+      subtitle: "查看本人学校身份、同步进度和旧帖归属。"
     },
     jobs: {
       title: "预约任务管理",
@@ -481,34 +494,6 @@ export function renderConsoleHtml(ctx = {}) {
               <span>计划时间：<code>${escapeHtml(dueText)}</code></span>
               <span>实际执行：${escapeHtml(actualText)}</span>
               ${e.diagnostic_code ? `<span>诊断：<code>${escapeHtml(e.diagnostic_code)}</code></span>` : ""}
-            </div>
-          </div>
-        </div>
-      </article>`;
-  }
-
-  function renderAdminUserRow(usr) {
-    const u = usr || {};
-    const displayName = cleanDisplayText(u.display_name || u.username, "未命名用户");
-    const userRoles = Array.isArray(u.roles) ? u.roles.filter(Boolean) : [];
-    const statusText = cleanDisplayText(u.status, "ACTIVE").toUpperCase();
-    const statusTone =
-      statusText === "ACTIVE" ? "success" : statusText === "DISABLED" || statusText === "SUSPENDED" ? "danger" : "neutral";
-    return `
-      <article class="xp-row-card" data-user-row>
-        <div class="xp-row-card-main">
-          <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">👤</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow">
-              <span class="xp-row-card-title">${escapeHtml(displayName)}</span>
-              ${xpeachBadge(`@${cleanDisplayText(u.username, "-")}`, "primary")}
-              ${xpeachBadge(statusText, statusTone)}
-              ${userRoles.slice(0, 4).map((r) => xpeachBadge(r, "peach")).join("")}
-            </div>
-            <div class="xp-row-card-meta">
-
-              <span>角色：<code>${escapeHtml(u.role || "user")}</code></span>
-              <span>ID：<code>${escapeHtml(String(u.id || "-").slice(0, 12))}</code></span>
             </div>
           </div>
         </div>
@@ -629,12 +614,12 @@ export function renderConsoleHtml(ctx = {}) {
           hint: "三段式准点调度 (T-30m/T-5m/T)",
           badge: xpeachBadge("ADR-005", "success")
         })}
-        ${xpeachBentoTile({
+        ${canViewFinance ? xpeachBentoTile({
           label: "累计 🍑 结算账单",
           value: String(stats.orders_count ?? 0),
           hint: "实时上报 XPeach 主站账本",
           badge: xpeachBadge(`${pricePeachText} 🍑/次`, "peach")
-        })}
+        }) : ""}
         ${xpeachBentoTile({
           label: "全站同步快递包裹",
           value: String(stats.parcels_count ?? 0),
@@ -645,29 +630,10 @@ export function renderConsoleHtml(ctx = {}) {
 
       ${renderSchoolsSection()}
 
-      <section class="xp-card" style="margin-bottom: 18px;">
-        <div class="xp-entity-header" style="margin-bottom: 14px;">
-          <div class="xp-icon-box" aria-hidden="true">👥</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">最近接入的用户</h2>
-              ${xpeachBadge("XPeach OIDC 接入", "primary")}
-            </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;"><a href="/console/users">查询全部账号与学校身份</a></p>
-          </div>
-        </div>
-        <div class="xp-row-list">
-          ${
-            allUsers.length === 0
-              ? xpeachEmptyState({
-                  icon: "👥",
-                  title: "暂无接入用户",
-                  subtitle: "用户通过 XPeach SSO 登录后自动接入。"
-                })
-              : allUsers.map((u) => renderAdminUserRow(u)).join("")
-          }
-        </div>
-      </section>
+      ${canViewSupport ? `<section class="xp-card">
+        <h2 class="xp-entity-title">账号支持</h2>
+        <a href="/console/users">查看本人授权范围内的记录</a>
+      </section>` : ""}
 
       <section class="xp-card" style="margin-bottom: 18px;">
         <div class="xp-entity-header" style="margin-bottom: 14px;">
@@ -677,7 +643,7 @@ export function renderConsoleHtml(ctx = {}) {
               <h2 class="xp-entity-title">最近安全与操作审计记录</h2>
               <a class="xp-pill xp-pill--compact" href="/console/audit">查看全部 →</a>
             </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">自动记录凭据加密托管、预约执行、社团云控变更与账单退还操作。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">自动记录凭据加密托管、预约执行、社团云控变更${canViewFinance ? "与账单退还" : ""}操作。</p>
           </div>
         </div>
         <div class="xp-row-list">
@@ -1529,6 +1495,7 @@ export function renderConsoleHtml(ctx = {}) {
             </a>
           </div>
 
+          ${canViewSupport ? `<a class="nav-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>账号支持</span></a>` : ""}
           ${
             isAdmin
               ? `<div class="nav-section">
@@ -1537,15 +1504,14 @@ export function renderConsoleHtml(ctx = {}) {
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
                     <span>运维总览</span>
                   </a>
-                  <a class="nav-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>接入用户</span></a>
                   <a class="nav-item ${activeNav === "jobs" ? "active" : ""}" href="/console/jobs">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
                     <span>预约任务</span>
                   </a>
-                  <a class="nav-item ${activeNav === "orders" ? "active" : ""}" href="/console/orders">
+                  ${canViewFinance ? `<a class="nav-item ${activeNav === "orders" ? "active" : ""}" href="/console/orders">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
                     <span>账单退还</span>
-                  </a>
+                  </a>` : ""}
                   <a class="nav-item ${activeNav === "audit" ? "active" : ""}" href="/console/audit">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                     <span>审计日志</span>
@@ -1636,6 +1602,7 @@ export function renderConsoleHtml(ctx = {}) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>抢座</span>
       </a>
+      ${canViewSupport ? `<a class="mobile-dock-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>支持</span></a>` : ""}
       ${
         isAdmin
           ? `<a class="mobile-dock-item ${activeNav === "console" ? "active" : ""}" href="/console">
@@ -1646,10 +1613,10 @@ export function renderConsoleHtml(ctx = {}) {
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
               <span>任务</span>
             </a>
-            <a class="mobile-dock-item ${activeNav === "orders" ? "active" : ""}" href="/console/orders">
+            ${canViewFinance ? `<a class="mobile-dock-item ${activeNav === "orders" ? "active" : ""}" href="/console/orders">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
               <span>账单</span>
-            </a>
+            </a>` : ""}
             <a class="mobile-dock-item ${activeNav === "schools" ? "active" : ""}" href="/console/schools">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/></svg>
               <span>学校</span>

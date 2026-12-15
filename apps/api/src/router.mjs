@@ -1,4 +1,4 @@
-import { accountSupport } from "./account-support.mjs";
+import { accountSupport, supportViewer } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -403,12 +403,29 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           headers?.cookie || headers?.Cookie || "",
           nowMs
         );
+        const viewer = supportViewer(store, identity, rawCookieAuth, nowMs);
+        const support = activeNav === "users" && viewer
+          ? accountSupport(store, syncE2ee, viewer, parsedUrl.searchParams, nowMs) : null;
+        if (activeNav === "users" && rawCookieAuth && !support) {
+          // 同一拒绝响应覆盖无角色、目标未授权及不存在，避免泄露账号是否存在。
+          const denied = errorEnvelope(new ContractError("FORBIDDEN", "当前账号无权查看此支持记录"), requestId);
+          return {
+            status: denied.httpStatus,
+            headers: { ...SECURITY_HEADERS, "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store", "referrer-policy": "no-referrer", "x-request-id": requestId },
+            rawBody: '<!doctype html><html lang="zh-CN"><title>无权访问</title><main>当前账号无权查看此支持记录。<a href="/reservations">返回工作台</a></main></html>',
+            body: denied.body
+          };
+        }
         const isCookieAdmin = Boolean(
           rawCookieAuth && store.hasAdminAccess?.(rawCookieAuth.cloudUserId)
         );
+        const canViewFinance = isCookieAdmin && store.getUserRoles(rawCookieAuth.cloudUserId)
+          .some(role => role === "PLATFORM_OWNER" || role === "FINANCE_OPERATOR");
+        const financeDenied = activeNav === "orders" && !canViewFinance;
         const cookieAuth = isPortalRoute
           ? rawCookieAuth
-          : isCookieAdmin
+          : isCookieAdmin && !financeDenied
             ? rawCookieAuth
             : null;
         const referer = String(headers?.referer || headers?.Referer || "");
@@ -451,11 +468,20 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         let consoleCtx = {
           activeNav,
           authLandingMode: isPortalRoute ? "portal" : "console",
-          nonAdminBlocked: Boolean(!isPortalRoute && rawCookieAuth && !isCookieAdmin),
+          financeDenied: isCookieAdmin && financeDenied,
+          nonAdminBlocked: Boolean(!isPortalRoute && rawCookieAuth && (!isCookieAdmin || financeDenied)),
           pricingMicropeach: store.pricingMicropeach,
           campusContent: store.getCampusContent(DEFAULT_SCHOOL_ID, { includeDisabled: false })
         };
-        if (cookieAuth) {
+        if (support) {
+          // 仅具有支持角色时可经本人工作台进入，不提升为通用管理员，不进入共享缓存。
+          const roles = store.getUserRoles(viewer.id);
+          consoleCtx = {
+            user: { id: viewer.id, username: viewer.username, display_name: viewer.display_name },
+            roles: isCookieAdmin ? roles : roles.filter(role => role === "SUPPORT_OPERATOR" || role === "SUPPORT"),
+            activeNav, support, nowIso: new Date(nowMs).toISOString()
+          };
+        } else if (cookieAuth) {
           if (isPortalRoute) {
             const wallet = await financeService.getWalletSnapshot(cookieAuth.cloudUserId);
             const userBindings = store.recordsForUser("schoolBindings", cookieAuth.cloudUserId);
@@ -480,13 +506,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               userJobs,
               userOrders
             };
-          } else if (activeNav === "users") {
-            // 含查询条件和本人账号信息的页面绝不按导航项共享缓存。
-            consoleCtx = {
-              user: cookieAuth.user, roles: store.getUserRoles(cookieAuth.cloudUserId),
-              activeNav, nowIso: new Date(nowMs).toISOString(),
-              support: accountSupport(store, parsedUrl.searchParams)
-            };
           } else {
             const memoEntry = consoleViewDataMemo.get(activeNav);
             let viewData =
@@ -504,17 +523,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   parcels_count: store.parcels.size,
                   audit_events_count: store.auditEvents.length
                 };
-                viewData.allUsers = Array.from(store.users.values()).slice(-5).reverse().map((u) => ({
-                  id: u.id,
-                  username: u.username,
-                  display_name: u.display_name,
-                  role: u.role,
-                  status: u.status,
-                  roles: store.getUserRoles(u.id)
-                }));
                 viewData.auditEvents = store.auditEvents.slice(-10).reverse();
                 viewData.schools = Array.from(store.schoolIntegrations.values());
-                viewData.financeMatrix = getFinanceMatrixCached(nowMs);
               } else if (activeNav === "jobs") {
                 viewData.allJobs = Array.from(store.reservationJobs.values()).map((j) => {
                   const u = store.users.get(j.cloud_user_id);
@@ -541,7 +551,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 viewData.legacyRefundOps = Array.from(store.financeOperations.values()).filter(
                   (op) => op.kind === "REFUND" && op.legacy_reconcile_required
                 );
-                viewData.financeMatrix = getFinanceMatrixCached(nowMs);
               } else if (activeNav === "audit") {
                 viewData.auditEvents = store.auditEvents.slice(-200).reverse();
               } else if (activeNav === "schools") {
@@ -560,7 +569,11 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               nowIso: new Date(nowMs).toISOString(),
               pricingMicropeach: store.pricingMicropeach,
               accessToken: cookieAuth.accessToken,
-              ...viewData
+              ...viewData,
+              canViewFinance,
+              // 共享页面缓存不能决定当前访问者的财务权限。
+              financeMatrix: canViewFinance && (activeNav === "console" || activeNav === "orders")
+                ? getFinanceMatrixCached(nowMs) : null
             };
           }
         }
@@ -568,13 +581,14 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         return {
           status: 200,
           headers: {
+            ...SECURITY_HEADERS,
             "content-type": "text/html; charset=utf-8",
             "cache-control": "no-store, no-cache, must-revalidate",
             "x-request-id": requestId,
             "x-response-time": `${Date.now() - nowMs}ms`,
             "server-timing": `app;dur=${Date.now() - nowMs}`
           },
-          rawBody: renderConsoleHtml(consoleCtx),
+          rawBody: renderConsoleHtml({ ...consoleCtx, canViewSupport: Boolean(viewer), canViewFinance }),
           body: okEnvelope("CONSOLE_PORTAL_OK", { portal: "cloud-in-school-console" }, requestId)
         };
       }
