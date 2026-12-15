@@ -639,11 +639,25 @@ export class PluginRegistryAndBroker {
     }
   }
 
+  // 安装清单、该安装的授权行和生效版本的声明缺一不可。暂停仅影响执行，不擦除本人授权。
+  _effectivePermissions(inst) {
+    if (!inst?.installation_id) return [];
+    const manifest = this.packages.get(pluginPackageKey(inst.plugin_id, inst.active_version))?.manifest;
+    if (!manifest || manifest.plugin_id !== inst.plugin_id || manifest.version !== inst.active_version) return [];
+    const declared = new Set(uniquePermissionList(manifest.permissions));
+    return uniquePermissionList(inst.granted_permissions).filter(permission => {
+      if (!declared.has(permission)) return false;
+      const row = this.pluginPermissionGrants.get(permissionGrantKey(inst.installation_id, permission));
+      return row?.installation_id === inst.installation_id && row.permission === permission &&
+        row.revoked_at === null && typeof row.granted_at === "string" && Number.isFinite(Date.parse(row.granted_at));
+    });
+  }
+
   _pendingPermissionDelta(inst) {
     if (!inst.pending_version) return [];
     const target = this.packages.get(pluginPackageKey(inst.plugin_id, inst.pending_version));
     if (!Array.isArray(target?.manifest?.permissions)) return inst.pending_permissions || [];
-    const granted = new Set(inst.granted_permissions || []);
+    const granted = new Set(this._effectivePermissions(inst));
     return uniquePermissionList(target.manifest.permissions).filter(permission => !granted.has(permission));
   }
 
@@ -663,7 +677,7 @@ export class PluginRegistryAndBroker {
       school_id: scope, plugin_id: pluginId, status: inst.status,
       active_version: inst.active_version, previous_version: inst.previous_version ?? null,
       pending_version: inst.pending_version ?? null, pending_permissions: this._pendingPermissionDelta(inst),
-      granted_permissions: [...(inst.granted_permissions || [])],
+      granted_permissions: this._effectivePermissions(inst),
       installed_at: inst.installed_at, updated_at: inst.updated_at
     };
     for (const field of ["disabled_reason", "pre_quarantine_status", "quarantine_reason", "quarantined_at"]) {
@@ -675,14 +689,16 @@ export class PluginRegistryAndBroker {
   installationETag(inst) {
     const permissions = version =>
       this.packages.get(pluginPackageKey(inst.plugin_id, version))?.manifest?.permissions ?? null;
-    const grants = (inst.granted_permissions || []).map(permission => {
+    const effective = this._effectivePermissions(inst);
+    const grants = effective.map(permission => {
       const row = this.pluginPermissionGrants.get(permissionGrantKey(inst.installation_id, permission));
       return row ? [row.permission, row.granted_at, row.revoked_at] : null;
     });
     const snapshot = [
       inst.installation_id, ownerIdOfInstallation(inst), inst.school_id, inst.plugin_id,
       inst.status, inst.active_version, inst.previous_version, inst.pending_version, inst.updated_at,
-      inst.granted_permissions, grants, this._pendingPermissionDelta(inst), permissions(inst.active_version),
+      effective, grants, this._pendingPermissionDelta(inst), permissions(inst.active_version),
+      inst.previous_version ? permissions(inst.previous_version) : null,
       inst.pending_version ? permissions(inst.pending_version) : null
     ];
     return '"' + crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex") + '"';
@@ -1100,7 +1116,7 @@ export class PluginRegistryAndBroker {
     return state;
   }
 
-  _syncPermissionGrantRows(installation) {
+  _syncPermissionGrantRows(installation, { approve = false } = {}) {
     const installationId = installation.installation_id;
     const nowIso = new Date().toISOString();
     const active = new Set(uniquePermissionList(installation.granted_permissions));
@@ -1110,9 +1126,14 @@ export class PluginRegistryAndBroker {
         this._writePluginRow(this.pluginPermissionGrants, key, { ...row, revoked_at: nowIso });
       }
     }
+    // 普通持久化只能缩权。创建授权或撤销后再次授予，必须来自首装或明确确认。
+    if (!approve) return;
     for (const permission of active) {
       const key = permissionGrantKey(installationId, permission);
       const existing = this.pluginPermissionGrants.get(key);
+      if (existing && (existing.installation_id !== installationId || existing.permission !== permission)) {
+        throw new ContractError("CONFLICT", "授权记录与当前安装不匹配，请核对后重试");
+      }
       if (!existing) {
         this._writePluginRow(this.pluginPermissionGrants, key, {
           installation_id: installationId,
@@ -1120,16 +1141,21 @@ export class PluginRegistryAndBroker {
           granted_at: nowIso,
           revoked_at: null
         });
-      } else if (existing.revoked_at) {
+      } else if (existing.revoked_at !== null || typeof existing.granted_at !== "string" ||
+                 !Number.isFinite(Date.parse(existing.granted_at))) {
         this._writePluginRow(this.pluginPermissionGrants, key, { ...existing, revoked_at: null, granted_at: nowIso });
       }
     }
   }
 
-  _saveInstallation(key, installation) {
+  _saveInstallation(key, installation, { approve = false } = {}) {
     const shaped = installationResponseShape(installation);
+    if (!approve) {
+      shaped.granted_permissions = this._effectivePermissions(shaped);
+      shaped.pending_permissions = this._pendingPermissionDelta(shaped);
+    }
     this._writePluginRow(this.userInstallations, key, shaped);
-    this._syncPermissionGrantRows(shaped);
+    this._syncPermissionGrantRows(shaped, { approve });
     this._persist();
     return shaped;
   }
@@ -1411,7 +1437,7 @@ export class PluginRegistryAndBroker {
         installed_at: nowIso,
         updated_at: nowIso
       });
-      this._saveInstallation(installKey, record);
+      this._saveInstallation(installKey, record, { approve: true });
       this._audit({
         actor_kind: "USER",
         actor_ref: userId,
@@ -1430,7 +1456,7 @@ export class PluginRegistryAndBroker {
       );
     }
 
-    const currentGranted = uniquePermissionList(existing.granted_permissions);
+    const currentGranted = this._effectivePermissions(existing);
     const addedPermissions = targetPermissions.filter((permission) => !currentGranted.includes(permission));
 
     if (addedPermissions.length > 0) {
@@ -1518,7 +1544,7 @@ export class PluginRegistryAndBroker {
       granted_permissions: targetPermissions,
       updated_at: nowIso
     };
-    return this._saveInstallation(installKey, confirmed);
+    return this._saveInstallation(installKey, confirmed, { approve: true });
   }
 
   transitionUserPlugin(userId, pluginId, options = {}) {
@@ -1606,9 +1632,12 @@ export class PluginRegistryAndBroker {
       return saved;
     }
     if (action === "ROLLBACK") {
-      const rollbackVer = targetVersion || inst.previous_version;
-      const rollbackPkg = rollbackVer ? this.packages.get(pluginPackageKey(pluginId, rollbackVer)) : null;
-      if (!rollbackVer || !rollbackPkg) {
+      const rollbackVer = targetVersion ?? inst.previous_version;
+      if (typeof rollbackVer !== "string" || !rollbackVer.trim()) {
+        throw new ContractError("BAD_REQUEST", "没有可用的回退版本");
+      }
+      const rollbackPkg = this.packages.get(pluginPackageKey(pluginId, rollbackVer));
+      if (!rollbackPkg) {
         throw new ContractError(
           "BAD_REQUEST",
           "No valid rollback version available for plugin '" + pluginId + "'"
@@ -1622,15 +1651,17 @@ export class PluginRegistryAndBroker {
         packageKey: pluginPackageKey(pluginId, rollbackVer),
         source: "rollback"
       });
-      const rollbackPermissions = uniquePermissionList(rollbackPkg.manifest.permissions);
+      // 同一目标的重复操作不得交换历史、取消待复核版本或改变暂停状态。
+      if (rollbackVer === inst.active_version) {
+        return this.getMyPluginInstallation(userId, pluginId, inst.school_id);
+      }
+      // 必须在更新 active_version 前计算交集，旧版未声明的权限也不能随回退生效。
+      const retained = intersectPermissionLists(this._effectivePermissions(inst), rollbackPkg.manifest.permissions);
       inst.previous_version = inst.active_version;
       inst.active_version = rollbackVer;
       inst.pending_version = null;
       inst.pending_permissions = [];
-      // W6-HOTFIX/S2: rollback is fail-closed. Grants that only existed for the
-      // newer version are removed immediately; the surviving set is exactly
-      // granted ∩ target-version-declared.
-      inst.granted_permissions = intersectPermissionLists(inst.granted_permissions, rollbackPermissions);
+      inst.granted_permissions = retained;
       // Rollback changes the selected version, not the user's enablement intent.
       // A disabled installation remains disabled until an explicit ENABLE.
       inst.status = inst.status === "DISABLED" ? "DISABLED" : "ENABLED";
@@ -1714,7 +1745,6 @@ export class PluginRegistryAndBroker {
       if (this._isPluginIsolated(inst.plugin_id)) continue;
       const pkg = this.packages.get(pluginPackageKey(inst.plugin_id, inst.active_version));
       if (!pkg) continue;
-      if (!(inst.granted_permissions || []).includes("ui.slot.render")) continue;
       try {
         // UI descriptors are security-sensitive output derived from the signed
         // manifest. Re-prove the exact persisted package before reading even one
@@ -1727,6 +1757,7 @@ export class PluginRegistryAndBroker {
         continue;
       }
 
+      if (!this._effectivePermissions(inst).includes("ui.slot.render")) continue;
       for (const slot of pkg.manifest.ui_slots || []) {
         if (slotId && slot.slot_id !== slotId) continue;
         descriptors.push({
@@ -1750,9 +1781,7 @@ export class PluginRegistryAndBroker {
     if (!inst || ownerIdOfInstallation(inst) !== userId || inst.plugin_id !== pluginId ||
         (schoolId && inst.school_id !== normalizeSchoolId(schoolId))) return null;
     const permission = "storage.scoped";
-    const grant = this.pluginPermissionGrants.get(permissionGrantKey(inst.installation_id, permission));
-    if (!isOperationallyEnabled(inst) || !inst.granted_permissions?.includes(permission) ||
-        !grant || grant.installation_id !== inst.installation_id || grant.permission !== permission || grant.revoked_at) {
+    if (!isOperationallyEnabled(inst)) {
       throw new ContractError("PLUGIN_PERMISSION_DENIED", "当前安装未启用或存储权限未获授权");
     }
     // 升级待确认时只使用旧版的签名清单与授权。缓存和持久数据遵循同一规则。
@@ -1760,6 +1789,9 @@ export class PluginRegistryAndBroker {
     const pkg = this.packages.get(packageKey);
     if (!pkg) throw new ContractError("NOT_FOUND", "找不到生效版本的扩展包");
     const manifest = this._verifyStoredPackageIntegrityOrQuarantine(pkg, { packageKey, source: "storage" });
+    if (!this._effectivePermissions(inst).includes(permission)) {
+      throw new ContractError("PLUGIN_PERMISSION_DENIED", "当前安装未启用或存储权限未获授权");
+    }
     if (manifest.plugin_id !== pluginId || manifest.version !== inst.active_version ||
         !manifest.permissions?.includes(permission)) {
       throw new ContractError("PLUGIN_PERMISSION_DENIED", "生效版本未声明存储权限");
@@ -1885,6 +1917,7 @@ export class PluginRegistryAndBroker {
       source: "command-invoke"
     });
 
+    const effective = this._effectivePermissions(inst);
     const cmdSpec = (pkg.manifest.commands || []).find((c) => c.name === commandName);
     if (!cmdSpec) {
       throw new ContractError(
@@ -1895,7 +1928,7 @@ export class PluginRegistryAndBroker {
 
     if (
       cmdSpec.required_permission &&
-      !(inst.granted_permissions || []).includes(cmdSpec.required_permission)
+      !effective.includes(cmdSpec.required_permission)
     ) {
       throw new ContractError(
         "PLUGIN_PERMISSION_DENIED",
@@ -1909,7 +1942,7 @@ export class PluginRegistryAndBroker {
     // reach an outbound URL through a weaker or missing permission declaration.
     if (
       cmdSpec.type === "open_url" &&
-      !(inst.granted_permissions || []).includes("network.request")
+      !effective.includes("network.request")
     ) {
       throw new ContractError(
         "PLUGIN_PERMISSION_DENIED",
@@ -1934,8 +1967,8 @@ export class PluginRegistryAndBroker {
 
     if (requestedOrigin) {
       const hasNetPerm =
-        (inst.granted_permissions || []).includes("network.request") ||
-        (inst.granted_permissions || []).includes("network.http.allowlist");
+        effective.includes("network.request") ||
+        effective.includes("network.http.allowlist");
       if (!hasNetPerm) {
         throw new ContractError(
           "PLUGIN_PERMISSION_DENIED",

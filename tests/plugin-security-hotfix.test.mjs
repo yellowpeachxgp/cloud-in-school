@@ -987,3 +987,118 @@ test("J14 混合快照保留已分区记录，旧键在升级后重启也不会�
   assert.equal(storageFor(next, user, id).read(false), null);
   assert.equal(next.store.pluginStorageEntries.get(legacyKey).plugin_version, "1.0.0");
 });
+
+test("#64 回退只继承当前清单、本人安装和有效授权行共有的权限，重启也不重新授予", async t => {
+  for (const missing of ["撤销", "缺行", "其他安装", "权限不符", "安装已移除"]) {
+    const { app, user, headers, id, install, own, change, restart } = pluginCommitScenario(t);
+    await install("1.0.0", storagePermissions);
+    const storage = storageFor(app, user, id);
+    storage.write(false, "旧版记录");
+    storage.write(true, "旧版缓存");
+    const upgraded = await install("1.1.0", storagePermissions);
+    assert.equal(upgraded.status, 201);
+    const key = own().installation_id + ":storage.scoped";
+    const grants = app.store.pluginPermissionGrants;
+    const row = grants.get(key);
+    assert.ok(row);
+    if (missing === "撤销") row.revoked_at = new Date().toISOString();
+    if (missing === "缺行") grants.delete(key);
+    if (missing === "其他安装") row.installation_id = "different-installation";
+    if (missing === "权限不符") row.permission = "network.request";
+    if (missing === "安装已移除") own().granted_permissions = ["ui.slot.render"];
+    storage.denied();
+    const read = await app.inject({ method: "GET", url: "/api/v1/plugins/" + id + "/installation?school_id=haut", headers });
+    assert.equal(read.status, 200);
+    assert.deepEqual(read.body.data.granted_permissions, ["ui.slot.render"]);
+    const body = { action: "ROLLBACK", school_id: "haut", scope: "installation", target_version: "1.0.0" };
+    assert.equal((await change(body, { "If-Match": upgraded.headers.etag })).status, 412);
+    const rolled = await change(body, { "If-Match": read.headers.etag });
+    assert.equal(rolled.status, 200, missing);
+    assert.equal(rolled.body.data.previous_version, "1.1.0");
+    assert.deepEqual(rolled.body.data.granted_permissions, ["ui.slot.render"]);
+    if (missing === "撤销") assert.ok(grants.get(key).revoked_at);
+    if (missing === "缺行") assert.equal(grants.has(key), false);
+    storage.denied();
+    assert.equal((await invokePing(app, headers)).status, 200);
+    const restored = restart();
+    assert.deepEqual(own(restored).granted_permissions, ["ui.slot.render"]);
+    storageFor(restored, user, id).denied();
+  }
+});
+
+test("#64 回退前生效清单未声明的权限不能只凭旧授权行恢复", async t => {
+  const { app, user, id, install, own, change } = pluginCommitScenario(t);
+  await install("1.0.0", storagePermissions);
+  const key = own().installation_id + ":storage.scoped";
+  const original = structuredClone(app.store.pluginPermissionGrants.get(key));
+  await install("1.1.0", ["ui.slot.render"]);
+  // 混合快照残留旧安装权限与授权行，但生效版本已收窄声明。
+  own().granted_permissions = [...storagePermissions];
+  app.store.pluginPermissionGrants.set(key, original);
+  const rolled = await change({ action: "ROLLBACK", target_version: "1.0.0" });
+  assert.equal(rolled.status, 200);
+  assert.deepEqual(rolled.body.data.granted_permissions, ["ui.slot.render"]);
+  assert.ok(app.store.pluginPermissionGrants.get(key).revoked_at);
+  storageFor(app, user, id).denied();
+});
+
+test("#64 重复回退到当前版本保留历史、待复核项、暂停状态和确认标记", async t => {
+  const { app, install, own, change, restart } = pluginCommitScenario(t);
+  await install("1.0.0");
+  await install("1.1.0");
+  const body = { action: "ROLLBACK", school_id: "haut", target_version: "1.0.0" };
+  const first = await change(body);
+  assert.equal(first.status, 200);
+  assert.equal(own().previous_version, "1.1.0");
+  const unchanged = async etag => {
+    const before = structuredClone(own());
+    const grants = structuredClone([...app.store.pluginPermissionGrants]);
+    const repeated = await change(body, { "If-Match": etag });
+    assert.equal(repeated.status, 200);
+    assert.equal(repeated.headers.etag, etag);
+    assert.deepEqual(own(), before);
+    assert.deepEqual([...app.store.pluginPermissionGrants], grants);
+    assert.equal(repeated.body.data.previous_version, "1.1.0");
+  };
+  await unchanged(first.headers.etag);
+  const pending = await install("1.2.0", storagePermissions);
+  assert.equal(pending.body.data.status, "PENDING_PERMISSION_REVIEW");
+  await unchanged(pending.headers.etag);
+  const paused = await change({ action: "DISABLE" });
+  await unchanged(paused.headers.etag);
+  const recovered = own(restart());
+  assert.equal(recovered.status, "DISABLED");
+  assert.equal(recovered.active_version, "1.0.0");
+  assert.equal(recovered.previous_version, "1.1.0");
+  assert.equal(recovered.pending_version, "1.2.0");
+  assert.deepEqual(recovered.pending_permissions, ["storage.scoped"]);
+});
+
+test("#64 授权行撤销后，暂停恢复、重新选择和回退都不得替代本人复核", async t => {
+  const { app, user, headers, install, own, change, id } = pluginCommitScenario(t);
+  await install("1.0.0", storagePermissions);
+  await install("1.1.0", storagePermissions);
+  const grantKey = own().installation_id + ":ui.slot.render";
+  app.store.pluginPermissionGrants.get(grantKey).revoked_at = new Date().toISOString();
+  const slots = () => app.pluginBroker.getResolvedUiSlotDescriptors(user.id, "campus.services", { schoolId: "haut" });
+  assert.deepEqual(slots(), []);
+  assert.equal((await invokePing(app, headers)).status, 403);
+  const paused = await change({ action: "DISABLE", school_id: "haut" });
+  assert.deepEqual(paused.body.data.granted_permissions, ["storage.scoped"]);
+  const resumed = await change({ action: "ENABLE", school_id: "haut" }, { "If-Match": paused.headers.etag });
+  assert.equal(resumed.body.data.status, "ENABLED");
+  assert.equal((await invokePing(app, headers)).status, 403);
+  const rolled = await change({ action: "ROLLBACK", target_version: "1.0.0" });
+  assert.deepEqual(rolled.body.data.granted_permissions, ["storage.scoped"]);
+  assert.ok(app.store.pluginPermissionGrants.get(grantKey).revoked_at);
+  const reselect = await app.inject({ method: "POST", url: "/api/v1/plugins/install", headers,
+    body: { plugin_id: id, version: "1.0.0", school_id: "haut" } });
+  assert.equal(reselect.body.data.status, "PENDING_PERMISSION_REVIEW");
+  assert.deepEqual(reselect.body.data.pending_permissions, ["ui.slot.render"]);
+  assert.deepEqual(slots(), []);
+  const approved = await change({ action: "ENABLE", school_id: "haut" }, { "If-Match": reselect.headers.etag });
+  assert.equal(approved.status, 200);
+  assert.equal(app.store.pluginPermissionGrants.get(grantKey).revoked_at, null);
+  assert.equal(slots().length, 1);
+  assert.equal((await invokePing(app, headers)).status, 200);
+});
