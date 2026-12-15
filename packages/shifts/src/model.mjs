@@ -19,9 +19,12 @@ export const recordOf = (week, id) => week.registrations.find(r => r.registratio
 export const related = req => [req.shift_id, req.target_shift_id].filter(Boolean);
 export const currentTerm = (org, id) => org.terms.find(t => t.member_id === id);
 
+export const activeBinding = (binding, schoolId) =>
+  binding.school_id === schoolId && binding.status === "DELEGATED_ACTIVE" && !binding.revoked_at;
+
 export function context(store, org, member, now, reason) {
   const bound = new Set(Array.from(store.schoolBindings.values())
-    .filter(b => b.school_id === org.school_id && b.status === "DELEGATED_ACTIVE" && !b.revoked_at)
+    .filter(b => activeBinding(b, org.school_id))
     .map(b => b.cloud_user_id));
   const members = new Set(Array.from(store.groupMembers.values())
     .filter(m => m.group_id === org.group_id && m.school_id === org.school_id &&

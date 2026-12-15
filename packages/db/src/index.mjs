@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { cleanShiftHistory, validateShiftSnapshot } from "../../shifts/src/storage.mjs";
+import { cleanShiftHistory, endUnboundShiftTerms, validateShiftSnapshot } from "../../shifts/src/storage.mjs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -4424,6 +4424,7 @@ export class CloudDatabaseStore {
     const ts = new Date(nowMs).toISOString();
     const targetStudentNo = String(binding.student_no || "").trim();
     const affectedBindingIds = new Set([bindingId]);
+    let revokedActiveBinding = false;
 
     for (const b of this.schoolBindings.values()) {
       if (
@@ -4434,6 +4435,7 @@ export class CloudDatabaseStore {
       ) {
         affectedBindingIds.add(b.id);
         if (!b.revoked_at) {
+          if (b.status === "DELEGATED_ACTIVE") revokedActiveBinding = true;
           b.revoked_at = ts;
           b.status = "REVOKED";
         }
@@ -4485,6 +4487,8 @@ export class CloudDatabaseStore {
         ev.actual_at = ts;
       }
     }
+
+    if (revokedActiveBinding) endUnboundShiftTerms(this, cloudUserId, binding.school_id, nowMs);
 
     this.recordAudit({
       actor_kind: "USER",

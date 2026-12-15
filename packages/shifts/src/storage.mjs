@@ -1,19 +1,37 @@
 import { dateOnly, marks, validateRules, validateSlot } from "./input.mjs";
-import { active, audit, context, currentTerm, overlaps, reconcile, slotOf, stripCopiedReasons } from "./model.mjs";
+import { active, activeBinding, audit, context, currentTerm, overlaps, reconcile, slotOf, stripCopiedReasons } from "./model.mjs";
 
 // 退群与群服务共用一次快照发布。新入群取得新的 member_id，不能继承原任命。
 export function endShiftMembership(store, member, actor, now, undo) {
+  finishTerm(store, member, now, "群成员任期结束", actor, undo);
+}
+
+// 同校仍有有效绑定时，群内值班资格不变。最后一条失效时只结束值班任期，不改动群身份。
+// 由解绑级联统一落盘，自动递补的审计不向候补人披露原成员的解绑信息。
+export function endUnboundShiftTerms(store, userId, schoolId, now) {
+  if (!store.shiftOrganizations.size) return;
+  for (const binding of store.schoolBindings.values()) {
+    if (binding.cloud_user_id === userId && activeBinding(binding, schoolId)) return;
+  }
+  for (const member of store.groupMembers.values()) {
+    if (member.cloud_user_id !== userId || member.school_id !== schoolId || member.status !== "ACTIVE") continue;
+    if (store.shiftOrganizations.get(member.group_id)?.school_id !== schoolId) continue;
+    finishTerm(store, member, now, "同校值班资格失效");
+  }
+}
+
+function finishTerm(store, member, now, reason, actor, undo) {
   const old = store.shiftOrganizations?.get(member.group_id);
   if (!old) return;
   const org = structuredClone(old);
   const term = currentTerm(org, member.id);
   if (!term || term.ended) return;
-  const ctx = context(store, org, actor, now, "群成员任期结束");
+  const ctx = context(store, org, actor, now, reason);
   audit(ctx, org, "END_TERM", member.id, term, { ...term, ended: true });
   term.ended = true;
   org.version++;
   for (const week of org.weeks) reconcile(ctx, week);
-  undo.push(() => store.shiftOrganizations.set(member.group_id, old));
+  undo?.push(() => store.shiftOrganizations.set(member.group_id, old));
   store.shiftOrganizations.set(member.group_id, org);
 }
 

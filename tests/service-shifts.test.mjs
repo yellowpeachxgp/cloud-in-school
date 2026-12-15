@@ -146,6 +146,109 @@ test("J23 同班最后一席、跨端同键、两键重复、候补补位、退�
   assert.equal((await write(c, second, { action: "JOIN", shift_id: future.shifts[0].shift_id })).status, 409);
 });
 
+test("J23 正式解绑在同一快照递补，开班前只读和重启后仍能申报、考勤与周结", async t => {
+  const f = await fixture(t, true);
+  const { owner, lead, a, b, c, get, write, mutate, call } = f;
+  await mutate(owner, null, { action: "CONFIGURE", rules: { ...(await get(owner)).rules, days: [1], waitlist_capacity: 2 } });
+  const shift_id = (await f.publish()).shifts[0].shift_id;
+  const join = { action: "JOIN", shift_id };
+  const old = data(await write(a, first, join)).resource_id;
+  const next = data(await write(b, first, join));
+  assert.equal(next.status, "WAITLISTED");
+  assert.equal(data(await write(c, first, join)).status, "WAITLISTED");
+  const request = data(await write(a, first, { action: "LEAVE", registration_id: old, reason }));
+  const version = (await get(owner, first)).version;
+  const orgVersion = (await get(owner)).version;
+  const unbound = data(await call(a, "DELETE", "/api/v1/school-bindings/" + a.binding));
+  assert.equal(unbound.status, "REVOKED");
+
+  const assertPromoted = async () => {
+    const view = await get(b, first);
+    assert.equal(view.version, version + 1);
+    assert.deepEqual(view.shifts[0].today, [b.member]);
+    assert.equal(view.registrations[0].registration_id, next.resource_id);
+    assert.equal(view.registrations[0].status, "ENROLLED");
+    assert.equal(view.history.filter(event => event.action === "PROMOTE").length, 1);
+    assert.equal((await get(c, first)).registrations[0].position, 1);
+    const all = await get(owner, first);
+    assert.equal(all.registrations.find(row => row.registration_id === old).status, "DEPARTED");
+    assert.equal(all.requests.find(row => row.request_id === request.resource_id).status, "VOID");
+    const changed = all.history.filter(e => ["DEPART", "PROMOTE"].includes(e.action));
+    assert.deepEqual(changed.map(e => [e.action, e.resource_id, e.before.status, e.after.status]), [
+      ["DEPART", old, "ENROLLED", "DEPARTED"], ["PROMOTE", next.resource_id, "WAITLISTED", "ENROLLED"]
+    ]);
+    const org = await get(owner);
+    assert.equal(org.version, orgVersion + 1);
+    assert.equal(org.terms.find(term => term.member_id === a.member).ended, true);
+    assert.equal(f.app.store.groupMembers.get(a.member).status, "ACTIVE");
+  };
+  // 只做查询，不能靠下一次排班写入顺带保存第一次看到的补位。
+  await assertPromoted();
+  await assertPromoted();
+  f.restart();
+  f.advance(first + "T19:00:00");
+  await assertPromoted();
+  const registration_id = next.resource_id;
+  data(await write(b, first, { action: "REPORT", registration_id, claim: "PRESENT", reason }));
+  await mutate(lead, first, { action: "ATTENDANCE", registration_id, mark: "PRESENT" });
+  await mutate(b, first, { action: "VERIFY", registration_id, agree: true });
+  f.advance(first + "T21:05:00");
+  await mutate(owner, first, { action: "CLOSE" });
+  f.restart();
+  const closed = await get(b, first);
+  assert.equal(closed.status, "CLOSED");
+  assert.equal(closed.registrations[0].report, "PRESENT");
+  assert.equal(closed.registrations[0].verification, "AGREED");
+  assert.equal(closed.statistics[0].present, 1);
+  assert.equal(closed.statistics[0].credited, 1);
+  assert.deepEqual(closed.statistics[0].records, [registration_id]);
+  const exported = data(await call(owner, "GET", f.root + "/" + first + "/export"));
+  assert.deepEqual(exported.statistics.filter(row => row.member_id === b.member), closed.statistics);
+  assert.ok(!exported.statistics.some(row => row.member_id === a.member));
+});
+
+test("J23 同校还有有效绑定不释放名额，其他学校绑定不能维持本校资格", async t => {
+  const f = await fixture(t, true);
+  const { a, b, owner, get, write, call } = f;
+  const shift_id = (await f.publish()).shifts[0].shift_id;
+  const join = { action: "JOIN", shift_id };
+  data(await write(a, first, join));
+  data(await write(b, first, join));
+  const before = await get(owner, first);
+  const store = f.app.store;
+  const extra = (school_id) => {
+    const binding = { ...store.schoolBindings.get(a.binding), id: randomUUID(), school_id, student_no: "test-" + randomUUID() };
+    store.schoolBindings.set(binding.id, binding);
+    store.indexUserScoped("schoolBindings", binding.id, a.id);
+    return binding.id;
+  };
+  const remaining = extra("haut");
+  extra("other-school");
+  data(await call(a, "DELETE", "/api/v1/school-bindings/" + a.binding));
+  assert.deepEqual(await get(owner, first), before);
+  f.advance(first + "T18:30:00");
+  data(await call(a, "DELETE", "/api/v1/school-bindings/" + remaining));
+  f.restart();
+  const after = await get(owner, first);
+  assert.equal(after.version, before.version + 1);
+  assert.deepEqual(after.shifts[0].today, [b.member]);
+  assert.equal(after.history.filter(event => event.action === "PROMOTE").length, 1);
+});
+
+test("J23 开班后解绑不回溯替换正选或临时转正候补", async t => {
+  const f = await fixture(t, true);
+  const { a, b, owner, get, write, call } = f;
+  const join = { action: "JOIN", shift_id: (await f.publish()).shifts[0].shift_id };
+  data(await write(a, first, join));
+  data(await write(b, first, join));
+  f.advance(first + "T19:05:00");
+  data(await call(a, "DELETE", "/api/v1/school-bindings/" + a.binding));
+  f.restart();
+  const after = await get(owner, first);
+  assert.deepEqual(after.registrations.map(r => r.status), ["ENROLLED", "WAITLISTED"]);
+  assert.ok(!after.history.some(e => e.action === "PROMOTE"));
+});
+
 test("J23 换班须双方同意和两班审核，交接撤销旧审批，退出只释放换入的班次", async t => {
   const f = await fixture(t);
   const { a, b, c, lead, backup, owner, mutate, write, get } = f;
