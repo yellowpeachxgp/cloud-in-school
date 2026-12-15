@@ -623,3 +623,46 @@ test("J23 换班对方兼任部长仍看不到申请理由和审计副本，不�
   data(await write(a, first, { action: "WITHDRAW_REQUEST", request_id, reason }));
   await checkPartner("WITHDRAWN");
 });
+
+test("J23 部长离任后候补冻结，交接提交成功才按原顺序补位", async t => {
+  const f = await fixture(t, true);
+  const { owner, a, b, c, lead, backup, get, write, mutate } = f;
+  const rules = { ...(await get(owner)).rules, days: [1], waitlist_capacity: 2 };
+  await mutate(owner, null, { action: "CONFIGURE", rules });
+  const shift_id = (await f.publish()).shifts[0].shift_id;
+  const join = { action: "JOIN", shift_id };
+  const registration_id = data(await write(a, first, join)).resource_id;
+  assert.equal(data(await write(b, first, join)).status, "WAITLISTED");
+  assert.equal(data(await write(c, first, join)).status, "WAITLISTED");
+  await mutate(owner, null, { action: "END_TERM", member_id: lead.member });
+  data(await write(a, first, { action: "WITHDRAW", registration_id, reason }));
+  const frozen = async () => {
+    const view = await get(owner, first);
+    assert.equal(view.shifts[0].leader_id, undefined);
+    assert.equal(view.shifts[0].enrolled, 0);
+    assert.equal(view.shifts[0].waiting, 2);
+    assert.deepEqual(view.registrations.filter(r => r.status === "WAITLISTED")
+      .map(r => [r.member_id, r.position]), [[b.member, 1], [c.member, 2]]);
+    assert.ok(!view.history.some(e => e.action === "PROMOTE"));
+  };
+  await frozen();
+  await mutate(owner, first, { action: "EDIT", shift_id, capacity: 1, waitlist_capacity: 2, location: "临时服务点" });
+  assert.equal((await write(a, first, join)).status, 409);
+  f.restart();
+  await frozen();
+  const assign = { action: "ASSIGN", shift_id, leader_id: backup.member, reason,
+    expected_version: (await get(owner, first)).version };
+  const once = key();
+  f.app.store._persistFaultInject = "rename";
+  assert.equal((await write(owner, first, assign, once)).status, 503);
+  f.app.store._persistFaultInject = null;
+  await frozen();
+  data(await write(owner, first, assign, once));
+  f.restart();
+  assert.equal((await write(owner, first, assign, once)).body.code, "REQUEST_DUPLICATE");
+  const final = await get(owner, first);
+  assert.equal(final.shifts[0].leader_id, backup.member);
+  assert.equal(final.registrations.find(r => r.member_id === b.member).status, "ENROLLED");
+  assert.equal(final.registrations.find(r => r.member_id === c.member).position, 1);
+  assert.equal(final.history.filter(e => e.action === "PROMOTE").length, 1);
+});

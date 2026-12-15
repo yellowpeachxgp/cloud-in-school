@@ -117,6 +117,9 @@ export function register(ctx, week, slot, member, substitute = false, allowWaiti
 // 按登记次序补位，过期开班后不把未到场的候补变成应到成员。
 export function promote(ctx, week, slot) {
   if (week.status !== "OPEN" || clock(week, slot) <= ctx.now) return;
+  // 缺任时保留原候补顺序。交接成功后由同一提交补位。
+  if (!slot.leader_id || !eligible(ctx, slot.leader_id, ctx.today, true) ||
+      !eligible(ctx, slot.leader_id, shiftDate(week, slot), true)) return;
   const rows = week.registrations.filter(r => r.shift_id === slot.shift_id);
   let remaining = slot.capacity - rows.filter(r => r.status === "ENROLLED").length;
   for (const row of rows) {

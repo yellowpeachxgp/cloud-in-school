@@ -223,8 +223,8 @@ function updateWeek(ctx, week, body) {
           rows.filter(r => r.status === "WAITLISTED").length > body.waitlist_capacity) conflict("不能移除已有名额");
       change(ctx, week, slot, { location: body.location, capacity: body.capacity,
         waitlist_capacity: body.waitlist_capacity }, action);
-      promote(ctx, week, slot);
     }
+    promote(ctx, week, slot);
     return [slot.shift_id, "UPDATED"];
   }
   if (body.request_id) return decide(ctx, week, body);
