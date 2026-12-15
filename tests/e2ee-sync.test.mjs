@@ -973,7 +973,9 @@ test("W4-11 review regression: export allowlist preserves AEAD key_id byte-for-b
 
 test("W4-11 review regression: authenticated malformed, over-limit, and wrong-shape PUT bodies count ingress once at HTTP boundary", async (t) => {
   const app = createTestApp();
-  const { fixture, deviceId } = await setupDeviceUser(app, "sync_http_ingress_user");
+  // 真实 HTTP 服务使用系统时间，夹具和请求要采用相同时间基准。
+  const httpNow = Date.now();
+  const { fixture, deviceId } = await setupDeviceUser(app, "sync_http_ingress_user", httpNow);
   const server = app.createHttpServer();
   t.after(() => {
     try { server.closeAllConnections?.(); } catch {}
@@ -988,7 +990,7 @@ test("W4-11 review regression: authenticated malformed, over-limit, and wrong-sh
     const response = await fetch("http://127.0.0.1:" + port + "/api/v1/sync/blobs/" + crypto.randomUUID(), {
       method: "PUT",
       headers: {
-        ...fixture.auth,
+        ...fixture.authAt(httpNow),
         "content-type": "application/json",
         "x-dis-sync-device-id": deviceId,
         "idempotency-key": nextKey(label)
@@ -1029,7 +1031,16 @@ test("W4-11 review regression: authenticated malformed, over-limit, and wrong-sh
   // Aggregation invariant: same-hour attempts share one bounded bucket row per
   // direction instead of one durable row per attempt, however hard clients retry.
   const bucketRows = ingressRows().filter((row) => Number.isSafeInteger(row.bucket_start_ms));
-  assert.ok(bucketRows.length <= 1, "same-bucket attempts must aggregate into at most one ingress row, got " + bucketRows.length);
+  // 三次真实网络请求可能跨整点。逐小时检查唯一性，同时拒绝窗口外的记录。
+  const firstHour = Math.floor(httpNow / HOUR) * HOUR;
+  const lastHour = Math.floor(Date.now() / HOUR) * HOUR;
+  assert.ok(bucketRows.length > 0);
+  assert.equal(bucketRows.length, ingressRows().length);
+  assert.equal(new Set(bucketRows.map(row => row.bucket_start_ms)).size, bucketRows.length);
+  for (const row of bucketRows) {
+    assert.equal(row.bucket_start_ms % HOUR, 0);
+    assert.ok(row.bucket_start_ms >= firstHour && row.bucket_start_ms <= lastHour);
+  }
 });
 
 
@@ -1480,7 +1491,8 @@ test("W4-11 review regression: multiple accounts reach their exact live-byte quo
 
 test("W4-11 review regression: streaming past the body cap yields HTTP 413 instead of a connection reset", async (t) => {
   const app = createTestApp();
-  const { fixture, deviceId } = await setupDeviceUser(app, "sync_stream_user");
+  const httpNow = Date.now();
+  const { fixture, deviceId } = await setupDeviceUser(app, "sync_stream_user", httpNow);
   const server = app.createHttpServer();
   t.after(() => {
     try { server.closeAllConnections?.(); } catch {}
@@ -1514,7 +1526,7 @@ test("W4-11 review regression: streaming past the body cap yields HTTP 413 inste
       const head =
         "PUT /api/v1/sync/blobs/" + crypto.randomUUID() + " HTTP/1.1\r\n" +
         "host: 127.0.0.1\r\n" +
-        "authorization: " + fixture.auth.authorization + "\r\n" +
+        "authorization: " + fixture.authAt(httpNow).authorization + "\r\n" +
         "content-type: application/json\r\n" +
         "x-dis-sync-device-id: " + deviceId + "\r\n" +
         "idempotency-key: " + nextKey("sync-stream-oversize") + "\r\n" +

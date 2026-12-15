@@ -16,10 +16,13 @@
 
 - CIS_DEVBOX：解析完整值、authority、host 和用户部分；
 - CIS_CAMPUS_ROOT：解析校园根路径；
+- CIS_SCAN_LOCAL_LOGIN 由包装器传递自动探测的登录名，短账号也检查。
 - CIS_SECRET_SCAN_EXTRA_LITERALS：按换行分隔的额外字面量；
 - --extra-literal：可重复传入的额外字面量。
 
 cis-gate 或调用方只能在进程环境/命令行参数中传入这些值，不得把真实值写入仓库。没有运行时输入时，扫描器仍执行通用 IP、user@host、服务器物理路径、Token、私钥、凭据赋值和 .env 检查。/Volumes/... 本机 worktree 路径按 AUTO-007 不属于 D16 秘密，不作为违规扫描目标。
+
+自动采集的登录名由 `local-login` 逐处按字面值检查。默认拦截，包括 `RUN_AS`、配置项、命令参数、用户目录、账号说明及未知写法。只对匹配完整格式的金额字段、组件名、样式用法和数值常量排除误报。同行其他位置继续检查。显式开发机账号、额外字面量、主机名和目录均不使用这些例外。运行时命中不可用白名单豁免。
 
 ## 覆盖规则
 
@@ -67,7 +70,7 @@ cis-gate 的 secrets 门禁应在检出待测 SHA 后优先执行可执行包装
 
     tools/secret-scan/run
 
-包装器会调用 scan.mjs；当 CIS_CAMPUS_ROOT 已在进程环境中存在时，会把当前执行账号和 hostname 合并进 CIS_SECRET_SCAN_EXTRA_LITERALS 环境变量传入，而不是暴露在命令行 argv 中，用于覆盖开发机账号/地址而不在仓库中硬编码。直接手工扫描仍可使用：
+设置 CIS_CAMPUS_ROOT 时，包装器把当前执行账号放入 CIS_SCAN_LOCAL_LOGIN，把主机名追加到 CIS_SECRET_SCAN_EXTRA_LITERALS。两者都只通过进程环境传递。直接手工扫描可使用以下命令。
 
     node tools/secret-scan/scan.mjs --root .
 
