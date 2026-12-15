@@ -1,5 +1,5 @@
 import { dateOnly, marks, validateRules, validateSlot } from "./input.mjs";
-import { active, audit, context, currentTerm, overlaps, reconcile, slotOf } from "./model.mjs";
+import { active, audit, context, currentTerm, overlaps, reconcile, slotOf, stripCopiedReasons } from "./model.mjs";
 
 // 退群与群服务共用一次快照发布。新入群取得新的 member_id，不能继承原任命。
 export function endShiftMembership(store, member, actor, now, undo) {
@@ -43,8 +43,39 @@ export function exportMyShifts(store, userId) {
   return structuredClone(entries);
 }
 
+// 旧版在每次核对和补记时复制整行。即使旧操作人已擦除，也能按字段删除孤立副本。
+export function cleanShiftHistory(organizations) {
+  let changed = false;
+  for (const org of organizations.values()) {
+    for (const scope of [org, ...org.weeks]) {
+      for (const event of scope.history) {
+        if (stripCopiedReasons(event.before)) changed = true;
+        if (stripCopiedReasons(event.after)) changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function anonymizeAttendance(week, erased) {
+  const writers = new Map();
+  // 历史按追加顺序保存。同一时刻有多次补记时，以最后一条决定当前理由的归属。
+  for (const event of week.history) {
+    if (!["ATTENDANCE", "CORRECT"].includes(event.action)) continue;
+    writers.set(event.resource_id, event.actor_id);
+    if (erased.has(event.actor_id)) {
+      delete event.actor_id;
+      delete event.reason;
+    }
+  }
+  for (const row of week.registrations) {
+    if (erased.has(writers.get(row.registration_id))) delete row.reason;
+  }
+}
+
 // 仅在数据删除隔离副本中运行。先取成员编号，等群组级联结束后再处理残存周表。
 export function purgeShifts(store, ids, now) {
+  cleanShiftHistory(store.shiftOrganizations);
   let removed = 0;
   for (const [key, org] of store.shiftOrganizations) {
     if (!store.groups.has(key)) {
@@ -72,11 +103,7 @@ export function purgeShifts(store, ids, now) {
         week.shifts.some(s => erased.has(s.leader_id)) ||
         week.requests.some(r => erased.has(r.member_id) || erased.has(r.partner_id));
       if (!touched) continue;
-      for (const event of week.history) {
-        if (!erased.has(event.actor_id)) continue;
-        const record = week.registrations.find(r => r.registration_id === event.resource_id);
-        if (record && ["ATTENDANCE", "CORRECT"].includes(event.action)) delete record.reason;
-      }
+      anonymizeAttendance(week, erased);
       week.history = week.history.filter(keepEvent);
       week.registrations = week.registrations.filter(r => !erased.has(r.member_id));
       week.requests = week.requests.filter(r => !erased.has(r.member_id) && !erased.has(r.partner_id));

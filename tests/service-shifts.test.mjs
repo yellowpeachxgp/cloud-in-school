@@ -349,3 +349,74 @@ test("J23 自定义班次、容量和预约冲突逐项校验，过期任期不�
   f.advance("2026-12-15T10:00:00");
   assert.equal((await f.call(a, "GET", f.root + "/" + first)).status, 403);
 });
+
+test("J23 部长擦除后清除成员核对前后值中的旧理由，保留本人说明与接任者更正", async t => {
+  const f = await fixture(t, true);
+  const { owner, lead, backup, a, b, call, get, mutate, write } = f;
+  const rules = { ...(await get(owner)).rules, capacity: 2, days: [1] };
+  await mutate(owner, null, { action: "CONFIGURE", rules });
+  const shift_id = (await f.publish()).shifts[0].shift_id;
+  const join = { action: "JOIN", shift_id };
+  const firstRecord = data(await write(a, first, join)).resource_id;
+  const secondRecord = data(await write(b, first, join)).resource_id;
+  const oldReason = "原部长单独核对说明";
+  const replacementReason = "接任者重新核验";
+  const personal = "本人已核对当班时间";
+  f.advance(first + "T19:20:00");
+  for (const [person, registration_id] of [[a, firstRecord], [b, secondRecord]]) {
+    await mutate(lead, first, { action: "ATTENDANCE", registration_id, mark: "LATE", reason: oldReason });
+    await mutate(person, first, { action: "VERIFY", registration_id, agree: true, reason: personal });
+    const verification = (await get(person, first)).history.find(e => e.action === "VERIFY");
+    assert.equal(verification.reason, personal);
+    assert.ok(!JSON.stringify(verification).includes(oldReason));
+  }
+  await mutate(owner, first, { action: "ASSIGN", shift_id, leader_id: backup.member });
+  await mutate(backup, first, { action: "ATTENDANCE", registration_id: secondRecord,
+    mark: "PRESENT", reason: replacementReason });
+
+  // 注入旧版本已持久化的状态副本，覆盖后续核对和接任者改写两条历史。
+  const org = () => [...f.app.store.shiftOrganizations.values()][0];
+  const restoreCopies = () => {
+    for (const event of org().weeks[0].history) {
+      if (event.action === "VERIFY") {
+        event.before.reason = oldReason;
+        event.after.reason = oldReason;
+        event.after.verification_reason = personal;
+      }
+      if (event.actor_id === backup.member && event.action === "ATTENDANCE") event.before.reason = oldReason;
+    }
+  };
+  restoreCopies();
+  f.app.store.flushSnapshotStrictSync();
+  f.restart();
+  assert.ok(org().weeks[0].history.filter(e => e.action === "VERIFY").every(e =>
+    !Object.hasOwn(e.before, "reason") && !Object.hasOwn(e.after, "reason") &&
+    !Object.hasOwn(e.after, "verification_reason")));
+  assert.equal((await get(a, first)).registrations[0].reason, oldReason);
+  restoreCopies();
+  f.app.store._persistFaultInject = "rename";
+  assert.equal((await call(lead, "POST", "/api/v1/me/data-delete")).status, 503);
+  f.app.store._persistFaultInject = null;
+  assert.equal((await get(a, first)).registrations[0].reason, oldReason);
+  data(await call(lead, "POST", "/api/v1/me/data-delete"), 202);
+  for (const readback of ["提交后", "重启后"]) {
+    if (readback === "重启后") f.restart();
+    const stored = JSON.stringify(org());
+    assert.ok(!stored.includes(oldReason), readback);
+    assert.ok(!stored.includes(lead.member), readback);
+    const own = await get(a, first);
+    assert.equal(own.registrations[0].reason, undefined);
+    assert.equal(own.registrations[0].verification_reason, personal);
+    const mark = own.history.find(e => e.action === "ATTENDANCE");
+    assert.equal(mark.actor_id, undefined);
+    assert.equal(mark.reason, undefined);
+    assert.equal(mark.after.mark, "LATE");
+    assert.equal(own.statistics[0].late, 1);
+    const replaced = await get(b, first);
+    assert.equal(replaced.registrations[0].reason, replacementReason);
+    assert.equal(replaced.registrations[0].mark, "PRESENT");
+    assert.equal(replaced.history.find(e => e.actor_id === backup.member).reason, replacementReason);
+    const exported = data(await call(a, "POST", "/api/v1/me/data-export")).service_shifts;
+    assert.ok(!JSON.stringify(exported).includes(oldReason));
+  }
+});

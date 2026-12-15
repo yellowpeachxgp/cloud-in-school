@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { validateShiftSnapshot } from "../../shifts/src/storage.mjs";
+import { cleanShiftHistory, validateShiftSnapshot } from "../../shifts/src/storage.mjs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -3556,7 +3556,7 @@ export class CloudDatabaseStore {
 
   migrateAndRecoverState(nowMs = Date.now()) {
     const ts = new Date(nowMs).toISOString();
-    let mutated = false;
+    let mutated = cleanShiftHistory(this.shiftOrganizations);
 
     // 1. Recover in-flight attempts that crashed in DISPATCH_INTENT / DISPATCHED -> RESULT_UNKNOWN (never blind-retry!)
     for (const att of this.reservationAttempts.values()) {

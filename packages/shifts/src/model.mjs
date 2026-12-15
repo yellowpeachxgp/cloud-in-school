@@ -41,10 +41,28 @@ export function leads(ctx, week, slot) {
     eligible(ctx, ctx.actor, shiftDate(week, slot), true);
 }
 
+// 理由归本次操作人所有。前后值只保存状态，不继承他人的考勤、请假、申报或核对说明。
+export function stripCopiedReasons(value) {
+  let changed = false;
+  for (const field of ["reason", "report_reason", "verification_reason"]) {
+    if (value && Object.hasOwn(value, field)) {
+      delete value[field];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function auditState(value) {
+  const snapshot = structuredClone(value ?? {});
+  stripCopiedReasons(snapshot);
+  return snapshot;
+}
+
 export function audit(ctx, target, action, resource, before, after, reason = ctx.reason) {
   target.history.push({ action, resource_id: resource, at: new Date(ctx.now).toISOString(),
     ...(ctx.actor ? { actor_id: ctx.actor } : {}), ...(reason ? { reason } : {}),
-    before: structuredClone(before ?? {}), after: structuredClone(after ?? {}) });
+    before: auditState(before), after: auditState(after) });
 }
 
 export function change(ctx, week, row, patch, action, reason) {
