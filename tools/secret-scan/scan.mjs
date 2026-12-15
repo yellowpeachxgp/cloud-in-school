@@ -466,7 +466,7 @@ export function runtimeSensitiveNeedles(extraLiterals) {
 
 // 自动发现的本机登录名可能也出现在品牌、计量单位、变量或样式名中。
 // 手工指定的字面量、主机和目录仍逐字匹配，不受这里的上下文判断影响。
-function hasLoginContext(line, login) {
+function hasLoginContext(line, login, file) {
   if (line.trim() === login) return true;
   let pos = line.indexOf(login);
   while (pos !== -1) {
@@ -476,7 +476,7 @@ function hasLoginContext(line, login) {
         /[\\/](?:home|users)[\\/]$/i.test(before) ||
         /(?:user(?:name)?|login|owner|account|devbox|账号|帐号|用户(?:名)?|登录名|账户|开发机|运维)[\s"'\x60:=：为是_-]*$/i.test(before) ||
         /(?:^|\s)(?:ssh|scp|su|sudo|chown|rsync|sftp)\s+(?:[^\s]+\s+)*["']?$/.test(before)) return true;
-    if (!isBusinessLoginOccurrence(line, pos, login, before)) return true;
+    if (!isBusinessLoginOccurrence(line, pos, login, before, file)) return true;
     pos = line.indexOf(login, pos + 1);
   }
   return false;
@@ -484,14 +484,42 @@ function hasLoginContext(line, login) {
 
 // 自动登录名默认逐字拦截。仅对当前位置核对完整业务词，不能放行同一行的其他位置。
 // 前后各取有界片段，避免长行上为每次出现重复复制或匹配整行。
-function isBusinessLoginOccurrence(line, pos, login, before) {
+function isBusinessLoginOccurrence(line, pos, login, before, file) {
   if (!/^[a-z][a-z0-9]{3,31}$/i.test(login)) return false;
   const end = pos + login.length;
   const tail = line.slice(end, end + 96);
 
+  // 原有合成角色的名称只与登录名部分重叠。限定到原测试文件和完整字段，
+  // 不放行同名账号、追加参数、其他文件或同一行的其他值。
+  if (pos === before.length && end + tail.length === line.length &&
+      /^tests\/(?:contract-parity|redis-buffer-high-concurrency|triple-schedule)\.test\.mjs$/.test(file) &&
+      before.trimStart() === 'username: "yellow' && tail.trimEnd() === '",') return true;
+
+  if (file === "apps/console/src/main.mjs" &&
+      /id="aa-approver" type="text" placeholder="如 [^"]+ 或 owner:yellow$/.test(before) &&
+      tail === '" />') return true;
+
   // 配置值、命令参数和账号说明不能借用下列业务写法。
   if (/(?:run[_-]?as(?:user)?|user(?:name)?|login|account|owner|principal|uid|group|identity|--user|-u)["'\x60\s:：=]+[a-z0-9_.-]*$/i.test(before)) return false;
   if (/(?:^|\s)(?:runuser|setpriv|gosu|doas|docker|podman|usermod|useradd)\s[^;|&]*$/.test(before)) return false;
+
+  // # 仅标记当前词中的重叠部分。先取完整符号，禁止按变量前缀或文件整片豁免。
+  const prefix = before.match(/\w*$/)[0];
+  const suffix = tail.match(/^\w*/)[0];
+  const symbol = (prefix + login + suffix).replaceAll(login, "#");
+  if (REVIEWED_BILLING_FIELDS.has(symbol) || REVIEWED_ACCOUNT_SYMBOLS.has(symbol)) return true;
+  if (symbol === "yellow#xgp" && (
+    /^xgp\/(?:day|cloud)-in-school(?:\.git)?(?![\w.-])/.test(tail) ||
+    /(?:^|[^\w.-])(?:campus|auth)\.yellow$/.test(before) && /^xgp\.com(?![\w.-])/.test(tail) ||
+    /(?:github:|REPO_OWNER\s*=\s*")yellow$/.test(before) && /^xgp["']/.test(tail) ||
+    /host\.endsWith\("\.yellow$/.test(before) && /^xgp\.com"\)/.test(tail)
+  )) return true;
+
+  if (file === "tests/contract-parity.test.mjs") {
+    if (/^(?:sim_0_#|student_zero_#|zero_#_user|sim_funded_#|student_funded_#|funded_#_user)$/.test(symbol)) return true;
+    if (/\b0-$/.test(before) && /^(?: stops at SKIPPED_FINANCE| (?:user calling )?execute-now|!)/.test(tail)) return true;
+  }
+  if (symbol === "#" && isReviewedUnitUse(file, before, tail)) return true;
 
   // 金额字段及组件名。必须是完整的已知词，不能只因存在下划线、驼峰或某个前缀就略过。
   const left = before.match(/[a-z0-9]*$/i)[0];
@@ -505,12 +533,60 @@ function isBusinessLoginOccurrence(line, pos, login, before) {
   if (!/[a-z0-9_]$/i.test(before) && /^(?:Balance|Wallet|UsedFormatted|_balance|_wallet|_used_formatted)(?![a-zA-Z0-9_])/.test(tail)) return true;
 
   // 只识别样式声明、变量引用和数值常量。未知标识符和字符串值仍需复核。
-  if (/(?:^|[;{])\s*--xp-$/.test(before) && /^\s*:/.test(tail)) return true;
-  if (/\bvar\(\s*--xp-$/.test(before) && /^\s*[,)]/.test(tail)) return true;
-  if (/\bxp-icon-box--$/.test(before) && /^(?:\s|["'])/.test(tail)) return true;
+  if (/(?:^|[;{])\s*--xp-$/.test(before) && /^(?:-(?:soft|border))?\s*:/.test(tail)) return true;
+  if (/\bvar\(\s*--xp-$/.test(before) && /^(?:-(?:soft|border))?\s*[,)]/.test(tail)) return true;
+  if (/\bxp-(?:icon-box|badge|status-dot|pill)--$/.test(before) && /^(?:\s|["']|::before\b)/.test(tail)) return true;
   if (pos !== before.length || end + tail.length !== line.length || !/^\s*const\s+$/.test(before)) return false;
   return /^\s*=\s*\d+(?:\.\d+)?\s*;?\s*$/.test(tail) ||
     tail.trim() === '= formatPeachFromMicropeach(req.amount_micropeach, 4).replace(/\\.?0+$/, "");';
+}
+
+// 来自双仓门禁逐项复核的金额、额度、主题和登录组件符号。
+const REVIEWED_BILLING_FIELDS = new Set([
+  "#BalanceMicro#", "#BalanceAfter", "#BalanceFormatted", "#Formatted", "#Used", "#Micro",
+  "#Quota", "#Amt", "#Data", "#Resp", "#Preset", "#_used", "#_balance_formatted",
+  "#_amount", "#_quota", "delta_#", "insufficient_#_balance", "settings_home_service_cloud_#_fmt",
+  "expectedPriceMicro#", "acceptedPriceMicro#", "currentPriceMicro#", "effectiveExpectedPriceMicro#",
+  "proposedPriceMicro#", "oldPriceMicro#", "displayedPriceMicro#", "effectiveProposedPriceMicro#",
+  "expectedMicro#", "deltaMicro#", "orderPriceMicro#", "balanceAfterMicro#", "balanceMicro#",
+  "newPeachBalanceMicro#", "effectiveBalanceMicro#", "sandboxBalancesMicro#",
+  "formatMicro#AsPeach", "formatMicro#PriceLabel", "exactPeachToMicro#"
+]);
+const REVIEWED_ACCOUNT_SYMBOLS = new Set([
+  "saveVerifiedX#CloudAccount", "X#CloudAccountProfile", "onNavigateToX#Cloud", "refreshX#WalletBalance",
+  "unlinkX#CloudAccountAndRevokeCloudPlans", "requiresX#Sso", "X#NativeOidcLoginDialog", "X#CloudRoute",
+  "X#OidcLoginDialog", "unlinkX#", "unlinkedX#", "unlink_x#", "unlinked_x#", "x#_cloud",
+  "x#BulletinHeroCard", "x#ParcelRowCard"
+]);
+
+function isReviewedUnitUse(file, before, tail) {
+  // 独立词比复合字段更容易混淆，只接受指定业务模块中的既有表达式。
+  if (/^core\/database\/src\/test\/kotlin\/.*(?:CloudIdentityPrivacyRegression|CampusRepositoryW005c[45]\w+)Test\.kt$/.test(file)) {
+    return (!before.trim() && /^: (?:Long = 50_000L,|Double,)$/.test(tail)) ||
+      (/displayName: String, $/.test(before) && tail === ': Double): String = """') ||
+      (/BalanceMicro\w+ = $/.test(before) && tail === ",") ||
+      (/_balance":\$$/.test(before) && tail === "},") ||
+      (/loginProfile\("cloud_user_[AB]", jwt[AB]?, $/.test(before) && /^ = \d+_\d+L[),]/.test(tail));
+  }
+  if (/^apps\/console\/src\/(?:main|ui-sdk)\.mjs$/.test(file)) {
+    return (/(?:^|\W)xpeachBadge\([^;\n]*, "$/.test(before) && /^"\)/.test(tail)) ||
+      (/:\s*tone === "$/.test(before) && tail.trimEnd() === '"') ||
+      (before.trim() === "const" && tail.trim() === "= reservationAmount(req.amount_micropeach);") ||
+      (/退还申请 ' \+ escapeHtml\($/.test(before) && /^\) \+ ' 🍑/.test(tail));
+  }
+  if (file === "packages/finance/src/index.mjs") {
+    if (before.trim() === "const" && tail.trim() === "= micro / MICROPEACH_PER_PEACH;") return true;
+    if (/_balance: $/.test(before) && tail === ",") return true;
+    if (/_balance_formatted: $/.test(before) && tail === ".toFixed(2),") return true;
+    if (/SSO $/.test(before) && /^\/adjust call failed"/.test(tail)) return true;
+  }
+  if (file === "packages/identity/src/index.mjs" && /Data\?\.$/.test(before) && /^ \|\| \w+Data\?\.wallet/.test(tail)) return true;
+  if (file === "packages/sdk-ts/src/index.mjs" && /\/v1\/wallet\/$/.test(before) && /^\/summary'/.test(tail)) return true;
+  if (file === "docs/ARCHITECTURE.md" || /^packages\/(?:finance|identity)\/src\/index\.mjs$/.test(file)) {
+    return /\/users\/(?::uuid|\$\{encodeURIComponent\((?:ssoSubject|ssoUser\.sub|claims\.sub)\)\})\/$/.test(before) &&
+      /^(?:\/adjust)?(?:\x60|$)/.test(tail);
+  }
+  return false;
 }
 
 function scanIpLine(context) {
@@ -537,7 +613,7 @@ function scanIpLine(context) {
   }
 
   for (const needle of runtimeNeedles) {
-    if (needle.rule === "local-login" ? hasLoginContext(line, needle.value) : line.includes(needle.value)) {
+    if (needle.rule === "local-login" ? hasLoginContext(line, needle.value, context.file) : line.includes(needle.value)) {
       recordMatch(context, needle.rule, needle.value, false);
     }
   }

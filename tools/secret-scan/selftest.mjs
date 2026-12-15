@@ -221,6 +221,8 @@ try {
   // 同一合成词逐行核对，避免漏报与误报相抵后总数仍正确。
   const login = "orchard";
   const business = [
+    "expectedPriceMicroorchard", "orchardBalanceMicroorchard", "XorchardCloudAccountProfile",
+    "color: var(--xp-orchard-soft);", ".xp-badge--orchard {", "github:yelloworchardxgp\"",
     "orchardBalance = 2", "--xp-orchard: red", "const orchard = 3",
     "color: var(--xp-orchard);", 'class="xp-icon-box--orchard"',
     "value.orchard_balance", "wallet.orchard_used_formatted", "order.price_orchard",
@@ -233,6 +235,9 @@ try {
     JSON.stringify({ execution: { principal: login } }), "ansible_user: " + login,
     "身份 = " + login, "以 " + login + " 身份运行", "不认识的配置=" + login,
     "RUN_AS=" + " ".repeat(256) + login, "RUN_AS=" + login + "Balance",
+    "RUN_AS=orchardUsed", "RUN_AS=expectedPriceMicroorchard", "user: yelloworchardxgp/day-in-school",
+    "expectedPriceMicroorchard; RUN_AS=orchard", 'username: "yelloworchard",',
+    "yelloworchardxgp/other-project", "orchardBalanceMicroorchardExtra", "unrelated_orchardUsed",
     "RUN_AS=price_" + login, "runAsUser: 'price_" + login + "'",
     "orchardBalance; login: " + login, "orchardBalance = 2; RUN_AS=" + login,
     "RUN_AS=" + login + " # orchardBalance", "--xp-orchard: red; owner=" + login,
@@ -244,6 +249,7 @@ try {
     "sudo -u " + login + " command", "su - " + login, "chown " + login + ":staff file",
     "runuser --user=" + login + " -- command", "docker run --user " + login + " image",
     "rsync file " + login + "@host:dir", "tool --identity '" + login + "'",
+    "sudo -u orchardQuota command", "ssh -l orchardData host",
     "runuser -u " + login + "Balance -- command", "gosu " + login + "Balance command",
     "env RUN_AS=" + login + " command", "ssh -l " + login + "Balance host"
   ];
