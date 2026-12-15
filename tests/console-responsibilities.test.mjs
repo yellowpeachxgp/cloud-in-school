@@ -1,3 +1,4 @@
+import { buildDebitEventKey } from "../packages/finance/src/index.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -191,8 +192,11 @@ test("H05 orders、refund-approvals 账单空态、申请、第二人审批和�
   const empty = (await admin.open("orders")).main;
   assert.match(empty.text, /暂无全站 🍑 消费账单记录/);
   assert.match(empty.text, /暂无进行中的退还申请/);
-  const order = { id: "h05-bill", cloud_user_id: admin.user.id, payment_state: "PAID", price_micropeach: 15300 };
+  const order = { id: "h05-bill", cloud_user_id: admin.user.id, payment_state: "PAID", created_at: "2026-12-01T00:00:00Z", price_micropeach: 15300 };
   app.store.reservationOrders.set(order.id, order);
+  const debitKey = buildDebitEventKey("h05-bill");
+  app.store.financeOperations.set(debitKey, { kind: "DEBIT", order_id: "h05-bill", event_key: debitKey,
+    amount_micropeach: 15300, status: "SUCCEEDED" });
   const page = await interact(app, admin, "orders");
   const bill = one(page.main, "article", "data-order-row", order.id);
   assert.match(bill.text, /🍑 1\.53.*已扣费.*h05-bill.*h05-admin/);

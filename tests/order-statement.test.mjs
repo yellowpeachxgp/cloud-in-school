@@ -38,3 +38,37 @@ test("H05 从账单页按北京时间归集原单，跨月部分退还、凭据�
   assert.match(await query("order=returned&differences=1"), /扣款凭据缺失或矛盾/);
   assert.match(await query("month=2026-13"), /月份无效/);
 });
+
+test("H05 孤立流水、载荷冲突、重复流水和派发缺失均可从差异页回查", async () => {
+  const { app, admin } = consoleFixture();
+  const { reservationOrders, financeOperations, refundRequests } = app.store;
+  const created_at = "2026-12-02T00:00:00Z";
+  const order = { id: "verify", created_at, payment_state: "PAID", price_micropeach: 300, cloud_user_id: admin.user.id };
+  const debit = buildDebitEventKey(order.id);
+  const refund = buildRefundEventKey(order.id);
+  const read = async (month = "2026-12") => one(visiblePage(await admin.read("/console/orders?differences=1&month=" + month, 1)), "main");
+  const op = { kind: "DEBIT", order_id: order.id, created_at, event_key: debit, status: "SUCCEEDED", amount_micropeach: 300 };
+  financeOperations.set(debit, op);
+  assert.match((await read()).text, /缺少原订单.*verify.*扣款流水 300/);
+  reservationOrders.set(order.id, order);
+  op.payload_hash = "摘要不匹配";
+  const page = await read();
+  assert.match(page.text, /凭据确认已收 0/);
+  assert.doesNotMatch(page.text, /已扣费|申请退还|本站记录相符/);
+  delete op.payload_hash;
+  financeOperations.set("duplicate", { ...op });
+  assert.match((await read()).text, /流水编号不一致/);
+  financeOperations.delete("duplicate");
+  const req = { id: "dispatched", order_id: order.id, status: "RESULT_UNKNOWN", amount_micropeach: 200, cloud_user_id: admin.user.id };
+  refundRequests.set(req.id, req);
+  assert.match((await read()).text, /已派发申请缺少对应流水/);
+  order.payment_state = req.status = "REFUNDED";
+  financeOperations.set(refund, { kind: "REFUND", order_id: order.id, event_key: refund, status: "SUCCEEDED",
+    created_at, refund_request_id: req.id, amount_micropeach: 200, payload_hash: "错误摘要" });
+  const conflict = await read();
+  assert.match(conflict.text, /凭据确认已退 0/);
+  assert.match(conflict.text, /退还凭据缺失或矛盾/);
+  assert.doesNotMatch((await read("2027-01")).text, /verify/);
+  reservationOrders.clear();
+  assert.match((await read()).text, /缺少原订单.*退还流水 200/);
+});

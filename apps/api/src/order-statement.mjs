@@ -1,5 +1,11 @@
-import { buildDebitEventKey, buildRefundEventKey } from "../../../packages/finance/src/index.mjs";
+import { buildDebitEventKey, buildRefundEventKey, buildFinancePayloadHash } from "../../../packages/finance/src/index.mjs";
 import { orderWithRefundAmount } from "./routes/me.mjs";
+
+function consistent(op) {
+  return op.payload_hash == null || op.payload_hash === buildFinancePayloadHash({
+    kind: op.kind, orderId: op.order_id, eventKey: op.event_key, amountMicropeach: op.amount_micropeach
+  });
+}
 
 const validAmount = value => Number.isSafeInteger(value) && value >= 0;
 
@@ -19,8 +25,19 @@ export function orderStatement(store, params) {
   const rows = [];
   let unresolved = 0;
   const anomalies = new Set();
+  const orphans = [];
+  const requests = new Map();
+  for (const req of store.refundRequests.values()) {
+    if (!requests.has(req.order_id)) requests.set(req.order_id, []);
+    requests.get(req.order_id).push(req);
+  }
   for (const [key, op] of store.financeOperations) {
     if (op.kind !== "DEBIT" && op.kind !== "REFUND") continue;
+    if (!store.reservationOrders.has(op.order_id) && !invalidMonth &&
+        (!keyword || String(op.order_id || "").includes(keyword)) && (!month || monthOf(op.created_at) === month)) {
+      orphans.push({ id: op.order_id, kind: op.kind, amount: validAmount(op.amount_micropeach) ? op.amount_micropeach : null });
+      unresolved++;
+    }
     const expected = (op.kind === "DEBIT" ? buildDebitEventKey : buildRefundEventKey)(op.order_id);
     if (key !== expected || op.event_key !== expected) anomalies.add(op.order_id);
   }
@@ -34,11 +51,23 @@ export function orderStatement(store, params) {
     const debit = store.financeOperations.get(buildDebitEventKey(order.id));
     const refund = store.financeOperations.get(buildRefundEventKey(order.id));
     const settled = state === "PAID" || state === "REFUNDED";
-    const confirmed = settled && validAmount(price) && price > 0 &&
+    const confirmed = settled && !anomalies.has(order.id) && validAmount(price) && price > 0 &&
       debit?.kind === "DEBIT" && debit.order_id === order.id &&
       debit.event_key === buildDebitEventKey(order.id) && debit.status === "SUCCEEDED" &&
-      debit.amount_micropeach === price;
+      debit.amount_micropeach === price && consistent(debit);
     const problems = [];
+    const relevant = requests.get(order.id) || [];
+    const terminal = relevant.filter(req => req.status === "REFUNDED");
+    const dispatched = relevant.filter(req => ["EXECUTING", "RESULT_UNKNOWN"].includes(req.status));
+    if (dispatched.length) problems.push(dispatched.some(req => !refund || req.id !== refund.refund_request_id)
+      ? "已派发申请缺少对应流水" : "退还执行结果待核实");
+    if (terminal.some(req => state !== "REFUNDED" || !refund || req.id !== refund.refund_request_id)) {
+      problems.push("退还申请与流水不符");
+    }
+    if (state === "REFUNDED" && (!refund || !consistent(refund) || anomalies.has(order.id) ||
+        terminal.length > 1 || terminal.some(req => req.id !== refund.refund_request_id) || dispatched.length)) {
+      order.refund_amount_micropeach = null;
+    }
     if (!period) problems.push("缺少创建时间");
     if (!validAmount(price)) problems.push("金额无效");
     if (anomalies.has(order.id)) problems.push("流水编号不一致");
@@ -63,6 +92,6 @@ export function orderStatement(store, params) {
     rows.push({ ...order, period, problems, confirmed, username: user?.username || user?.display_name || order.cloud_user_id,
       sso_subject: user?.subject || "-" });
   }
-  return { month, keyword, differences, invalidMonth, unresolved, rows,
+  return { month, keyword, differences, invalidMonth, unresolved, rows, orphans,
     totals: Object.fromEntries(Object.entries(totals).map(([key, value]) => [key, String(value)])) };
 }

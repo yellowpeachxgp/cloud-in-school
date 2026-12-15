@@ -1,3 +1,4 @@
+import { buildDebitEventKey } from "../packages/finance/src/index.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -180,8 +181,11 @@ test("H05 声明契约独立核对十二项职责编号，不计入页面可达�
 test("H05 管理员从首页主导航进入现有后台页面，移除隐藏模板不影响验收", async () => {
   const { app, admin } = consoleFixture();
   app.store.reservationOrders.set("h05-paid", {
-    id: "h05-paid", cloud_user_id: admin.user.id, payment_state: "PAID", price_micropeach: 15000
+    id: "h05-paid", cloud_user_id: admin.user.id, payment_state: "PAID", created_at: "2026-12-01T00:00:00Z", price_micropeach: 15000
   });
+  const debitKey = buildDebitEventKey("h05-paid");
+  app.store.financeOperations.set(debitKey, { kind: "DEBIT", order_id: "h05-paid", event_key: debitKey,
+    amount_micropeach: 15000, status: "SUCCEEDED" });
   const html = await admin.read("/console");
   const home = visiblePage(html.replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, ""));
   const controls = {

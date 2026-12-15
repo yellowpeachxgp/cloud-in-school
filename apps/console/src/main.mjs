@@ -955,7 +955,7 @@ export function renderConsoleHtml(ctx = {}) {
         <a href="/console/orders">清除筛选</a>
       </form>
       ${statement.invalidMonth ? '<p role="alert">月份无效，请重新选择。</p>' : `
-        <p>筛选后共 ${allOrders.length} 笔，待核实 ${statement.unresolved} 笔。金额单位为微桃，跨月退还计入原订单月。</p>
+        <p>筛选后共 ${allOrders.length + statement.orphans.length} 笔，待核实 ${statement.unresolved} 笔。金额单位为微桃，跨月退还计入原订单月。</p>
         <p>报价合计 ${totals.quoted} · 凭据确认已收 ${totals.received} · 待扣 ${totals.pending} · 欠款 ${totals.due} · 凭据确认已退 ${totals.returned}</p>
         <p>金额缺失或无效的记录不计入合计。上方审批队列与下方外部汇总不随此筛选变化。</p>`}` : "";
     const activeRequests = refundRequests
@@ -998,8 +998,9 @@ export function renderConsoleHtml(ctx = {}) {
         </div>
         <div class="xp-row-list">
           ${filters}
+          ${(statement?.orphans || []).map(op => `<p class="xp-well">缺少原订单 · ${escapeHtml(op.id || "编号缺失")} · ${op.kind === "DEBIT" ? "扣款" : "退还"}流水 ${op.amount ?? "金额未知"} 微桃，按流水月列示，不计入合计。</p>`).join("")}
           ${
-            statement?.invalidMonth ? "" : allOrders.length === 0
+            statement?.invalidMonth || (!allOrders.length && statement?.orphans.length) ? "" : allOrders.length === 0
               ? xpeachEmptyState({
                   icon: "🍑",
                   title: statement?.month || statement?.keyword || statement?.differences ? "暂无符合条件的消费账单" : "暂无全站 🍑 消费账单记录"
@@ -1010,7 +1011,8 @@ export function renderConsoleHtml(ctx = {}) {
                       <p>任务 ${escapeHtml(o.job_id || "未关联")} · 订单 ${escapeHtml(o.id)} · ${escapeHtml(o.period || "日期待核实")}</p>
                       <p>报价 ${Number.isSafeInteger(o.price_micropeach) && o.price_micropeach >= 0 ? o.price_micropeach : "待核实"} 微桃 · 版本 ${escapeHtml(o.price_version || "未记录")} · 已收 ${o.confirmed ? o.price_micropeach : "未确认"} · 已退 ${o.refund_amount_micropeach ?? "未确认"}</p>
                       <p>${escapeHtml(o.problems.join("、") || "本站记录相符")}</p>
-                    </div>` : "") + xpeachOrderRowCard(o, {
+                    </div>` : "") + xpeachOrderRowCard(statement && o.problems.length && ["PAID", "REFUNDED"].includes(o.payment_state)
+                      ? { ...o, payment_state: "HELD_PENDING_REVIEW" } : o, {
                       isAdmin: true,
                       pendingRefund: pendingReqOrderIds.has(o.id)
                     })
