@@ -277,22 +277,39 @@ function reservationTime(iso) {
   return new Date(timestamp + 8 * 3600000).toISOString().slice(0, 19).replace("T", " ");
 }
 
+function reservationWallet(wallet, userId) {
+  const balance = wallet?.micropeach_balance;
+  const unavailable = { text: "余额待核实", balance: null };
+  if (!userId || wallet?.cloud_user_id !== userId) return unavailable;
+  if (wallet.source === "xpeach-sso-uninitialized") return { ...unavailable, text: "余额尚未初始化" };
+  if (!Number.isSafeInteger(balance)) return unavailable;
+  const text = "🍑 " + (balance / MICROPEACH_PER_PEACH).toFixed(4).replace(/(\.[0-9]{2,3}?)0+$/, "$1");
+  // 缓存快照的 fetched_at 也可能是本次请求时间，不能据此认定余额有效。
+  if (wallet.source === "xpeach-sso-cached") return { ...unavailable, text: "缓存余额 " + text + "（可能已过期）" };
+  if (wallet.source === "xpeach-sso-sandbox") return { balance, text: "沙箱余额 " + text };
+  if (wallet.source === "xpeach-sso-live") return { balance, text };
+  return unavailable;
+}
+
 function reservationBill(order, billingState) {
-  const payment = order?.payment_state || billingState;
-  const amount = order?.price_micropeach ??
-    (Number.isFinite(order?.price_peach) ? Math.round(order.price_peach * MICROPEACH_PER_PEACH) : null);
+  // 补扣和退还可单独更新订单。任务上残留的欠费或已付标记不能替代订单回执。
+  if (!order?.id) return billingState === "HELD_PENDING_REVIEW" ? "暂停结算，待核实" : "暂无结算回执";
+  const payment = order.payment_state;
+  const amount = order.price_micropeach ??
+    (Number.isFinite(order.price_peach) ? Math.round(order.price_peach * MICROPEACH_PER_PEACH) : null);
   const price = Number.isSafeInteger(amount) && amount >= 0 ? " " + reservationAmount(amount) + " 🍑" : "";
   if (payment === "DEBIT_PENDING") return "待扣费" + price;
   if (payment === "PAYMENT_DUE") return "欠费待补扣" + price;
   if (payment === "HELD_PENDING_REVIEW") return "暂停结算，待核实";
-  if (order?.id && order.payment_state === "PAID") return "已结清" + price;
-  if (order?.id && order.payment_state === "REFUNDED") return "已退还" + price;
+  if (payment === "PAID") return "已结清" + price;
+  if (payment === "REFUNDED") return "已退还" + price;
   if (payment === "NOT_REQUIRED") return "无需扣费";
   return "暂无结算回执";
 }
 
 function reservationStatus(job, plan, order, nextJobId) {
   const state = job.state;
+  const manual = job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
   const cancelUnknown = state === "CANCEL_RESULT_UNKNOWN" ||
     ["CANCEL_IN_PROGRESS", "CANCEL_RESULT_UNKNOWN"].includes(job.school_cancellation_state);
   const cancelled = state === "SCHOOL_CANCELLED" || job.school_cancellation_state === "SCHOOL_CANCELLED";
@@ -300,7 +317,7 @@ function reservationStatus(job, plan, order, nextJobId) {
     ["RESULT_UNKNOWN", "DISPATCH_INTENT"].includes(job.external_execution_state);
   const confirmed = !cancelled && !cancelUnknown && !unknown &&
     ["CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(state);
-  const queued = !unknown && !cancelled && !cancelUnknown &&
+  const queued = !manual && !unknown && !cancelled && !cancelUnknown &&
     (!job.user_intent_state || job.user_intent_state === "ACTIVE") &&
     ["ARMED", "QUEUED", "PRECHECK_OK", "FINAL_CHECK_OK", "READY_TO_FIRE"].includes(state);
   let school = "结果待核实";
@@ -316,12 +333,16 @@ function reservationStatus(job, plan, order, nextJobId) {
   else if (state === "FAILED") school = "预约失败";
   else if (state === "EXPIRED") school = "已过预约窗口";
   else if (state === "CANCELLED" || state === "REVOKED") school = "已停止委托";
+  if (manual && !cancelled) school += "，退座需人工处理，请到学校端核实";
   if (job.capability === "MOCK_ONLY") school = "模拟环境 · " + school;
 
-  const linkedOrder = order?.job_id && order.job_id === job.id ? order : null;
+  const linkedOrder = order?.id && order.job_id && order.job_id === job.id ? order : null;
   const bill = reservationBill(linkedOrder, job.billing_state);
   let renewal = "暂无续期回执";
-  if (plan.enabled === false || state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED") renewal = "后续续期已停止";
+  const due = linkedOrder?.payment_state === "PAYMENT_DUE";
+  if (due && plan.enabled === false) renewal = "欠费，后续续期已停止";
+  else if (plan.enabled === false || state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED") renewal = "后续续期已停止";
+  else if (due) renewal = "欠费会暂停续期，计划状态待核实";
   else if (nextJobId || job.next_job_id) renewal = "已生成下一次任务";
   else if (Number(job.repeat_days ?? plan.repeat_days) === 1) renewal = "单次计划，无需续期";
   else if (Number(job.repeat_days ?? plan.repeat_days) > 1) renewal = "连续计划，下一次任务待核实";
@@ -331,7 +352,7 @@ function reservationStatus(job, plan, order, nextJobId) {
   let execution = reservationTime(job.attempt_started_at);
   if (actual > target) execution += "（延迟 " + (actual - target) / 1000 + " 秒）";
   if (actual < target) execution += "（提前执行）";
-  return { school, bill, renewal, execution, confirmed, queued, cancelUnknown };
+  return { school, bill, renewal, execution, confirmed, queued, cancelUnknown, manual, due };
 }
 
 const devicePullNotice = "设备最后拉取时间暂无回执，请在手机端核实。";
@@ -345,7 +366,7 @@ function renderReservationJob(job, plan, order) {
   const seat = job.confirmed_seat_name || job.booked_seat_alias ||
     (Array.isArray(plan.candidate_seats) ? plan.candidate_seats.join(" / ") : "");
   const actions = [];
-  if (status.confirmed || status.cancelUnknown) {
+  if (!status.manual && (status.confirmed || status.cancelUnknown)) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}">${status.cancelUnknown ? "再次核对/退座" : "退座释放"}</button>`);
   }
   if (status.queued) {
@@ -353,7 +374,7 @@ function renderReservationJob(job, plan, order) {
       actions.push(`<button type="button" class="xp-pill xp-pill--active xp-pill--compact" data-execute-now-job="${jobId}" data-booking-date="${date}">立即抢座</button>`);
     }
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}">停止委托</button>`);
-  } else if (planId && plan.enabled !== false) {
+  } else if (planId && plan.enabled === true) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-stop-plan="${planId}">停止后续连抢</button>`);
   }
 
@@ -364,7 +385,7 @@ function renderReservationJob(job, plan, order) {
         <div class="xp-badge-flow">
           <span class="xp-row-card-title">${escapeHtml(area)}</span>
           <code class="xp-code-pill">${escapeHtml(seat || "座位待核实")}</code>
-          ${xpeachBadge(status.school, status.confirmed ? "success" : status.queued ? "primary" : "warning")}
+          ${xpeachBadge(status.school, status.confirmed && !status.manual ? "success" : status.queued ? "primary" : "warning")}
           ${xpeachBadge("账单 · " + status.bill, "peach")}
         </div>
         <div class="xp-row-card-meta">
@@ -443,13 +464,9 @@ export function renderConsoleHtml(ctx = {}) {
   const activeNav = ctx.activeNav || (isAdmin ? "console" : "reservations");
 
   const wallet = ctx.wallet && typeof ctx.wallet === "object" ? ctx.wallet : user.peach_wallet || {};
-  const peachBalanceNum = Number(wallet.peach_balance ?? wallet.peachBalance ?? 0);
-  const peachUsedNum = Number(wallet.peach_used ?? wallet.peachUsed ?? 0);
-  const peachBalanceFormatted = Number.isSafeInteger(wallet.micropeach_balance)
-    ? formatPeachFromMicropeach(wallet.micropeach_balance, 4).replace(/(\.[0-9]{2})0{2}$/, "$1").replace(/(\.[0-9]{3})0$/, "$1")
-    : wallet.peach_balance_formatted || wallet.peachBalanceFormatted || peachBalanceNum.toFixed(2);
-  const peachUsedFormatted =
-    wallet.peach_used_formatted || wallet.peachUsedFormatted || peachUsedNum.toFixed(2);
+  const balanceSnapshot = reservationWallet(wallet, user.id);
+  const used = wallet.peach_used_formatted || wallet.peachUsedFormatted;
+  const usageHint = balanceSnapshot.balance !== null && used ? `累计已用 🍑 ${used} · ` : "";
 
   const userBindings = Array.isArray(ctx.userBindings) ? ctx.userBindings : [];
   const activeBinding =
@@ -1342,10 +1359,10 @@ export function renderConsoleHtml(ctx = {}) {
     return `
       <section class="xp-bento-grid" aria-label="云端抢座状态概览" style="margin-bottom: 18px;">
         ${xpeachBentoTile({
-          label: "当前 XPeach 余额",
-          value: `🍑 ${peachBalanceFormatted}`,
+          label: "XPeach 账户余额",
+          value: balanceSnapshot.text,
           valueId: "wallet-balance-text",
-          hint: `累计已用 🍑 ${peachUsedFormatted} · 当前报价 ${pricePeachText} 🍑/次`,
+          hint: `${usageHint}当前报价 ${pricePeachText} 🍑/次`,
           badge: `<button type="button" class="xp-pill xp-pill--compact" id="btn-sync-wallet">同步余额</button>`
         })}
         ${xpeachBentoTile({
@@ -2750,32 +2767,27 @@ export function renderConsoleHtml(ctx = {}) {
         }
 
         var btnSyncWallet = document.getElementById("btn-sync-wallet");
-        function formatWalletBalance(wallet) {
-          if (Number.isSafeInteger(wallet.micropeach_balance)) {
-            return (wallet.micropeach_balance / ${MICROPEACH_PER_PEACH}).toFixed(4)
-              .replace(/([.][0-9]{2})0{2}$/, "$1").replace(/([.][0-9]{3})0$/, "$1");
-          }
-          return wallet.peach_balance_formatted || (Number.isFinite(wallet.peach_balance) ? wallet.peach_balance.toFixed(2) : "待核实");
+        function displayWallet(wallet, userId) {
+          var snapshot = reservationWallet(wallet, userId);
+          var label = document.getElementById("wallet-balance-text");
+          if (label && displayedQuote === document.getElementById("plan-quote")) label.textContent = snapshot.text;
+          return snapshot;
         }
         if (btnSyncWallet) {
-          btnSyncWallet.addEventListener("click", function () {
+          btnSyncWallet.addEventListener("click", async function () {
             btnSyncWallet.disabled = true;
             btnSyncWallet.textContent = "同步中…";
-            apiFetch("/api/v1/me/wallet", { method: "GET" })
-              .then(function (res) {
-                var w = res.data || {};
-                var bal = formatWalletBalance(w);
-                var el1 = document.getElementById("wallet-balance-text");
-                if (el1) el1.textContent = "🍑 " + bal;
-                showToast((w.source === "xpeach-sso-cached" ? "缓存余额" : "账户余额") + "：🍑 " + bal);
-              })
-              .catch(function (err) {
-                showToast(err.message, true);
-              })
-              .finally(function () {
-                btnSyncWallet.disabled = false;
-                btnSyncWallet.textContent = "同步余额";
-              });
+            try {
+              var result = await apiFetch("/api/v1/me/wallet", { method: "GET", cache: "no-store" });
+              var snapshot = displayWallet(result.data, displayedQuote.dataset.userId);
+              showToast(snapshot.text, snapshot.balance === null);
+            } catch {
+              displayWallet(null, displayedQuote.dataset.userId);
+              showToast("余额查询失败，请稍后重新核实。", true);
+            } finally {
+              btnSyncWallet.disabled = false;
+              btnSyncWallet.textContent = "同步余额";
+            }
           });
         }
 
@@ -2900,6 +2912,7 @@ export function renderConsoleHtml(ctx = {}) {
 
         var MICROPEACH_PER_PEACH = ${MICROPEACH_PER_PEACH};
         ${reservationAmount.toString()}
+        ${reservationWallet.toString()}
         ${reservationBill.toString()}
         ${reservationTime.toString()}
         ${reservationStatus.toString()}
@@ -3003,14 +3016,11 @@ export function renderConsoleHtml(ctx = {}) {
         }
 
         function checkBalance(wallet, quote) {
-          var balance = wallet.micropeach_balance ?? wallet.available_micropeach;
-          if (balance == null && Number.isFinite(wallet.peach_balance)) {
-            balance = Math.round(wallet.peach_balance * ${MICROPEACH_PER_PEACH});
+          var snapshot = displayWallet(wallet, quote.cloud_user_id);
+          if (snapshot.balance === null) {
+            throw new Error(snapshot.text + "，无法核实可用余额，未创建计划。请重新同步余额。");
           }
-          if (!Number.isSafeInteger(balance) || (wallet.cloud_user_id && wallet.cloud_user_id !== quote.cloud_user_id)) {
-            throw new Error("无法核实当前账户余额，未创建计划。");
-          }
-          if (balance < quote.amount_micropeach) {
+          if (snapshot.balance < quote.amount_micropeach) {
             throw new Error("账户余额不足，本次报价 " + (quote.amount_micropeach / ${MICROPEACH_PER_PEACH}) + " 🍑，请先补充余额。");
           }
         }
@@ -3028,8 +3038,9 @@ export function renderConsoleHtml(ctx = {}) {
             checkSelection(selection, rules, immediate);
             var quote = (await apiFetch("/api/v1/reservation-quote", { method: "GET", cache: "no-store" })).data;
             checkQuote(quote);
-            var wallet = await apiFetch("/api/v1/me/wallet", { method: "GET", cache: "no-store" });
-            checkBalance(wallet.data || {}, quote);
+            var wallet = await apiFetch("/api/v1/me/wallet", { method: "GET", cache: "no-store" })
+              .catch(function () { return null; });
+            checkBalance(wallet?.data, quote);
             checkSelection(selection, rules, immediate);
             var ids = await ensureBindingAndConsent();
             checkSelection(selection, rules, immediate);
@@ -3097,17 +3108,40 @@ export function renderConsoleHtml(ctx = {}) {
         if (btnCreatePlan) btnCreatePlan.addEventListener("click", createReservationPlanFromSelection);
         if (btnFireNow) btnFireNow.addEventListener("click", function () { return submitReservation(true); });
 
+        // 立即执行遇到已结束任务时，接口可能只返回任务。订单和计划分别回查，互不覆盖。
+        async function readReservationReceipt(url, collection, match) {
+          try {
+            var result = await apiFetch(url, { method: "GET", cache: "no-store" });
+            var records = result.data?.[collection];
+            return Array.isArray(records) ? records.find(match) : null;
+          } catch {
+            return null;
+          }
+        }
+
         async function executeJob(jobId) {
           var result = await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/execute-now", {
             method: "POST", body: JSON.stringify({})
           });
           var data = result.data || {};
           if (!data.job || data.job.id !== jobId) throw new Error("未取得对应的任务回执");
-          var status = reservationStatus(data.job, {}, data.order, data.next_job_id);
+          var planId = data.job.plan_id;
+          function matchesOrder(order) {
+            return order?.id && order.job_id === jobId && order.payment_state;
+          }
+          function matchesPlan(plan) {
+            return planId && plan?.id === planId && typeof plan.enabled === "boolean";
+          }
+          var [order, plan] = await Promise.all([
+            matchesOrder(data.order) ? data.order : readReservationReceipt("/api/v1/me/orders", "orders", matchesOrder),
+            matchesPlan(data.plan) ? data.plan : planId && readReservationReceipt("/api/v1/reservation-plans", "plans", matchesPlan)
+          ]);
+          var status = reservationStatus(data.job, plan || {}, order, data.next_job_id);
           var seat = data.job.confirmed_seat_name || data.schoolReservation?.seat_alias || data.school_reservation?.seat_alias;
           planMessage(status.school + (status.confirmed && seat ? "（" + seat + "）" : "") +
             "。账单 · " + status.bill + "。续期 · " + status.renewal +
-            "。实际开始（北京时间）" + status.execution + "。" + devicePullNotice, !status.confirmed, true);
+            "。实际开始（北京时间）" + status.execution + "。" + devicePullNotice,
+            !status.confirmed || status.due || status.manual, true);
         }
 
         document.querySelectorAll("[data-execute-now-job]").forEach(function (btn) {
@@ -3186,23 +3220,30 @@ export function renderConsoleHtml(ctx = {}) {
         });
 
         document.querySelectorAll("[data-cancel-seat-job]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
+          btn.addEventListener("click", async function () {
             var jobId = btn.getAttribute("data-cancel-seat-job");
+            if (!jobId || btn.disabled) return;
             btn.disabled = true;
             btn.textContent = "正在退座核对…";
-            apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel-seat", {
-              method: "POST",
-              body: JSON.stringify({})
-            })
-              .then(function (r) {
-                showToast((r.data && r.data.message) || "退座结果请刷新记录核实");
-                setTimeout(function () { window.location.reload(); }, 600);
-              })
-              .catch(function (err) {
-                showToast(err.message, true);
-                btn.disabled = false;
-                btn.textContent = "退座释放";
+            try {
+              var result = await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel-seat", {
+                method: "POST", body: JSON.stringify({})
               });
+              var data = result.data || {};
+              if (data.job?.id !== jobId) throw new Error("未取得对应的退座回执");
+              var cancellation = data.live_cancel;
+              var manual = cancellation?.school_cancellation_state === "MANUAL_ACTION_REQUIRED" ||
+                data.job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
+              var cancelled = !manual && cancellation?.cancelled === true &&
+                cancellation.school_cancellation_state === "SCHOOL_CANCELLED" && data.job.state === "SCHOOL_CANCELLED";
+              var message = typeof cancellation?.message === "string" ? cancellation.message.trim() : "";
+              btn.textContent = manual ? "退座需人工处理" : cancelled ? "学校已退座" : "退座结果待核实";
+              planMessage(btn.textContent + "。" + (message || (cancelled ? "请刷新查看记录。" : "请在学校端核对预约号。")),
+                !cancelled, true);
+            } catch {
+              btn.textContent = "退座结果待核实";
+              planMessage("退座结果待核实，请刷新记录并在学校端核对，勿重复提交。", true, true);
+            }
           });
         });
         }

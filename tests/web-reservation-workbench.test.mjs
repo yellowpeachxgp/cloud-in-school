@@ -37,7 +37,8 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
     [ruleUrl]: rules,
     [quoteUrl]: { quote_id: "q_test", cloud_user_id: account, amount_micropeach: price,
       unit: "PER_CONFIRMED_RESERVATION", price_version: "test", expires_at: new Date(now + 600000).toISOString() },
-    "/api/v1/me/wallet": { micropeach_balance: price },
+    "/api/v1/me/wallet": { cloud_user_id: account, source: "xpeach-sso-live", micropeach_balance: price },
+    "/api/v1/me/orders": { orders: [] },
     "/api/v1/school-bindings": { bindings: [{ id: "binding", status: "ACTIVE", school_id: "haut" }] },
     "/api/v1/me/consents": { consents: [{ id: "consent", school_id: "haut" }] },
     [plansUrl]: { job_id: "job", plan_id: "plan" }
@@ -52,11 +53,21 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
       const result = await inject(request);
       return Response.json(result.body, { status: result.status });
     }
+    if (url === plansUrl && request.method === "GET") return Response.json({ data: { plans: [] } });
     if (!(url in responses)) throw new Error("未配置隔离回执 " + url);
     return Response.json({ ok: true, data: responses[url] });
   }
   const window = { location: { search: "" } };
-  const document = { getElementById: get, querySelectorAll() { return []; }, documentElement: { getAttribute() { return ""; } } };
+  const actions = [];
+  for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:cancel-seat|execute-now)-job="[^"]+"[^>]*)>/g)) {
+    const attributes = Object.fromEntries([...attrs.matchAll(/(data-[\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, value]));
+    actions.push({ events: {}, disabled: false, getAttribute: key => attributes[key] ?? null,
+      addEventListener(type, fn) { this.events[type] = fn; } });
+  }
+  const document = { getElementById: get, documentElement: { getAttribute() { return ""; } },
+    querySelectorAll(selector) {
+      return actions.filter(node => node.getAttribute(selector.slice(1, -1)) !== null);
+    } };
   const script = html.slice(html.lastIndexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
   vm.runInNewContext(script, { document, window, fetch, setTimeout() {}, Date: class extends Date { static now() { return now; } } });
   const click = (id = "btn-create-plan") => get(id).events.click();
@@ -64,7 +75,7 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
     get("plan-date").value = date;
     get("plan-time").value = time;
   }
-  return { html, get, click, select, calls, feedback: () => get("plan-feedback").textContent };
+  return { html, get, click, select, calls, actions, feedback: () => get("plan-feedback").textContent };
 }
 
 test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放复用回执，学校确认后仅一笔应付", async t => {
@@ -131,7 +142,9 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
   assert.match(refresh(), /延迟 4\.2 秒/);
   app.financeBridge.setSandboxBalance(member.id, price);
   await app.financeService.executeDebitForOrder(fired.order.id, clock + 2000);
+  assert.equal(fired.job.billing_state, "PAYMENT_DUE", "补扣后任务仍保留先前状态");
   assert.match(refresh(), /账单 · 已结清 1\.5001 🍑/);
+  assert.doesNotMatch(refresh().split("<script src=")[0], /欠费待补扣|欠费，后续续期已停止/);
   assert.match(refresh(), /后续续期已停止/);
   assert.equal(app.store.reservationOrders.size, 1);
   assert.equal(app.financeBridge.getSandboxBalance(member.id), 0);
@@ -265,4 +278,135 @@ test("C09 报价返回前用户修改时刻，不能以旧选择下单", async (
   await w.click();
   assert.match(w.feedback(), /预约选项发生变化/);
   assert.equal(w.calls.some(r => r.method === "POST"), false);
+});
+
+test("C01 余额来源优先于快照时间，缓存、未知和未初始化余额不能放行或误判余额不足", async () => {
+  for (const [source, amount, label] of [
+    ["xpeach-sso-cached", 90000, /缓存余额.*可能已过期/],
+    ["xpeach-sso-cached", 0, /缓存余额.*可能已过期/],
+    ["xpeach-sso-uninitialized", 0, /余额尚未初始化/],
+    ["other", price, /余额待核实/],
+    [undefined, price, /余额待核实/]
+  ]) {
+    const wallet = { cloud_user_id: user.id, source, micropeach_balance: amount, fetched_at: new Date(nowMs).toISOString() };
+    const w = workbench({ context: { ...common, wallet }, intercept({ url }) {
+      if (url === "/api/v1/me/wallet") return Response.json({ data: wallet });
+    } });
+    assert.match(w.html.split("<script src=")[0], label);
+    await w.click("btn-sync-wallet");
+    assert.match(w.get("wallet-balance-text").textContent, label);
+    assert.match(w.get("toast-banner").className, /danger/);
+    w.select();
+    await w.click("btn-fire-now");
+    assert.match(w.feedback(), /无法核实可用余额/);
+    assert.doesNotMatch(w.feedback(), /余额不足/);
+    assert.equal(w.calls.some(r => r.method === "POST"), false);
+  }
+});
+
+test("C01 余额必须属于报价账号，重新取得本账号有效余额才允许提交", async () => {
+  let account = "other";
+  const w = workbench({ intercept({ url }, responses) {
+    if (url === "/api/v1/me/wallet") responses[url].cloud_user_id = account;
+  } });
+  w.select();
+  await w.click();
+  assert.equal(w.calls.some(r => r.method === "POST"), false);
+  assert.equal(w.get("wallet-balance-text").textContent, "余额待核实");
+  account = user.id;
+  await w.click("btn-sync-wallet");
+  assert.equal(w.get("wallet-balance-text").textContent, "🍑 1.5001");
+  await w.click();
+  assert.match(w.feedback(), /计划已创建/);
+  assert.equal(w.calls.filter(r => r.method === "POST").length, 1);
+});
+
+test("C02 旧任务立即执行缺少订单和计划时，分别回查同一任务的账单和所属计划", async () => {
+  const job = { id: "job", plan_id: "plan", state: "ARMED", repeat_days: 3, booking_local_date: "2026-12-15" };
+  for (const [payment, displayed] of [["PAID", "已结清"], ["REFUNDED", "已退还"], ["PAYMENT_DUE", "欠费待补扣"]]) {
+    const w = workbench({ context: { ...common, userJobs: [job] }, intercept({ url, method }) {
+      if (url.endsWith("/execute-now")) return Response.json({ data: {
+        job: { ...job, state: "CONFIRMED", billing_state: "PAYMENT_DUE", next_job_id: "old-next" }
+      } });
+      if (url === "/api/v1/me/orders") return Response.json({ data: { orders: [
+        { id: "other", job_id: "elsewhere", payment_state: "PAYMENT_DUE", price_micropeach: price },
+        { id: "order", job_id: job.id, payment_state: payment, price_micropeach: 12345 }
+      ] } });
+      if (url === plansUrl && method === "GET") return Response.json({ data: { plans: [
+        { id: "other", enabled: true }, { id: job.plan_id, enabled: false }
+      ] } });
+    } });
+    assert.equal(w.actions.length, 1);
+    await w.actions[0].events.click();
+    assert.ok(w.feedback().includes("账单 · " + displayed + " 1.2345 🍑"));
+    assert.match(w.feedback(), /后续续期已停止/);
+    assert.doesNotMatch(w.feedback(), /已生成下一次任务|1\.5001 🍑/);
+    if (payment !== "PAYMENT_DUE") assert.doesNotMatch(w.feedback(), /欠费/);
+    assert.deepEqual(w.calls.filter(r => r.method === "POST").map(r => r.url), ["/api/v1/reservation-jobs/job/execute-now"]);
+  }
+});
+
+test("C02 立即执行没有对应回执时保留学校结果，不从任务快照推断欠费、扣款或停止续期", async () => {
+  for (const billing of ["PAYMENT_DUE", "DEBIT_PENDING", "PAID", "REFUNDED", "NOT_REQUIRED"]) {
+    const job = { id: "job", plan_id: "plan", state: "CONFIRMED", billing_state: billing, repeat_days: 3 };
+    const w = workbench({ intercept({ url, method }) {
+      if (url.endsWith("/execute-now")) return Response.json({ data: { job } });
+      if (url === "/api/v1/me/orders") return Response.json({ data: { orders: [
+        { id: "elsewhere", job_id: "other", payment_state: "PAID" }
+      ] } });
+      if (url === plansUrl && method === "GET") throw new Error("计划读取失败");
+    } });
+    w.select();
+    await w.click("btn-fire-now");
+    const refreshed = renderConsoleHtml({ ...common, userJobs: [job] }).split("<script src=")[0];
+    for (const output of [w.feedback(), refreshed]) {
+      assert.match(output, /学校已确认预约/);
+      assert.match(output, /暂无结算回执/);
+      assert.match(output, /下一次任务待核实/);
+      assert.doesNotMatch(output, /已结清|已退还|待扣费|无需扣费|欠费|续期已停止|已生成下一次任务/);
+    }
+  }
+});
+
+test("C02 欠费回执与停续期回执独立，计划缺失时不虚报已停止", async () => {
+  const w = workbench({ intercept({ url }) {
+    if (url.endsWith("/execute-now")) return Response.json({ data: {
+      job: { id: "job", plan_id: "plan", state: "CONFIRMED", billing_state: "PAID", repeat_days: 3 },
+      order: { id: "order", job_id: "job", payment_state: "PAYMENT_DUE", price_micropeach: price },
+      plan: { id: "other", enabled: false }
+    } });
+  } });
+  w.select();
+  await w.click("btn-fire-now");
+  assert.match(w.feedback(), /欠费待补扣 1\.5001 🍑/);
+  assert.match(w.feedback(), /计划状态待核实/);
+  assert.doesNotMatch(w.feedback(), /已结清|续期已停止/);
+});
+
+test("C02 退座读取嵌套回执，人工处理、待核实与学校确认退座分开，重复点击不重发", async () => {
+  const job = { id: "job", state: "CONFIRMED", external_booking_id: "school-ref" };
+  for (const [state, outcome, label, message] of [
+    ["DELEGATION_STOPPED_SCHOOL_CONFIRMED", "MANUAL_ACTION_REQUIRED", "退座需人工处理", "请持预约号在学校端自行处理"],
+    ["CANCEL_RESULT_UNKNOWN", "CANCEL_RESULT_UNKNOWN", "退座结果待核实", "学校查询超时，请核实原预约"],
+    ["SCHOOL_CANCELLED", "SCHOOL_CANCELLED", "学校已退座", "该预约号已经核实释放"]
+  ]) {
+    const updated = { ...job, state, school_cancellation_state: outcome };
+    const w = workbench({ context: { ...common, userJobs: [job] }, intercept({ url }) {
+      if (url.endsWith("/cancel-seat")) return Response.json({ data: { job: updated, message: "过时消息",
+        live_cancel: { cancelled: state === "SCHOOL_CANCELLED", school_cancellation_state: outcome, message } } });
+    } });
+    const button = w.actions[0];
+    await Promise.all([button.events.click(), button.events.click()]);
+    assert.equal(w.calls.filter(r => r.url.endsWith("/cancel-seat")).length, 1);
+    assert.equal(button.textContent, label);
+    assert.ok(w.feedback().includes(message));
+    assert.doesNotMatch(w.feedback(), /过时消息/);
+    const records = renderConsoleHtml({ ...common, userJobs: [updated] }).split("<script src=")[0];
+    assert.ok(records.includes(label));
+    if (outcome === "MANUAL_ACTION_REQUIRED") {
+      assert.match(records, /学校已确认预约.*退座需人工处理/);
+      assert.doesNotMatch(records, /学校已退座|data-cancel-seat-job=/);
+    }
+    assert.equal(w.get("toast-banner").className.includes("danger"), state !== "SCHOOL_CANCELLED");
+  }
 });
