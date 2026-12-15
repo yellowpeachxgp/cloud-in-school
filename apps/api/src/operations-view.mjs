@@ -7,17 +7,41 @@ export function needsReview(state) {
   return reviewStates.has(state);
 }
 
+function matchesPlan(job, plan) {
+  return plan && (plan.id == null || plan.id === job.plan_id) &&
+    (plan.cloud_user_id == null || plan.cloud_user_id === job.cloud_user_id) &&
+    (plan.school_id == null || plan.school_id === job.school_id);
+}
+
+function matchesOwner(job, record) {
+  return (record.cloud_user_id == null || record.cloud_user_id === job.cloud_user_id) &&
+    (record.plan_id == null || record.plan_id === job.plan_id) &&
+    (record.school_binding_id == null || record.school_binding_id === job.school_binding_id);
+}
+
 function matchesBooking(job, receipt) {
   const id = job.external_booking_id;
   const evidence = receipt?.confirmed_booking_evidence;
   return typeof id === "string" && id.trim().length > 0 && id === id.trim() && !/^(null|undefined)$/i.test(id) &&
     Boolean(job.id && job.school_id) && receipt?.job_id === job.id && receipt.school_id === job.school_id &&
-    (receipt.cloud_user_id == null || receipt.cloud_user_id === job.cloud_user_id) &&
-    (receipt.plan_id == null || receipt.plan_id === job.plan_id) &&
-    receipt.external_booking_id === id && (evidence == null || evidence.external_booking_id === id);
+    matchesOwner(job, receipt) && receipt.external_booking_id === id &&
+    (evidence == null || (evidence.external_booking_id === id && matchesOwner(job, evidence) &&
+      (evidence.job_id == null || evidence.job_id === job.id) &&
+      (evidence.school_id == null || evidence.school_id === job.school_id))) &&
+    (receipt.confirmed_official_status == null || receipt.confirmed_official_status === "CONFIRMED") &&
+    job.capability !== "MOCK_ONLY";
+}
+
+function confirmedBooking(job, receipt) {
+  // 学校回执以任务号和学校归属定位。旧回执未必另存用户和计划，有这些字段时必须同时匹配。
+  return matchesBooking(job, receipt) && receipt.official_status === "CONFIRMED" &&
+    (job.external_execution_state == null || job.external_execution_state === "SCHOOL_CONFIRMED") &&
+    (job.school_cancellation_state == null || job.school_cancellation_state === "NOT_REQUESTED") &&
+    (receipt.school_cancellation_state == null || receipt.school_cancellation_state === "NOT_REQUESTED");
 }
 
 export function operationalState(job, parent, receipt) {
+  if (parent && !matchesPlan(job, parent)) return "RESULT_UNKNOWN";
   const states = [job.state, job.display_status, job.external_execution_state, job.school_cancellation_state,
     receipt?.official_status, receipt?.school_cancellation_state];
   const has = state => states.includes(state);
@@ -35,17 +59,20 @@ export function operationalState(job, parent, receipt) {
       (!job.display_status || job.display_status === "SCHOOL_CANCELLED") &&
       (!job.external_execution_state || job.external_execution_state === "SCHOOL_CONFIRMED") &&
       matchesBooking(job, receipt) && receipt.official_status === "SCHOOL_CANCELLED" &&
-      receipt.school_cancellation_state === "SCHOOL_CANCELLED" &&
-      (receipt.confirmed_official_status == null || receipt.confirmed_official_status === "CONFIRMED") &&
-      job.capability !== "MOCK_ONLY";
+      receipt.school_cancellation_state === "SCHOOL_CANCELLED";
     return released ? "SCHOOL_CANCELLED" : "CANCEL_RESULT_UNKNOWN";
   }
   if (has("NEEDS_RECONFIRMATION") || job.user_intent_state === "NEEDS_RECONFIRMATION") return "NEEDS_RECONFIRMATION";
-  const confirmed = has("SCHOOL_CONFIRMED") || job.state === "CONFIRMED" ||
-    job.display_status === "CONFIRMED" || has("DELEGATION_STOPPED_SCHOOL_CONFIRMED");
-  if (confirmed && (has("SCHOOL_REJECTED") || has("FAILED"))) return "RESULT_UNKNOWN";
-  if (stopped) return confirmed ? "DELEGATION_STOPPED_SCHOOL_CONFIRMED" : "DELEGATION_STOPPED";
-  if (confirmed) return "SCHOOL_CONFIRMED";
+  const claimsBooking = has("SCHOOL_CONFIRMED") || has("CONFIRMED") || has("DELEGATION_STOPPED_SCHOOL_CONFIRMED");
+  if (claimsBooking) {
+    const confirmed = job.external_execution_state === "SCHOOL_CONFIRMED" ||
+      ["CONFIRMED", "SCHOOL_CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(job.state);
+    if (!confirmed || has("SCHOOL_REJECTED") || has("FAILED") || !confirmedBooking(job, receipt)) {
+      return stopped ? "DELEGATION_STOPPED_RESULT_UNKNOWN" : "RESULT_UNKNOWN";
+    }
+    return stopped ? "DELEGATION_STOPPED_SCHOOL_CONFIRMED" : "SCHOOL_CONFIRMED";
+  }
+  if (stopped) return "DELEGATION_STOPPED";
   if (has("SCHOOL_REJECTED")) return "SCHOOL_REJECTED";
   if (has("FAILED")) return "FAILED";
   if (has("MISSED_WINDOW") || has("EXPIRED")) return "EXPIRED";
@@ -106,8 +133,7 @@ function operationWindow(store, params) {
   for (const job of store.reservationJobs.values()) {
     if (school && job.school_id !== school) continue;
     const parent = store.reservationPlans.get(job.plan_id);
-    const plan = parent && (parent.cloud_user_id == null || parent.cloud_user_id === job.cloud_user_id) &&
-      (parent.school_id == null || parent.school_id === job.school_id) ? parent : null;
+    const plan = matchesPlan(job, parent) ? parent : null;
     const integration = store.schoolIntegrations.get(job.school_id);
     const zone = plan?.timezone_id || job.timezone_id || job.time_zone ||
       integration?.time_zone || integration?.timezone_id || "Asia/Shanghai";
@@ -115,10 +141,9 @@ function operationWindow(store, params) {
     const time = clocks.get(zone);
     const day = job.booking_local_date || time(job.fire_at || job.due_at).slice(0, 10);
     if (date && day !== date) continue;
-    const receipt = store.schoolReservations.get(job.id);
-    const state = parent && !plan ? "RESULT_UNKNOWN" : operationalState(job, plan, receipt);
+    const state = operationalState(job, parent, store.schoolReservations.get(job.id));
     if (unresolved && !needsReview(state)) continue;
-    entries.push({ job, plan, receipt, state, day, time, zone });
+    entries.push({ job, plan, state, day, time, zone });
   }
   return { entries, school, date, unresolved };
 }
@@ -152,7 +177,7 @@ export function jobReport(store, params) {
     if (!byPlan.has(job.plan_id)) byPlan.set(job.plan_id, []);
     byPlan.get(job.plan_id).push(job);
   }
-  for (const { job: row, plan, receipt, state, day, time, zone } of entries) {
+  for (const { job: row, plan, state, day, time, zone } of entries) {
     const user = store.users.get(row.cloud_user_id);
     const zoneLabel = zone === "Asia/Shanghai" ? "北京时间" : zone;
     const records = (byJob.get(row.id) || []).filter(e => belongsToJob(e, row))
@@ -173,8 +198,6 @@ export function jobReport(store, params) {
     const latest = [row.updated_at, row.result_verified_at, row.attempt_started_at, row.created_at,
       ...records.map(e => e.actual_at), ...sourceAttempts.flatMap(a => [a.dispatch_intent_at, a.completed_at])]
       .map(value => Date.parse(value)).filter(Number.isFinite).reduce((last, ms) => Math.max(last, ms), -Infinity);
-    const confirmed = matchesBooking(row, receipt) && receipt.official_status === "CONFIRMED" &&
-      ["SCHOOL_CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(state);
     jobs.push({
       id: row.id, plan_id: row.plan_id, cloud_user_id: row.cloud_user_id, school_id: row.school_id,
       username: user?.username || user?.display_name, plan_label: plan?.area_name || plan?.area_code,
@@ -183,10 +206,14 @@ export function jobReport(store, params) {
       zoneLabel, last_error_code: row.last_error_code, state, category: jobCategory(state),
       attempts, stages, mock: row.capability === "MOCK_ONLY",
       receipt: needsReview(state) ? "结果待核实" : state === "SCHOOL_CANCELLED" ? "学校已退座" :
-        confirmed ? "学校已确认预约" : state === "SCHOOL_REJECTED" ? "学校已拒绝" : "暂无匹配回执",
+        ["SCHOOL_CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(state) ? "学校已确认预约" :
+        state === "SCHOOL_REJECTED" ? "学校已拒绝" : "暂无匹配回执",
       siblings: (byPlan.get(row.plan_id) || [])
         .filter(s => s.id !== row.id && s.cloud_user_id === row.cloud_user_id && s.school_id === row.school_id)
-        .map(s => ({ date: s.booking_local_date, id: s.id, state: operationalState(s, plan, store.schoolReservations.get(s.id)) }))
+        .map(s => ({
+          date: s.booking_local_date, id: s.id,
+          state: operationalState(s, store.reservationPlans.get(s.plan_id), store.schoolReservations.get(s.id))
+        }))
     });
   }
   return { allJobs: jobs, allEvents: events, unresolved, school, date };

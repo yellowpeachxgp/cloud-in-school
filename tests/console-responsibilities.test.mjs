@@ -370,11 +370,24 @@ test("H05 从总览进入未核实任务，核对候选与续期且不显示原�
   assert.equal(all(visiblePage(await admin.read(link.attrs.href, 1)), "article", "data-job-row").length, 0);
 });
 
+// 模拟正式写入的学校回执结构。发布任务时另存预约号，不能仅靠派生的展示状态认定成功。
+function confirmedReceipt(job) {
+  return {
+    job_id: job.id, school_id: job.school_id, external_booking_id: job.external_booking_id,
+    official_status: "CONFIRMED", confirmed_official_status: "CONFIRMED", school_cancellation_state: "NOT_REQUESTED",
+    confirmed_booking_evidence: { external_booking_id: job.external_booking_id }
+  };
+}
+
 test("H05 真实展示状态按学校结果、停止和待核实分组，人工处理优先", async () => {
   const { app, admin } = consoleFixture();
   const insert = (id, state, external, intent = "ACTIVE", cancellation = "NOT_REQUESTED") => {
     const job = { id, cloud_user_id: admin.user.id, school_id: "haut", state, external_execution_state: external,
       user_intent_state: intent, school_cancellation_state: cancellation };
+    if (external === "SCHOOL_CONFIRMED") {
+      job.external_booking_id = "synthetic-number-" + id;
+      app.store.schoolReservations.set(id, confirmedReceipt(job));
+    }
     app.store.syncJobDisplayStatus(job);
     app.store.reservationJobs.set(id, job);
     return job.display_status;
@@ -409,6 +422,72 @@ test("H05 真实展示状态按学校结果、停止和待核实分组，人工�
   assert.match(one(main, "article", "data-job-id", "stopped-booked").text, /委托已停，学校仍有预约/);
   assert.match(one(main, "article", "data-job-id", "rejected").text, /学校已拒绝/);
 });
+
+for (const stopped of [false, true]) {
+  test("H05 " + (stopped ? "停止后仍有预约" : "预约成功") + "须有同单学校回执，其他日期与总览同步降级", async () => {
+    const { app, admin } = consoleFixture();
+    const { store, reservationEngine } = app;
+    const plan = { id: "receipt-plan", school_id: "haut", cloud_user_id: admin.user.id };
+    store.reservationPlans.set(plan.id, plan);
+    const scope = { plan_id: plan.id, school_id: plan.school_id, cloud_user_id: plan.cloud_user_id };
+    const job = { ...scope, id: "booking", state: "EXECUTING", state_version: 1, booking_local_date: "2026-12-17" };
+    store.reservationJobs.set(job.id, job);
+    store.reservationJobs.set("follow", { ...scope, id: "follow", state: "ARMED", booking_local_date: "2026-12-18" });
+    assert.equal(reservationEngine.casJobState(job.id, 1, "CONFIRMED", {
+      external_execution_state: "SCHOOL_CONFIRMED", external_booking_id: "synthetic-number",
+      school_cancellation_state: "NOT_REQUESTED", user_intent_state: stopped ? "STOP_REQUESTED" : "ACTIVE"
+    }), true);
+    const expected = stopped ? "DELEGATION_STOPPED_SCHOOL_CONFIRMED" : "SCHOOL_CONFIRMED";
+    const unknown = stopped ? "DELEGATION_STOPPED_RESULT_UNKNOWN" : "RESULT_UNKNOWN";
+    const badge = stopped ? /委托已停，学校仍有预约/ : /预约已确认/;
+    assert.equal(job.display_status, expected);
+    const valid = confirmedReceipt(job);
+    store.schoolReservations.set(job.id, valid);
+    const ok = visiblePage(await admin.read("/console/jobs"));
+    const success = one(ok, "article", "data-job-id", job.id);
+    assert.equal(success.attrs["data-job-state"], expected);
+    assert.match(success.text, /学校结果 · 学校已确认预约/);
+    assert.match(one(ok, "article", "data-job-id", "follow").text, badge);
+    assert.doesNotMatch(ok.text, /synthetic-number/);
+    assert.match(visiblePage(await admin.read("/console")).text, /需要核实的预约 · 0/);
+
+    for (const [jobPatch, receiptPatch] of [
+      [{}, null], [{}, { job_id: "different-job" }], [{}, { school_id: "different-school" }],
+      [{}, { cloud_user_id: "different-user" }], [{}, { plan_id: "different-plan" }],
+      [{}, { school_binding_id: "different-binding" }], [{}, { external_booking_id: "different-number" }],
+      [{ external_booking_id: undefined }, {}], [{}, { external_booking_id: undefined }],
+      [{ external_booking_id: " " }, { external_booking_id: " ", confirmed_booking_evidence: null }],
+      [{}, { confirmed_booking_evidence: { external_booking_id: "different-number" } }],
+      [{}, { official_status: undefined }], [{}, { official_status: "REJECTED" }],
+      [{}, { confirmed_official_status: "REJECTED" }], [{ external_execution_state: "NOT_DISPATCHED" }, {}],
+      [{ capability: "MOCK_ONLY" }, {}]
+    ]) {
+      store.reservationJobs.set(job.id, { ...job, ...jobPatch });
+      if (receiptPatch) store.schoolReservations.set(job.id, { ...valid, ...receiptPatch });
+      else store.schoolReservations.delete(job.id);
+      const page = visiblePage(await admin.read("/console/jobs", 1));
+      const row = one(page, "article", "data-job-id", job.id);
+      assert.equal(row.attrs["data-job-category"], "REVIEW");
+      assert.equal(row.attrs["data-job-state"], unknown);
+      assert.match(row.text, /待核实.*学校结果.*待核实/);
+      assert.match(one(page, "article", "data-job-id", "follow").text, /2026-12-17.*booking.*待核实/);
+      assert.doesNotMatch(page.text, /预约已确认|学校仍有预约|学校已确认预约|synthetic-number|different-number/);
+    }
+    store.reservationJobs.set(job.id, job);
+    store.schoolReservations.delete(job.id);
+    const dashboard = visiblePage(await admin.read("/console", 1));
+    const link = one(dashboard, "a", "href", "/console/jobs?scope=unresolved");
+    assert.match(link.text, /需要核实的预约 · 1/);
+    const unresolved = visiblePage(await admin.read(link.attrs.href, 1));
+    assert.equal(one(unresolved, "article", "data-job-row").attrs["data-job-id"], job.id);
+    store.schoolReservations.set(job.id, valid);
+    plan.cloud_user_id = "different-user";
+    const mismatch = visiblePage(await admin.read("/console/jobs", 1));
+    assert.doesNotMatch(mismatch.text, /预约已确认|学校仍有预约|学校已确认预约/);
+    assert.match(one(mismatch, "article", "data-job-id", "follow").text, /2026-12-17.*booking.*待核实/);
+    assert.equal(job.display_status, expected);
+  });
+}
 
 test("H05 退座徽标、详情、同计划记录和总览只认同单一致的学校回执", async () => {
   const { app, admin } = consoleFixture();
@@ -468,6 +547,11 @@ test("H05 按用户、日期、计划及状态检索时同步过滤事件、数�
     app.store.reservationPlans.set(plan, { id: plan, timezone_id: id === "early" ? "Asia/Shanghai" : "Asia/Tokyo" });
     const job = { id, plan_id: plan, cloud_user_id: owner, school_id: id === "early" ? "haut" : "alternate", state: status,
       fire_at: "2026-12-16T15:20:00Z", updated_at: "2026-12-16T15:25:00Z" };
+    if (status === "CONFIRMED") {
+      job.external_booking_id = "synthetic-number-" + id;
+      job.external_execution_state = "SCHOOL_CONFIRMED";
+      app.store.schoolReservations.set(id, confirmedReceipt(job));
+    }
     app.store.syncJobDisplayStatus(job);
     app.store.reservationJobs.set(id, job);
     for (const kind of id === "early" ? ["PRECHECK", "FIRE"] : ["FINAL_CHECK"]) {
