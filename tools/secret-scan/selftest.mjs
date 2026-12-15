@@ -85,7 +85,10 @@ function runScan(root, extraArgs, extraEnv) {
   const options = {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, ...extraEnv }
+    env: {
+      ...process.env, CIS_DEVBOX: "", CIS_CAMPUS_ROOT: "", CIS_SCAN_LOCAL_LOGIN: "",
+      CIS_SECRET_SCAN_EXTRA_LITERALS: "", ...extraEnv
+    }
   };
   try {
     const stdout = execFileSync(process.execPath, args, options);
@@ -215,20 +218,67 @@ try {
   assert((counts.get("server-physical-path") || 0) === 9, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
   assert(positive.result.findings.length === 35, "unexpected positive finding count; got " + positive.result.findings.length);
 
+  // 同一合成词逐行核对，避免漏报与误报相抵后总数仍正确。
   const login = "orchard";
+  const business = [
+    "orchardBalance = 2", "--xp-orchard: red", "const orchard = 3",
+    "color: var(--xp-orchard);", 'class="xp-icon-box--orchard"',
+    "value.orchard_balance", "wallet.orchard_used_formatted", "order.price_orchard",
+    'const orchard = formatPeachFromMicropeach(req.amount_micropeach, 4).replace(/\\.?0+$/, "");'
+  ];
+  const config = [
+    login, "用户名：" + login, "dir=" + ["", "home", login, "work"].join("/"),
+    "user = '" + login + "'", "RUN_AS=" + login, "export RUN_AS=\"" + login + "\"",
+    "runAs: '" + login + "'", "- run_as: " + login, "User=" + login, "Group=" + login,
+    JSON.stringify({ execution: { principal: login } }), "ansible_user: " + login,
+    "身份 = " + login, "以 " + login + " 身份运行", "不认识的配置=" + login,
+    "RUN_AS=" + " ".repeat(256) + login, "RUN_AS=" + login + "Balance",
+    "RUN_AS=price_" + login, "runAsUser: 'price_" + login + "'",
+    "orchardBalance; login: " + login, "orchardBalance = 2; RUN_AS=" + login,
+    "RUN_AS=" + login + " # orchardBalance", "--xp-orchard: red; owner=" + login,
+    "const orchard = 'service';", "orchardBalanceOther = 1", "unrelated_orchard_value",
+    "xorchard", "microorchard", "--xp-orchard-other: red", login + "-service"
+  ];
+  const commands = [
+    "ssh " + login + "@example.invalid", "ssh -l " + login + " host",
+    "sudo -u " + login + " command", "su - " + login, "chown " + login + ":staff file",
+    "runuser --user=" + login + " -- command", "docker run --user " + login + " image",
+    "rsync file " + login + "@host:dir", "tool --identity '" + login + "'",
+    "runuser -u " + login + "Balance -- command", "gosu " + login + "Balance command",
+    "env RUN_AS=" + login + " command", "ssh -l " + login + "Balance host"
+  ];
   const loginRoot = makeRepo({
-    "业务.txt": "orchardBalance = 2\n--xp-orchard: red\nconst orchard = 3\n",
-    "账号.txt": [
-      login, "用户名：" + login, "ssh " + login + "@example.invalid",
-      "dir=" + ["", "home", login, "work"].join("/"), "user = '" + login + "'",
-      "orchardBalance; login: " + login
-    ].join("\n")
+    "business.txt": business.join("\n"),
+    "config.yml": config.join("\n"),
+    "commands.sh": commands.join("\n"),
+    "short.txt": "RUN_AS=qa\n",
+    "units.txt": ["amount_micropeach", "micropeach_balance", "microexample"].join("\n")
   });
   try {
-    const local = runScan(loginRoot, [], { CIS_SCAN_LOCAL_LOGIN: login });
-    assert(local.rc === 1 && ruleCounts(local.result).get("local-login") === 6, "账号上下文识别不正确");
-    const strict = runScan(loginRoot, ["--extra-literal", login], { CIS_SCAN_LOCAL_LOGIN: login });
-    assert(ruleCounts(strict.result).get("extra-literal") === 9, "显式字面量仍应检查全部出现行");
+    const cases = { "config.yml": config, "commands.sh": commands };
+    function checkLines(scan, rule, expected) {
+      assert(scan.rc === 1 && scan.result, "登录名场景应触发扫描");
+      const rows = scan.result.findings.filter(f => f.rule === rule);
+      for (const [file, lines] of Object.entries(expected)) {
+        const numbers = rows.filter(f => f.file === file).map(f => f.line);
+        assert(numbers.length === lines.length && numbers.every((n, i) => n === i + 1),
+          rule + " 命中位置不符，合成文件 " + file);
+      }
+      assert(rows.length === Object.values(expected).reduce((n, lines) => n + lines.length, 0),
+        rule + " 误报了已验证的业务用法");
+    }
+    const env = { CIS_SCAN_LOCAL_LOGIN: login };
+    const allLines = { ...cases, "business.txt": business };
+    const local = runScan(loginRoot, [], env);
+    checkLines(local, "local-login", cases);
+    assert(!JSON.stringify(local.result.findings).includes(login), "报告包含合成登录名原文");
+    checkLines(runScan(loginRoot, ["--extra-literal", login], env), "extra-literal", allLines);
+    checkLines(runScan(loginRoot, [], { ...env, CIS_SECRET_SCAN_EXTRA_LITERALS: login }), "extra-literal", allLines);
+    checkLines(runScan(loginRoot, [], { ...env, CIS_DEVBOX: login + "@example.invalid" }), "devbox-user", allLines);
+    checkLines(runScan(loginRoot, [], { CIS_SCAN_LOCAL_LOGIN: "qa" }), "local-login", { "short.txt": [1] });
+    const unitScan = runScan(loginRoot, [], { CIS_SCAN_LOCAL_LOGIN: "micro" });
+    const units = unitScan.result.findings.filter(f => f.rule === "local-login" && f.file === "units.txt");
+    assert(units.length === 1 && units[0].line === 3, "金额单位只允许完整业务词");
   } finally {
     fs.rmSync(loginRoot, { recursive: true, force: true });
   }
