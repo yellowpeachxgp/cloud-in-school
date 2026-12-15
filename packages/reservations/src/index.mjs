@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { ContractError } from "../../contracts/src/index.mjs";
+import { ContractError, formatPeachFromMicropeach } from "../../contracts/src/index.mjs";
 import {
   assertSchoolWriteWindowOpen,
   getShanghaiLocalParts,
@@ -1507,19 +1507,21 @@ export class TripleScheduleEngine {
             ? plan.accepted_price_micropeach
             : this.store.pricingMicropeach;
           if (wallet.micropeach_balance < requiredMicro) {
+            const acceptedPrice = formatPeachFromMicropeach(requiredMicro, 4).replace(/\.?0+$/, "");
+            const insufficient = `当前账户余额不足，本计划每次确认预约需 ${acceptedPrice} 🍑，本次已跳过（未扣费）`;
             event.status = "PRECHECK_NEEDS_USER";
             event.diagnostic_code = "WALLET_INSUFFICIENT";
             event.actual_at = new Date(nowMs).toISOString();
             this.casJobState(jobId, job.state_version, "SKIPPED_FINANCE", {
               last_error_code: "WALLET_INSUFFICIENT",
-              last_diagnostic_message: "当前 XPeach 账户余额不足 1 🍑，本次云端抢座已跳过（未扣费）"
+              last_diagnostic_message: insufficient
             });
             this._disarmRemainingScheduleEvents(jobId, "SKIPPED_TERMINAL", nowMs);
             this.store.addNotification?.({
               cloudUserId: job.cloud_user_id,
               category: "RESERVATION_SKIPPED_FINANCE",
               title: "云端抢座因余额不足已暂停",
-              body: `您预约 ${job.booking_local_date} 的图书馆抢座任务在预检时检测到余额不足 1 🍑，已安全跳过（未扣费）。请前往 XPeach 充值后重新开启委托。`
+              body: `您预约 ${job.booking_local_date} 的图书馆抢座任务未通过预检。${insufficient}。请前往 XPeach 充值后重新开启委托。`
             });
             return { job, event };
           }
@@ -2345,6 +2347,27 @@ export class TripleScheduleEngine {
     }
   }
 
+  assertUserReservationsPersisted(userId) {
+    this.store.assertStorageWritable?.();
+    for (const collection of ["reservationJobs", "reservationPlans"]) {
+      if (this.store.recordsForUser(collection, userId).some(row => row._stopPersistencePending)) {
+        throw new ContractError("STORAGE_PERSISTENCE_FAILED", "预约变更尚未确认保存，请稍后只读核实");
+      }
+    }
+  }
+
+  assertReservationEvidencePersisted(job) {
+    this.store.assertStorageWritable?.();
+    const plan = job.plan_id ? this.store.reservationPlans.get(job.plan_id) : null;
+    // 退座回查和停止委托分次落盘。读取证据不能代替写入侧完成持久化。
+    if (job._stopPersistencePending || plan?._stopPersistencePending) {
+      throw new ContractError(
+        "STORAGE_PERSISTENCE_FAILED",
+        "预约状态尚未确认保存，请稍后只读核实，勿重复提交"
+      );
+    }
+  }
+
   _flushStopStateStrict() {
     if (typeof this.store.flushSnapshotStrictSync === "function") {
       this.store.flushSnapshotStrictSync();
@@ -2581,6 +2604,7 @@ export class TripleScheduleEngine {
 
       if (job.state === "SCHOOL_CANCELLED") {
         this._flushStopStateStrict();
+        this.assertReservationEvidencePersisted(job);
         return {
           job,
           school_reservation: schoolRes || null,
@@ -2875,6 +2899,7 @@ export class TripleScheduleEngine {
         }
         this.store.syncJobDisplayStatus?.(job);
         this._flushStopStateStrict();
+        this.assertReservationEvidencePersisted(job);
       }
 
       let liveCancelResult = null;
@@ -2942,7 +2967,12 @@ export class TripleScheduleEngine {
         }
       }
 
-      if (liveCancelResult?.cancelled) {
+      // 只接受与本次预约一致的明确终态，矛盾回执不能覆盖原预约凭据。
+      const cancelled = liveCancelResult?.cancelled === true &&
+        liveCancelResult.outcome === "SCHOOL_CANCELLED" &&
+        liveCancelResult.school_cancellation_state === "SCHOOL_CANCELLED" &&
+        (liveCancelResult.bookingId === undefined || String(liveCancelResult.bookingId).trim() === exactBookingId);
+      if (cancelled) {
         job.school_cancellation_state = "SCHOOL_CANCELLED";
         job.state = "SCHOOL_CANCELLED";
         job.state_version += 1;
@@ -2953,7 +2983,9 @@ export class TripleScheduleEngine {
         }
       } else if (
         !hadUnknownCancel &&
-        liveCancelResult?.school_cancellation_state === "MANUAL_ACTION_REQUIRED"
+        liveCancelResult?.cancelled === false &&
+        liveCancelResult.outcome !== "SCHOOL_CANCELLED" &&
+        liveCancelResult.school_cancellation_state === "MANUAL_ACTION_REQUIRED"
       ) {
         job.external_execution_state = "SCHOOL_CONFIRMED";
         job.school_cancellation_state = "MANUAL_ACTION_REQUIRED";
@@ -2969,11 +3001,22 @@ export class TripleScheduleEngine {
         job.state = "CANCEL_RESULT_UNKNOWN";
         job.state_version += 1;
         this.store._preserveConfirmedEvidenceForUnknownCancel?.(schoolRes, job);
+        if (liveCancelResult?.cancelled !== false || liveCancelResult.outcome === "SCHOOL_CANCELLED" ||
+            liveCancelResult.school_cancellation_state !== "CANCEL_RESULT_UNKNOWN") {
+          liveCancelResult = {
+            cancelled: false,
+            outcome: "CANCEL_RESULT_UNKNOWN",
+            school_cancellation_state: "CANCEL_RESULT_UNKNOWN",
+            bookingId: exactBookingId,
+            message: "退座回执未能确认，请在学校端核对原预约号"
+          };
+        }
       }
 
       job._stopPersistencePending = true;
       this.store.syncJobDisplayStatus?.(job);
       this._flushStopStateStrict();
+      this.assertReservationEvidencePersisted(job);
       return {
         job,
         school_reservation: schoolRes || null,

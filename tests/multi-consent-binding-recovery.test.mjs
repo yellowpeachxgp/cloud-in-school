@@ -391,3 +391,21 @@ test("Web /reservations portal ensureBindingAndConsent picks healthy binding and
   assert.equal(res.bindingId, "b_healthy");
   assert.equal(res.consentId, "c_latest");
 });
+
+test("学校绑定回读仅返回本人最新授权版本且不暴露凭据", async () => {
+  const app = createTestApp();
+  const nowMs = Date.now();
+  const { user, authHeaders } = setupUser(app, nowMs);
+  const other = setupUser(app, nowMs);
+  const consent = seedConsent(app.store, user.id, { authVersion: 3, grantedAt: new Date(nowMs).toISOString() });
+  const binding = seedBindingWithCred(app, user.id, { consentId: consent.id, authVersion: 3, nowMs });
+  seedBindingWithCred(app, other.user.id, { nowMs });
+  const res = await app.inject({ method: "GET", url: "/api/v1/school-bindings", headers: authHeaders, nowMs });
+  assert.equal(res.status, 200);
+  const rows = res.body.data.bindings;
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, binding.id);
+  assert.equal(rows[0].auth_version, 3);
+  assert.equal(rows[0].consent_id, consent.id);
+  assert.equal("credential_ref" in rows[0], false);
+});

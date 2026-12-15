@@ -234,3 +234,31 @@ test('在途任务遇到存储隔离时不改写任务状态或把待执行事�
   await scanDueScheduleEvents(app, nowMs);
   assert.equal(event.status, 'ARMED');
 });
+
+test('过期未消费的报价经清理及重启仍能向本人提供只读证据，失败回滚且不跨账号', async t => {
+  const { app, request, headers, snapshotPath } = await setup(t);
+  const quote = (await request('GET', '/api/v1/reservation-quote')).body.data;
+  for (let i = 0; i < 10000; i++) {
+    const id = "q_test_" + i;
+    app.store.priceQuotes.set(id, { ...quote, quote_id: id, expires_at: new Date(nowMs + 3600000).toISOString() });
+  }
+  const later = nowMs + 601000;
+  const rotate = () => app.inject({ method: 'GET', url: '/api/v1/reservation-quote', headers, nowMs: later });
+  app.store._persistFaultInject = 'tmp_fsync';
+  assert.equal((await rotate()).status, 503);
+  assert.ok(app.store.priceQuotes.has(quote.quote_id));
+  assert.equal(app.store.idempotencyRecords.size, 0);
+  app.store._persistFaultInject = null;
+  assert.equal((await rotate()).status, 200);
+  assert.ok(!app.store.priceQuotes.has(quote.quote_id));
+  const restarted = createCampusCloudApp({ requireAdminAccess: false, storeOptions: { snapshotPath, requireDurableSnapshot: true } });
+  t.after(() => clearTimeout(restarted.store._snapshotFlushTimer));
+  const other = restarted.store.findOrCreateCloudUser({ issuer: 'https://test.invalid', subject: 'another-user' });
+  const session = restarted.identity.issueDeviceSession(other, '隔离核对', null, 1, later);
+  const read = (auth, id) => restarted.inject({ method: 'GET', url: '/api/v1/reservation-plans', nowMs: later,
+    headers: { ...auth, 'idempotency-key': 'web-plan-' + id } });
+  assert.equal((await read(headers, quote.quote_id)).body.meta.expired_unused_quote_id, quote.quote_id);
+  assert.equal((await read(headers, 'q_unknown')).body.meta.expired_unused_quote_id, undefined);
+  assert.equal((await read({ authorization: 'Bearer ' + session.access_token }, quote.quote_id)).body.meta.expired_unused_quote_id, undefined);
+  assert.equal(restarted.store.reservationPlans.size, 0);
+});

@@ -1,9 +1,8 @@
 import { renderAccountSupport } from "./account-support.mjs";
 import http from "node:http";
+import crypto from "node:crypto";
 import {
-  DEFAULT_RESERVATION_PRICE_MICROPEACH,
-  MICROPEACH_PER_PEACH,
-  formatPeachFromMicropeach
+  MICROPEACH_PER_PEACH
 } from "../../../packages/contracts/src/index.mjs";
 import {
   cleanDisplayText,
@@ -15,7 +14,9 @@ import {
   xpeachClubCard,
   xpeachChannelCard,
   xpeachCompetitionCard,
-  xpeachJobRowCard,
+  reservationAmount,
+  orderPriceMicropeach,
+  refundLabel,
   xpeachOrderRowCard,
   xpeachSchoolControlCard,
   xpeachAuditRowCard
@@ -37,12 +38,6 @@ export const CONSOLE_VIEWS = [
 ];
 
 export const CONSOLE_UI_VERSION = "20261117a";
-
-function renderHiddenContractViews() {
-  return `<template id="contract-views-marker" hidden>${CONSOLE_VIEWS.map(
-    (v) => `<section id="view-${v.id}" data-role="${v.role}"></section>`
-  ).join("")}</template>`;
-}
 
 function renderHead(title = "日在校园 · 运维管理控制台") {
   return `<!doctype html>
@@ -137,7 +132,6 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
   const pageTitle = isConsoleGate ? "日在校园 · 运维管理控制台" : "日在校园 · 云端抢座";
   return `${renderHead(pageTitle)}
   <body class="auth-body">
-    ${renderHiddenContractViews()}
     <header class="auth-toolbar" aria-label="偏好设置">
       <div class="auth-toolbar-inner" style="display:flex;gap:8px;align-items:center;">
         <button type="button" class="xp-pill xp-pill--compact" data-ui-style-toggle title="切换 Flutter M3 / 液态毛玻璃设计风格">
@@ -191,7 +185,7 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
             : `<div class="auth-header">
                 <div class="auth-eyebrow">🍑 XPeach 云端通行证</div>
                 <h1 class="auth-title">日在校园 · 图书馆云端抢座</h1>
-                <p class="auth-subtitle" id="landing-subtitle">使用 XPeach 账号登录后绑定校园学号，选择实时自习室与备选座位，每天 07:00 云端准点自动抢座并与 Android 客户端实时同步。</p>
+                <p class="auth-subtitle" id="landing-subtitle">登录并绑定校园学号，在学校开放窗口内自选预约时刻和备选座位。实际结果以学校回查为准。</p>
               </div>
               <div class="stack gap-3">
                 <a class="btn btn-primary btn-block btn-lg" id="sso-login-btn" href="/api/v1/auth/web/start?flow=portal&return_to=/reservations">
@@ -204,16 +198,16 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
               <div class="auth-divider"><span>云端抢座核心能力</span></div>
               <div class="xp-card-grid" style="grid-template-columns: repeat(auto-fit, minmax(185px, 1fr)); gap: 10px;">
                 <div class="xp-well">
-                  <div class="xp-entity-title" style="font-size: 14px;">每日 07:00 毫秒级准点抢座</div>
-                  <p class="xp-entity-summary" style="font-size: 12px; margin-top: 4px;">T-30m 自动保活、T-5m 预热座位坐标、07:00 零延迟发起预约，手机锁屏断网也不受影响。</p>
+                  <div class="xp-entity-title" style="font-size: 14px;">按学校规则自选时刻</div>
+                  <p class="xp-entity-summary" style="font-size: 12px; margin-top: 4px;">计划时刻前 30 分钟初检、前 5 分钟复检。实际发起时间可能受网络和学校服务影响。</p>
                 </div>
                 <div class="xp-well">
                   <div class="xp-entity-title" style="font-size: 14px;">实时空位加载与多备选</div>
                   <p class="xp-entity-summary" style="font-size: 12px; margin-top: 4px;">直连河工大图书馆座位系统，支持首选 + 2 个备选座位及连续 3/7/14/30 天自动连抢。</p>
                 </div>
                 <div class="xp-well">
-                  <div class="xp-entity-title" style="font-size: 14px;">成功才扣费 · 双端同步</div>
-                  <p class="xp-entity-summary" style="font-size: 12px; margin-top: 4px;">学校权威回查确认成功后才扣除 1 🍑，未抢中或提前取消不扣费，状态与 App 双向同步。</p>
+                  <div class="xp-entity-title" style="font-size: 14px;">学校结果与账单分开查看</div>
+                  <p class="xp-entity-summary" style="font-size: 12px; margin-top: 4px;">学校确认成功后按建单报价结算。手机联网拉取后才会更新，请在 App 查看最近更新时间。</p>
                 </div>
               </div>`
         }
@@ -277,9 +271,178 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
 </html>`;
 }
 
+// 服务端首屏和浏览器执行回执共用同一套展示规则，避免刷新前后口径不同。
+function reservationTime(iso) {
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return "暂无回执";
+  return new Date(timestamp + 8 * 3600000).toISOString().slice(0, 19).replace("T", " ");
+}
+
+function reservationWallet(wallet, userId) {
+  const balance = wallet?.micropeach_balance;
+  const unavailable = { text: "余额待核实", balance: null };
+  if (!userId || wallet?.cloud_user_id !== userId) return unavailable;
+  if (wallet.source === "xpeach-sso-uninitialized") return { ...unavailable, text: "余额尚未初始化" };
+  if (!Number.isSafeInteger(balance)) return unavailable;
+  const text = "🍑 " + (balance / MICROPEACH_PER_PEACH).toFixed(4).replace(/(\.[0-9]{2,3}?)0+$/, "$1");
+  // 缓存快照的 fetched_at 也可能是本次请求时间，不能据此认定余额有效。
+  if (wallet.source === "xpeach-sso-cached") return { ...unavailable, text: "缓存余额 " + text + "（可能已过期）" };
+  if (wallet.source === "xpeach-sso-sandbox") return { balance, text: "沙箱余额 " + text };
+  if (wallet.source === "xpeach-sso-live") return { balance, text };
+  return unavailable;
+}
+
+function reservationBill(order, billingState) {
+  // 补扣和退还可单独更新订单。任务上残留的欠费或已付标记不能替代订单回执。
+  if (!order?.id) return billingState === "HELD_PENDING_REVIEW" ? "暂停结算，待核实" : "暂无结算回执";
+  const payment = order.payment_state;
+  const amount = orderPriceMicropeach(order);
+  const price = Number.isSafeInteger(amount) && amount >= 0 ? " " + reservationAmount(amount) + " 🍑" : "";
+  if (payment === "DEBIT_PENDING") return "待扣费" + price;
+  if (payment === "PAYMENT_DUE") return "欠费待补扣" + price;
+  if (payment === "HELD_PENDING_REVIEW") return "暂停结算，待核实";
+  if (payment === "PAID") return "已结清" + price;
+  if (payment === "REFUNDED") return refundLabel(order) + (price ? "，原价" + price : "");
+  if (payment === "NOT_REQUIRED") return "无需扣费";
+  return "暂无结算回执";
+}
+
+function reservationStatus(job, plan, order, nextJobId) {
+  const state = job.state;
+  const stopPending = Boolean(job._stopPersistencePending || plan._stopPersistencePending);
+  const unknown = ["RESULT_UNKNOWN", "DELEGATION_STOPPED_RESULT_UNKNOWN"].includes(state) ||
+    ["RESULT_UNKNOWN", "DISPATCH_INTENT"].includes(job.external_execution_state);
+  const receipt = job.school_reservation;
+  const states = [state, job.display_status, job.school_cancellation_state,
+    receipt?.school_cancellation_state, receipt?.official_status];
+  const cancelled = !stopPending && !unknown && state === "SCHOOL_CANCELLED" &&
+    job.school_cancellation_state === "SCHOOL_CANCELLED" &&
+    (!job.display_status || job.display_status === "SCHOOL_CANCELLED") &&
+    (!receipt || (receipt.official_status === "SCHOOL_CANCELLED" &&
+      receipt.school_cancellation_state === "SCHOOL_CANCELLED" &&
+      (!receipt.job_id || receipt.job_id === (job.job_id || job.id))));
+  const cancelUnknown = states.some(value => value === "CANCEL_RESULT_UNKNOWN" || value === "CANCEL_IN_PROGRESS") ||
+    (!cancelled && states.includes("SCHOOL_CANCELLED")) ||
+    (stopPending && states.includes("MANUAL_ACTION_REQUIRED"));
+  const manual = !cancelUnknown && job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
+  const confirmed = !cancelled && !cancelUnknown && !unknown &&
+    ["CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(state);
+  const queued = !manual && !unknown && !cancelled && !cancelUnknown &&
+    (!job.user_intent_state || job.user_intent_state === "ACTIVE") &&
+    ["ARMED", "QUEUED", "PRECHECK_OK", "FINAL_CHECK_OK", "READY_TO_FIRE"].includes(state);
+  let school = "结果待核实";
+  if (cancelUnknown) school = "退座结果待核实";
+  else if (cancelled) school = "学校已退座";
+  else if (unknown) school = "学校结果待核实，请勿重复提交";
+  else if (confirmed) school = "学校已确认预约";
+  else if (job.user_intent_state === "NEEDS_RECONFIRMATION") school = "待重新确认授权";
+  else if (queued) school = "等待执行";
+  else if (state === "EXECUTING") school = "执行中";
+  else if (state === "SKIPPED_FINANCE") school = "余额不足，已跳过";
+  else if (state === "SKIPPED_AUTH") school = "授权失效，已跳过";
+  else if (state === "FAILED") school = "预约失败";
+  else if (state === "EXPIRED") school = "已过预约窗口";
+  else if (state === "CANCELLED" || state === "REVOKED") school = "已停止委托";
+  if (stopPending) school = cancelUnknown ? "退座结果待核实，记录尚未保存" : "停止结果待核实，记录尚未保存";
+  else if (manual && !cancelled) school += "，退座需人工处理，请到学校端核实";
+  if (job.capability === "MOCK_ONLY") school = "模拟环境 · " + school;
+
+  const linkedOrder = order?.id && order.job_id && order.job_id === job.id ? order : null;
+  const bill = reservationBill(linkedOrder, job.billing_state);
+  let renewal = "暂无续期回执";
+  const due = linkedOrder?.payment_state === "PAYMENT_DUE";
+  if (stopPending) renewal = "停止结果待核实";
+  else if (due && plan.enabled === false) renewal = "欠费，后续续期已停止";
+  else if (plan.enabled === false || state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED") renewal = "后续续期已停止";
+  else if (due) renewal = "欠费会暂停续期，计划状态待核实";
+  else if (nextJobId || job.next_job_id) renewal = "已生成下一次任务";
+  else if (Number(job.repeat_days ?? plan.repeat_days) === 1) renewal = "单次计划，无需续期";
+  else if (Number(job.repeat_days ?? plan.repeat_days) > 1) renewal = "连续计划，下一次任务待核实";
+
+  const actual = Date.parse(job.attempt_started_at);
+  const target = Date.parse(job.booking_local_date + "T" + job.target_local_time + "+08:00");
+  let execution = reservationTime(job.attempt_started_at);
+  if (actual > target) execution += "（延迟 " + (actual - target) / 1000 + " 秒）";
+  if (actual < target) execution += "（提前执行）";
+  return { school, bill, renewal, execution, confirmed: confirmed && !stopPending, queued: queued && !stopPending,
+    cancelled, cancelUnknown, manual, due, stopPending };
+}
+
+const devicePullNotice = "设备最后拉取时间暂无回执，请在手机端核实。";
+
+function renderReservationJob(job, plan, order) {
+  const status = reservationStatus(job, plan, order);
+  const jobId = escapeHtml(job.id);
+  const planId = escapeHtml(plan.id || job.plan_id);
+  const date = escapeHtml(job.booking_local_date);
+  const area = job.confirmed_region_name || plan.area_name || plan.area_code || "图书馆自习室";
+  const seat = job.confirmed_seat_name || job.booked_seat_alias ||
+    (Array.isArray(plan.candidate_seats) ? plan.candidate_seats.join(" / ") : "");
+  const actions = [];
+  if (status.stopPending && !status.cancelUnknown) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}" data-stop-read-only="true">只读核实停止结果</button>`);
+  } else if (status.cancelUnknown) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-verify-seat-job="${jobId}" data-seat-plan="${planId}">只读核实退座结果</button>`);
+  } else if (!status.manual && status.confirmed) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}" data-seat-plan="${planId}">退座并停止后续委托</button>`);
+  }
+  if (status.queued) {
+    if (date && plan.enabled !== false) {
+      actions.push(`<button type="button" class="xp-pill xp-pill--active xp-pill--compact" data-execute-now-job="${jobId}" data-plan-id="${planId}" data-booking-date="${date}">立即抢座</button>`);
+    }
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}">停止委托</button>`);
+  } else if (!status.stopPending && planId && plan.enabled === true) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-stop-plan="${planId}" data-stop-job="${jobId}" data-plan-id="${planId}">停止后续连抢</button>`);
+  }
+
+  return `<article class="xp-row-card" data-job-row="${jobId}">
+    <div class="xp-row-card-main">
+      <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">💺</div>
+      <div class="xp-entity-title-col">
+        <div class="xp-badge-flow">
+          <span class="xp-row-card-title">${escapeHtml(area)}</span>
+          <code class="xp-code-pill">${escapeHtml(seat || "座位待核实")}</code>
+          <span id="school-state-${jobId}">${xpeachBadge(status.school, status.confirmed && !status.manual ? "success" : status.queued ? "primary" : "warning")}</span>
+          ${xpeachBadge("账单 · " + status.bill, "peach")}
+        </div>
+        <div class="xp-row-card-meta">
+          <span>目标（北京时间） ${date || "日期待核实"} ${escapeHtml(job.target_local_time || plan.target_local_time || "时刻待核实")}</span>
+          <span>实际开始（北京时间） ${escapeHtml(status.execution)}</span>
+          ${job.result_verified_at ? `<span>学校回查（北京时间） ${reservationTime(job.result_verified_at)}</span>` : ""}
+          <span>用座时段 ${escapeHtml(plan.slot_window || "待核实")}</span>
+          ${job.external_booking_id ? `<span>学校预约号 <code>${escapeHtml(job.external_booking_id)}</code></span>` : ""}
+          ${order?.id ? `<span>账单号 <code>${escapeHtml(String(order.id).slice(0, 12))}</code></span>` : ""}
+          <span id="renewal-${jobId}" data-renewal-plan="${planId}">续期 · ${escapeHtml(status.renewal)}</span>
+          ${plan.repeat_days > 1 ? `<span>共 ${escapeHtml(plan.repeat_days)} 天，剩余 ${escapeHtml(plan.remaining_days ?? "待核实")}</span>` : ""}
+        </div>
+      </div>
+    </div>
+    ${actions.length ? `<div class="xp-row-card-actions"><div class="xp-action-group">${actions.join("")}</div></div>` : ""}
+  </article>`;
+}
+
+function renderReservationOrder(order) {
+  return `<article class="xp-row-card" data-order-row="${escapeHtml(order.id)}">
+    <div class="xp-row-card-main">
+      <div class="xp-icon-box xp-icon-box--sm xp-icon-box--peach" aria-hidden="true">🍑</div>
+      <div class="xp-entity-title-col">
+        <div class="xp-badge-flow">
+          <span class="xp-row-card-title">图书馆座位自动预约</span>
+          ${xpeachBadge(reservationBill(order), order.payment_state === "PAID" ? "success" : "neutral")}
+        </div>
+        <div class="xp-row-card-meta">
+          <span>账单号 <code>${escapeHtml(String(order.id || "").slice(0, 12))}</code></span>
+          <span>建单时间（北京时间） ${reservationTime(order.created_at)}</span>
+          ${order.paid_at ? `<span>付款时间（北京时间） ${reservationTime(order.paid_at)}</span>` : ""}
+        </div>
+      </div>
+    </div>
+  </article>`;
+}
+
 export function renderConsoleHtml(ctx = {}) {
-  const pricingMicropeach = Number(ctx.pricingMicropeach ?? DEFAULT_RESERVATION_PRICE_MICROPEACH);
-  const pricePeachText = formatPeachFromMicropeach(pricingMicropeach);
+  const pricingMicropeach = ctx.pricingMicropeach;
+  const pricePeachText = reservationAmount(pricingMicropeach);
   const user = ctx.user || null;
   if (ctx.financeDenied || (ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
     return renderUnauthenticatedLandingHtml({ mode: "console", financeDenied: true });
@@ -328,14 +491,11 @@ export function renderConsoleHtml(ctx = {}) {
     roles.includes("PLATFORM_OWNER") || roles.includes("FINANCE_OPERATOR"));
 
   const wallet = ctx.wallet && typeof ctx.wallet === "object" ? ctx.wallet : user.peach_wallet || {};
-  const peachBalanceNum = Number(wallet.peach_balance ?? wallet.peachBalance ?? 0);
-  const peachUsedNum = Number(wallet.peach_used ?? wallet.peachUsed ?? 0);
-  const peachBalanceFormatted =
-    wallet.peach_balance_formatted || wallet.peachBalanceFormatted || peachBalanceNum.toFixed(2);
-  const peachUsedFormatted =
-    wallet.peach_used_formatted || wallet.peachUsedFormatted || peachUsedNum.toFixed(2);
+  const balanceSnapshot = reservationWallet(wallet, user.id);
+  const used = wallet.peach_used_formatted || wallet.peachUsedFormatted;
+  const usageHint = balanceSnapshot.balance !== null && used ? `累计已用 🍑 ${used} · ` : "";
 
-  const userBindings = Array.isArray(ctx.userBindings) ? ctx.userBindings : [];
+  const userBindings = Array.isArray(ctx.userBindings) ? [...ctx.userBindings].reverse() : [];
   const activeBinding =
     userBindings.find(
       (b) => !b.revoked_at && (b.status === "DELEGATED_ACTIVE" || b.status === "ACTIVE")
@@ -386,7 +546,7 @@ export function renderConsoleHtml(ctx = {}) {
   const pageHeaderConfig = {
     reservations: {
       title: "图书馆云端抢座",
-      subtitle: "绑定校园学号后选择实时自习室与备选座位，每天 07:00 云端准点自动抢座并与客户端同步。"
+      subtitle: "在学校开放窗口内选择目标时刻。学校结果、账单和后续任务可分别查看。"
     },
     console: {
       title: "运维总览",
@@ -418,7 +578,7 @@ export function renderConsoleHtml(ctx = {}) {
     }
   }[activeNav] || {
     title: "图书馆云端抢座",
-    subtitle: "绑定校园学号后选择实时自习室与备选座位，每天 07:00 云端准点自动抢座。"
+    subtitle: "绑定学号后选择区域、座位和预约时刻。"
   };
 
   function jobStateBadge(state) {
@@ -453,7 +613,7 @@ export function renderConsoleHtml(ctx = {}) {
             </div>
             <div class="xp-row-card-meta">
               <span>预约日期：<strong>${escapeHtml(j.booking_local_date || "-")}</strong></span>
-              <span>执行时间：<code>${escapeHtml(j.target_local_time || "-")}</code></span>
+              <span>目标时刻（北京时间）：<code>${escapeHtml(j.target_local_time || "-")}</code></span>
               <span>代次：${escapeHtml(String(j.generation ?? 1))}</span>
               <span>任务：<code>${escapeHtml(String(j.id || "-").slice(0, 12))}</code></span>
               <span>创建：${escapeHtml(createdText)}</span>
@@ -475,10 +635,8 @@ export function renderConsoleHtml(ctx = {}) {
       : status === "DONE" || status === "FIRED" || status === "COMPLETED"
         ? "success"
         : "primary";
-    const dueText = cleanDisplayText((e.due_at || "").replace("T", " ").slice(0, 19), "-");
-    const actualText = e.actual_at
-      ? cleanDisplayText(String(e.actual_at).replace("T", " ").slice(0, 19), "-")
-      : "未触发";
+    const dueText = reservationTime(e.due_at);
+    const actualText = reservationTime(e.actual_at);
     return `
       <article class="xp-row-card" data-event-row>
         <div class="xp-row-card-main">
@@ -491,8 +649,8 @@ export function renderConsoleHtml(ctx = {}) {
             </div>
             <div class="xp-row-card-meta">
               <span>任务：<code>${escapeHtml(String(e.job_id || "-").slice(0, 12))}</code></span>
-              <span>计划时间：<code>${escapeHtml(dueText)}</code></span>
-              <span>实际执行：${escapeHtml(actualText)}</span>
+              <span>计划时间（北京时间）：<code>${escapeHtml(dueText)}</code></span>
+              <span>事件记录（北京时间）：${escapeHtml(actualText)}</span>
               ${e.diagnostic_code ? `<span>诊断：<code>${escapeHtml(e.diagnostic_code)}</code></span>` : ""}
             </div>
           </div>
@@ -611,7 +769,7 @@ export function renderConsoleHtml(ctx = {}) {
         ${xpeachBentoTile({
           label: "累计占座预约任务",
           value: String(stats.jobs_count ?? 0),
-          hint: "三段式准点调度 (T-30m/T-5m/T)",
+          hint: "三阶段调度 (T-30m/T-5m/T)",
           badge: xpeachBadge("ADR-005", "success")
         })}
         ${canViewFinance ? xpeachBentoTile({
@@ -672,7 +830,7 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
               <h2 class="xp-entity-title">全站预约任务 (${allJobs.length})</h2>
-              ${xpeachBadge("三段式准点调度", "primary")}
+              ${xpeachBadge("三阶段调度", "primary")}
             </div>
             <p class="xp-entity-summary" style="margin-top: 2px;">按状态筛选或搜索任务 ID、用户名与计划标识，监控占座任务执行结果。</p>
           </div>
@@ -740,7 +898,7 @@ export function renderConsoleHtml(ctx = {}) {
       FAILED: "已失败",
       EXPIRED: "已过期"
     }[req.status] || req.status;
-    const peach = formatPeachFromMicropeach(req.amount_micropeach, 4).replace(/\.?0+$/, "");
+    const peach = reservationAmount(req.amount_micropeach);
     const mine = req.created_by === viewerUserId;
     const parts = [];
     parts.push('<article class="xp-row-card" data-refund-request="' + escapeHtml(req.id) + '">');
@@ -835,8 +993,6 @@ export function renderConsoleHtml(ctx = {}) {
                   .map((o) =>
                     xpeachOrderRowCard(o, {
                       isAdmin: true,
-                      pricingMicropeach,
-                      micropeachPerPeach: MICROPEACH_PER_PEACH,
                       pendingRefund: pendingReqOrderIds.has(o.id)
                     })
                   )
@@ -1179,15 +1335,23 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   function renderReservationsView() {
+    // 浏览器只需隔离索引和原幂等键，无需保留账号、学号、座位、请求体或登录凭据。
+    const bindingVersion = Number(activeBinding?.auth_version || 1);
+    const receiptScope = user.id && activeBinding?.id
+      ? crypto.createHash("sha256").update(JSON.stringify([
+          "web-plan-v1", user.id, activeBinding.school_id || "haut", activeBinding.id, bindingVersion
+        ])).digest("hex") : "";
     const sortedJobs = [...userJobs].reverse();
     const sortedOrders = [...userOrders].reverse();
+    const plansById = new Map(userPlans.map(plan => [plan.id, plan]));
+    const ordersByJob = new Map(userOrders.map(order => [order.job_id, order]));
     return `
       <section class="xp-bento-grid" aria-label="云端抢座状态概览" style="margin-bottom: 18px;">
         ${xpeachBentoTile({
-          label: "当前 XPeach 余额",
-          value: `🍑 ${peachBalanceFormatted}`,
+          label: "XPeach 账户余额",
+          value: balanceSnapshot.text,
           valueId: "wallet-balance-text",
-          hint: `累计已用 🍑 ${peachUsedFormatted} · 成功扣 ${pricePeachText} 🍑`,
+          hint: `${usageHint}当前报价 ${pricePeachText} 🍑/次`,
           badge: `<button type="button" class="xp-pill xp-pill--compact" id="btn-sync-wallet">同步余额</button>`
         })}
         ${xpeachBentoTile({
@@ -1201,13 +1365,13 @@ export function renderConsoleHtml(ctx = {}) {
         ${xpeachBentoTile({
           label: "启用中的抢座计划",
           value: `${userPlans.filter((p) => p.enabled !== false).length} 项`,
-          hint: "支持单日准点与连续多日自动连抢",
-          badge: xpeachBadge("07:00 准点", "primary")
+          hint: "支持单日或连续多日预约",
+          badge: xpeachBadge("自选时刻", "primary")
         })}
         ${xpeachBentoTile({
           label: "历史预约记录",
           value: `${sortedJobs.length} 条`,
-          hint: "未抢中或停止委托绝不扣费",
+          hint: "结算进度以对应账单为准",
           badge: xpeachBadge("权威回查", "success")
         })}
       </section>
@@ -1218,9 +1382,9 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
               <h2 class="xp-entity-title">云端定时抢座工作台</h2>
-              ${xpeachBadge(`${pricePeachText} 🍑 / 次 · 仅成功扣费`, "peach")}
+              ${xpeachBadge(`${pricePeachText} 🍑 / 次 · 学校确认后结算`, "peach")}
             </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">绑定学号后加载图书馆实时空位，设置首选与备选座位，云端将在开抢前自动保活并准点发起抢座。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">按学校当地时间设置预约。云端在目标时刻前 30 分钟初检、前 5 分钟复检，实际发起时间可能有延迟。</p>
           </div>
         </div>
 
@@ -1235,7 +1399,7 @@ export function renderConsoleHtml(ctx = {}) {
                   : xpeachBadge("待绑定", "warning")
               }
             </div>
-            <p class="text-xs text-muted" style="margin: 0 0 14px;">凭据经 KMS AES-256-GCM 加密保存，仅用于您本人授权的图书馆选座，与 Android 客户端自动同步。</p>
+            <p class="text-xs text-muted" style="margin: 0 0 14px;">凭据经 KMS AES-256-GCM 加密保存，仅用于您本人授权的图书馆选座。手机上的记录在联网拉取后更新。</p>
             <div class="stack gap-3">
               <div class="field">
                 <label class="label" for="bind-school">所属学校</label>
@@ -1330,18 +1494,12 @@ export function renderConsoleHtml(ctx = {}) {
                       <button type="button" class="xp-pill xp-pill--compact" id="btn-date-today" style="padding: 1px 8px; font-size: 11px;">今天</button>
                     </span>
                   </div>
-                  <input class="input" id="plan-date" type="date" />
+                  <input class="input" id="plan-date" type="date" required />
                 </div>
                 <div class="field">
-                  <label class="label" for="plan-time">云端开抢时刻</label>
-                  <select class="input" id="plan-time">
-                    <option value="07:00:00">07:00:00（每日早间准点开抢）</option>
-                    <option value="07:30:00">07:30:00（早间开馆场次）</option>
-                    <option value="08:00:00">08:00:00（上午场次）</option>
-                    <option value="12:30:00">12:30:00（午间场次）</option>
-                    <option value="14:00:00">14:00:00（下午场次）</option>
-                    <option value="18:00:00">18:00:00（晚间场次）</option>
-                  </select>
+                  <label class="label" for="plan-time">目标开抢时刻（北京时间）</label>
+                  <input class="input" id="plan-time" type="time" step="1" required aria-describedby="plan-window" />
+                  <p class="text-xs text-muted" id="plan-window" role="status">正在读取学校开放窗口…</p>
                 </div>
                 <div class="field">
                   <label class="label" for="plan-repeat-days">连续抢座周期</label>
@@ -1366,8 +1524,12 @@ export function renderConsoleHtml(ctx = {}) {
                 </select>
               </div>
 
+              <p class="text-xs text-muted" id="plan-quote" data-price-micropeach="${pricePeachText === "待核实" ? "" : pricingMicropeach}" data-user-id="${escapeHtml(user.id)}" data-receipt-scope="${receiptScope}" data-binding-version="${bindingVersion}">每次经学校确认的预约按本次报价 ${pricePeachText} 🍑 结算。立即抢座仅限今天开放期间，会尝试提前执行所选计划。同日已有委托时请先核对记录。</p>
+              <div id="plan-feedback" role="status" aria-live="polite"></div>
+              <button type="button" class="xp-pill" id="btn-check-plan" hidden>只读核实上次建单</button>
+              <button type="button" class="xp-pill" id="btn-refresh-plan" hidden>刷新报价与记录</button>
               <div class="xp-action-group">
-                <button type="button" class="btn btn-primary" style="flex:1;" id="btn-create-plan">开启云端准点抢座</button>
+                <button type="button" class="btn btn-primary" style="flex:1;" id="btn-create-plan">创建定时抢座计划</button>
                 <button type="button" class="btn btn-secondary" id="btn-fire-now">立即抢座</button>
               </div>
             </div>
@@ -1377,20 +1539,16 @@ export function renderConsoleHtml(ctx = {}) {
         <div class="divider"></div>
 
         <h3 class="xp-section-subtitle">我的云端抢座计划与记录 (${sortedJobs.length})</h3>
+        <p class="text-xs text-muted">${devicePullNotice} 手机离线时，记录可能滞后。</p>
         <div class="xp-row-list" id="jobs-tbody">
           ${
             sortedJobs.length === 0
               ? xpeachEmptyState({
                   icon: "💺",
                   title: "暂无云端抢座记录",
-                  subtitle: "在上方绑定学号并选择自习室与座位后，点击「开启云端准点抢座」即可交由云端托管执行。"
+                  subtitle: "在上方绑定学号并选择自习室与座位后，填写日期和时刻，点击「创建定时抢座计划」。"
                 })
-              : sortedJobs
-                  .map((j) => {
-                    const p = userPlans.find((x) => x.id === j.plan_id) || {};
-                    return xpeachJobRowCard(j, p, { pricePeachText });
-                  })
-                  .join("")
+              : sortedJobs.map(job => renderReservationJob(job, plansById.get(job.plan_id) || {}, ordersByJob.get(job.id))).join("")
           }
         </div>
       </section>
@@ -1403,7 +1561,7 @@ export function renderConsoleHtml(ctx = {}) {
               <h2 class="xp-entity-title">🍑 消费与退还明细 (${sortedOrders.length})</h2>
               <a class="xp-pill xp-pill--compact" href="https://sso.xpeach.codes/portal">XPeach 账户账单 →</a>
             </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">仅在学校座位权威确认预约成功后扣除 ${pricePeachText} 🍑；未抢中、停止委托或取消计划均不扣费。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">每笔金额以该计划创建时确认的报价为准。学校确认座位后才会进入结算。</p>
           </div>
         </div>
         <div class="xp-row-list">
@@ -1412,17 +1570,9 @@ export function renderConsoleHtml(ctx = {}) {
               ? xpeachEmptyState({
                   icon: "🍑",
                   title: "暂无 🍑 消费记录",
-                  subtitle: `云端抢座成功并经学校确认后扣除 ${pricePeachText} 🍑。`
+                  subtitle: "学校确认座位后，请在此查看对应账单的结算进度。"
                 })
-              : sortedOrders
-                  .map((o) =>
-                    xpeachOrderRowCard(o, {
-                      isAdmin: false,
-                      pricingMicropeach,
-                      micropeachPerPeach: MICROPEACH_PER_PEACH
-                    })
-                  )
-                  .join("")
+              : sortedOrders.map(renderReservationOrder).join("")
           }
         </div>
       </section>`;
@@ -1451,7 +1601,6 @@ export function renderConsoleHtml(ctx = {}) {
 
   return `${renderHead(htmlDocTitle)}
   <body class="console-body">
-    ${renderHiddenContractViews()}
     <div class="mobile-topbar">
       <a class="brand" href="/">
         <img src="/static/xpeach-logo.png" alt="XPeach" class="brand-logo brand-logo--sm" width="28" height="28" />
@@ -1636,7 +1785,6 @@ export function renderConsoleHtml(ctx = {}) {
     <script>
       (function () {
         var SERVER_TOKEN = ${JSON.stringify(accessToken).replace(/</g, "\\u003c")};
-        var PRICE_PEACH_TEXT = ${JSON.stringify(pricePeachText)};
         function escHtml(v) {
           return String(v == null ? "" : v)
             .replace(/&/g, "&amp;")
@@ -1684,8 +1832,9 @@ export function renderConsoleHtml(ctx = {}) {
             return r.json().then(function (d) {
               if (!r.ok || (d && d.ok === false)) {
                 var e = new Error((d && d.error && d.error.message) || "操作失败，请稍后重试");
-                e.code = d && d.error && d.error.code;
-                e.details = d && d.error && d.error.details;
+                e.status = r.status;
+                e.code = d && ((d.error && d.error.code) || d.code);
+                e.details = d && d.error && (d.error.detail || d.error.details);
                 throw e;
               }
               return d;
@@ -2244,19 +2393,19 @@ export function renderConsoleHtml(ctx = {}) {
         });
 
         // =========================================================================
-        // Web Cloud Seat-Booking Workbench (/reservations & /)
+        // 用户预约工作台（/reservations 和 /）
         // =========================================================================
         var dateInput = document.getElementById("plan-date");
+        var reservationBusy = false;
         function shanghaiDateStrings() {
           var shNow = new Date(Date.now() + 8 * 3600000);
-          var todayStr = shNow.toISOString().slice(0, 10);
-          var tomorrowStr = new Date(shNow.getTime() + 86400000).toISOString().slice(0, 10);
-          return { shHour: shNow.getUTCHours(), todayStr: todayStr, tomorrowStr: tomorrowStr };
+          return {
+            todayStr: shNow.toISOString().slice(0, 10),
+            tomorrowStr: new Date(shNow.getTime() + 86400000).toISOString().slice(0, 10),
+            time: shNow.toISOString().slice(11, 19)
+          };
         }
-        if (dateInput && !dateInput.value) {
-          var initDates = shanghaiDateStrings();
-          dateInput.value = initDates.shHour < 7 ? initDates.todayStr : initDates.tomorrowStr;
-        }
+        if (dateInput) dateInput.min = shanghaiDateStrings().todayStr;
         var btnDateTomorrow = document.getElementById("btn-date-tomorrow");
         var btnDateToday = document.getElementById("btn-date-today");
         if (btnDateTomorrow && dateInput) {
@@ -2443,7 +2592,8 @@ export function renderConsoleHtml(ctx = {}) {
               else markSeatResultsAsReference();
             }
             displayedSeatArea = areaKey;
-            var bDate = (dateInput && dateInput.value) || new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+            var bDate = dateInput && dateInput.value;
+            if (!bDate) return;
             apiFetch(
               "/api/v1/schools/haut/library/live-seats?region_id=" +
                 encodeURIComponent(areaKey) +
@@ -2497,8 +2647,9 @@ export function renderConsoleHtml(ctx = {}) {
           liveRegionsLoading = loading;
           var bCreate = document.getElementById("btn-create-plan");
           var bFire = document.getElementById("btn-fire-now");
-          if (bCreate) bCreate.disabled = loading;
-          if (bFire) bFire.disabled = loading;
+          if (document.getElementById("plan-date") !== dateInput) return;
+          if (bCreate) bCreate.disabled = loading || reservationBusy;
+          if (bFire) bFire.disabled = loading || reservationBusy;
         }
 
         function loadLiveRegionsIfBound() {
@@ -2506,10 +2657,15 @@ export function renderConsoleHtml(ctx = {}) {
           var revision = ++liveQueryRevision;
           ++seatQueryRevision;
           markSeatResultsAsReference();
+          var bDate = dateInput && dateInput.value;
+          if (!bDate) {
+            setActionButtonsRegionLoading(false);
+            showSeatQueryStatus("请选择用座日期以查询座位。");
+            return;
+          }
           showSeatQueryStatus("正在查询所选日期；参考座位不代表当前空闲。");
           var hasBoundAccount = Boolean(document.getElementById("btn-revoke-binding"));
           if (hasBoundAccount) setActionButtonsRegionLoading(true);
-          var bDate = (dateInput && dateInput.value) || new Date(Date.now() + 86400000).toISOString().slice(0, 10);
           apiFetch("/api/v1/schools/haut/library/live-regions?booking_date=" + encodeURIComponent(bDate), {
             method: "GET"
           })
@@ -2604,28 +2760,31 @@ export function renderConsoleHtml(ctx = {}) {
         }
 
         var btnSyncWallet = document.getElementById("btn-sync-wallet");
+        function displayWallet(wallet, userId) {
+          var snapshot = reservationWallet(wallet, userId);
+          var label = document.getElementById("wallet-balance-text");
+          if (label && displayedQuote === document.getElementById("plan-quote")) label.textContent = snapshot.text;
+          return snapshot;
+        }
         if (btnSyncWallet) {
-          btnSyncWallet.addEventListener("click", function () {
+          btnSyncWallet.addEventListener("click", async function () {
             btnSyncWallet.disabled = true;
             btnSyncWallet.textContent = "同步中…";
-            apiFetch("/api/v1/me/wallet", { method: "GET" })
-              .then(function (res) {
-                var w = res.data || {};
-                var bal = w.peach_balance_formatted || Number(w.peach_balance || 0).toFixed(2);
-                var el1 = document.getElementById("wallet-balance-text");
-                if (el1) el1.textContent = "🍑 " + bal;
-                showToast("已与 XPeach 主站同步最新余额：🍑 " + bal);
-              })
-              .catch(function (err) {
-                showToast(err.message, true);
-              })
-              .finally(function () {
-                btnSyncWallet.disabled = false;
-                btnSyncWallet.textContent = "同步余额";
-              });
+            try {
+              var result = await apiFetch("/api/v1/me/wallet", { method: "GET", cache: "no-store" });
+              var snapshot = displayWallet(result.data, displayedQuote.dataset.userId);
+              showToast(snapshot.text, snapshot.balance === null);
+            } catch {
+              displayWallet(null, displayedQuote.dataset.userId);
+              showToast("余额查询失败，请稍后重新核实。", true);
+            } finally {
+              btnSyncWallet.disabled = false;
+              btnSyncWallet.textContent = "同步余额";
+            }
           });
         }
 
+        var bindingRevision = 0;
         var btnSaveBinding = document.getElementById("btn-save-binding");
         if (btnSaveBinding) {
           btnSaveBinding.addEventListener("click", function () {
@@ -2640,6 +2799,7 @@ export function renderConsoleHtml(ctx = {}) {
               showToast("请填写您的统一认证 / 图书馆密码", true);
               return;
             }
+            bindingRevision++;
             btnSaveBinding.disabled = true;
             btnSaveBinding.textContent = "正在连接学校验证…";
             apiFetch("/api/v1/school-bindings/bind-live", {
@@ -2666,6 +2826,7 @@ export function renderConsoleHtml(ctx = {}) {
           btnRevokeBinding.addEventListener("click", function () {
             var bindId = btnRevokeBinding.getAttribute("data-binding-id");
             if (!bindId) return;
+            bindingRevision++;
             btnRevokeBinding.disabled = true;
             apiFetch("/api/v1/school-bindings/" + encodeURIComponent(bindId), {
               method: "DELETE"
@@ -2683,8 +2844,8 @@ export function renderConsoleHtml(ctx = {}) {
 
         function ensureBindingAndConsent() {
           return Promise.all([
-            apiFetch("/api/v1/school-bindings", { method: "GET" }),
-            apiFetch("/api/v1/me/consents", { method: "GET" })
+            apiFetch("/api/v1/school-bindings", { method: "GET", cache: "no-store" }),
+            apiFetch("/api/v1/me/consents", { method: "GET", cache: "no-store" })
           ]).then(function (results) {
             var bList = ((results[0].data && results[0].data.bindings) || []).slice().reverse();
             var cList = ((results[1].data && results[1].data.consents) || []).slice().reverse();
@@ -2703,9 +2864,7 @@ export function renderConsoleHtml(ctx = {}) {
               bList.find(function (b) {
                 return !b.revoked_at && b.status !== "REVOKED";
               });
-            if (!activeBinding) {
-              throw new Error("请先在左侧第一步填写并验证绑定您的校园学号");
-            }
+            if (!activeBinding) return null;
             var bindAuthVer = Number(activeBinding.auth_version || 1);
             var bindSchoolId = activeBinding.school_id || "haut";
             var latestSchoolConsent = cList.find(function (c) {
@@ -2715,247 +2874,622 @@ export function renderConsoleHtml(ctx = {}) {
                 Number(c.auth_version || 1) === bindAuthVer
               );
             });
-            if (latestSchoolConsent) {
-              if (activeBinding.consent_id && activeBinding.consent_id !== latestSchoolConsent.id) {
-                var alignedBinding = bList.find(function (b) {
-                  return (
-                    !b.revoked_at &&
-                    (b.status === "DELEGATED_ACTIVE" || b.status === "ACTIVE") &&
-                    (b.school_id || "haut") === bindSchoolId &&
-                    Number(b.auth_version || 1) === bindAuthVer &&
-                    b.consent_id === latestSchoolConsent.id
-                  );
-                });
-                if (alignedBinding) {
-                  activeBinding = alignedBinding;
-                }
-              }
-              return { bindingId: activeBinding.id, consentId: latestSchoolConsent.id };
+            if (latestSchoolConsent && activeBinding.consent_id && activeBinding.consent_id !== latestSchoolConsent.id) {
+              var alignedBinding = bList.find(function (b) {
+                return (
+                  !b.revoked_at &&
+                  (b.status === "DELEGATED_ACTIVE" || b.status === "ACTIVE") &&
+                  (b.school_id || "haut") === bindSchoolId &&
+                  Number(b.auth_version || 1) === bindAuthVer &&
+                  b.consent_id === latestSchoolConsent.id
+                );
+              });
+              if (alignedBinding) activeBinding = alignedBinding;
             }
-            return apiFetch("/api/v1/me/consents", {
-              method: "POST",
-              body: JSON.stringify({ school_id: activeBinding.school_id || "haut" })
-            }).then(function (cr) {
-              return { bindingId: activeBinding.id, consentId: cr.data.id };
-            });
+            // 核对期间只读。确认仍是原绑定后，才允许沿用原有的授权补齐流程。
+            return {
+              bindingId: activeBinding.id,
+              consentId: latestSchoolConsent?.id,
+              school: bindSchoolId,
+              student: String(activeBinding.student_no || activeBinding.student_no_masked || "").trim(),
+              status: activeBinding.status,
+              createdAt: activeBinding.created_at,
+              authVersion: bindAuthVer
+            };
           });
         }
 
         function createReservationPlanFromSelection() {
-          if (liveRegionsLoading) {
-            return Promise.reject(new Error("正在同步学校图书馆实时阅览区与座位，请稍候 1 秒再试"));
-          }
-          var areaKey = areaSelect ? areaSelect.value : "五层中区";
-          var areaCfg = LIVE_REGIONS_MAP[areaKey] || FALLBACK_AREAS[areaKey] || { name: areaKey };
-          var seats = [seat1 && seat1.value, seat2 && seat2.value, seat3 && seat3.value].filter(Boolean);
-          if (seats.length === 0) {
-            return Promise.reject(new Error("请至少选择 1 个候选座位"));
-          }
-          var targetDate = (dateInput && dateInput.value) || new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-          var targetTime = (document.getElementById("plan-time") && document.getElementById("plan-time").value) || "07:00:00";
-          var repeatEl = document.getElementById("plan-repeat-days");
-          var repeatDays = Number((repeatEl && repeatEl.value) || 1) || 1;
-          var slot = (document.getElementById("plan-slot") && document.getElementById("plan-slot").value) || "07:30-22:00";
-
-          return Promise.all([
-            ensureBindingAndConsent(),
-            apiFetch("/api/v1/me/wallet", { method: "GET" }).catch(function () { return null; })
-          ]).then(function (pair) {
-            var ids = pair[0];
-            var walletRes = pair[1];
-            if (walletRes && walletRes.data) {
-              var microBal =
-                walletRes.data.micropeach_balance != null
-                  ? Number(walletRes.data.micropeach_balance)
-                  : walletRes.data.available_micropeach != null
-                    ? Number(walletRes.data.available_micropeach)
-                    : Math.round(Number(walletRes.data.peach_balance || 0) * ${MICROPEACH_PER_PEACH});
-              if (microBal < ${DEFAULT_RESERVATION_PRICE_MICROPEACH}) {
-                throw new Error(
-                  "当前 XPeach 账户余额不足 " + PRICE_PEACH_TEXT + " 🍑，请先前往 XPeach 主站补充后再开启云端抢座"
-                );
-              }
-            }
-            return apiFetch("/api/v1/reservation-plans", {
-              method: "POST",
-              body: JSON.stringify({
-                school_binding_id: ids.bindingId,
-                consent_id: ids.consentId,
-                area_code: areaKey,
-                area_name: areaCfg.name || areaKey,
-                candidate_seats: seats,
-                slot_window: slot,
-                target_local_date: targetDate,
-                target_local_time: targetTime,
-                repeat_days: repeatDays,
-                remaining_days: repeatDays,
-                // Quote contract (C8): the price the UI displayed when the user
-                // clicked — server 409s if the global price drifted, forcing an
-                // honest re-confirm instead of a silent re-price.
-                expected_price_micropeach: ${DEFAULT_RESERVATION_PRICE_MICROPEACH},
-                replace_existing: true
-              })
-            });
-          });
+          return submitReservation(false);
         }
 
+        var MICROPEACH_PER_PEACH = ${MICROPEACH_PER_PEACH};
+        ${reservationAmount.toString()}
+        ${orderPriceMicropeach.toString()}
+        ${refundLabel.toString()}
+        ${reservationWallet.toString()}
+        ${reservationBill.toString()}
+        ${reservationTime.toString()}
+        ${reservationStatus.toString()}
+        var devicePullNotice = ${JSON.stringify(devicePullNotice)};
         var btnCreatePlan = document.getElementById("btn-create-plan");
-        if (btnCreatePlan) {
-          btnCreatePlan.addEventListener("click", function () {
-            btnCreatePlan.disabled = true;
-            var repeatEl = document.getElementById("plan-repeat-days");
-            var repeatDays = Number((repeatEl && repeatEl.value) || 1) || 1;
-            createReservationPlanFromSelection()
-              .then(function () {
-                showToast(
-                  repeatDays > 1
-                    ? "已开启连续 " + repeatDays + " 天云端自动抢座！每天到点自动抢座并续期次日任务。"
-                    : "云端自动抢座计划已开启！到点将自动为您抢座，并已同步至日在校园 App。"
-                );
-                setTimeout(function () { window.location.reload(); }, 700);
-              })
-              .catch(function (err) {
-                showToast(err.message, true);
-              })
-              .finally(function () {
-                btnCreatePlan.disabled = false;
-              });
-          });
-        }
-
-        function handleExecuteJobResult(execRes) {
-          var data = (execRes && execRes.data) || {};
-          var job = data.job || {};
-          var sr = data.schoolReservation || data.school_reservation || {};
-          if (job.state === "CONFIRMED") {
-            var alias = sr.seat_alias || job.booked_seat_alias ? "（" + (sr.seat_alias || job.booked_seat_alias) + "）" : "";
-            showToast("抢座成功！" + alias + " 已从您的 XPeach 账户扣除 " + PRICE_PEACH_TEXT + " 🍑。");
-          } else if (job.state === "RESULT_UNKNOWN") {
-            showToast("请求已发出但学校回查结果待核对，请先核实预约记录避免重复提交", true);
-          } else {
-            showToast(job.last_error_message || "暂未锁定所选座位（不在开放预约时段或座位已被占用），本次未扣费", true);
-          }
-          setTimeout(function () { window.location.reload(); }, 900);
-        }
-
         var btnFireNow = document.getElementById("btn-fire-now");
-        if (btnFireNow) {
-          btnFireNow.addEventListener("click", function () {
-            var curDates = shanghaiDateStrings();
-            var pickedDate = (dateInput && dateInput.value) || curDates.todayStr;
-            if (pickedDate > curDates.todayStr) {
-              showToast("次日座位每日 07:00 由学校开放预约：预约明天请点击「开启云端准点抢座」；若需现在入馆选座，请先点日期右上角「今天」", true);
+        var btnRefreshPlan = document.getElementById("btn-refresh-plan");
+        var planFeedback = document.getElementById("plan-feedback");
+        var timeInput = document.getElementById("plan-time");
+        var windowLabel = document.getElementById("plan-window");
+        var displayedQuote = document.getElementById("plan-quote");
+        var rulesRequest;
+
+        function planMessage(message, failed, refresh) {
+          if (planFeedback) planFeedback.textContent = message;
+          if (btnRefreshPlan) btnRefreshPlan.hidden = !refresh;
+          showToast(message, failed);
+        }
+
+        function clockTime(value) {
+          if (!/^([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9])?$/.test(value)) return "";
+          return value.length === 5 ? value + ":00" : value;
+        }
+
+        function loadBookingRules() {
+          if (rulesRequest) return rulesRequest;
+          rulesRequest = apiFetch("/api/v1/schools/haut/booking-rules", { method: "GET", cache: "no-store" })
+            .then(function (res) {
+              var rules = res.data || {};
+              var start = clockTime(rules.window_start);
+              var end = clockTime(rules.window_end_exclusive);
+              if (rules.school_id !== "haut" || rules.time_zone !== "Asia/Shanghai" || !start || !end || start >= end) {
+                throw new Error("学校预约窗口或时区无效");
+              }
+              timeInput.min = start;
+              timeInput.max = new Date(Date.parse("2000-01-01T" + end + "Z") - 1000).toISOString().slice(11, 19);
+              windowLabel.textContent = "北京时间（Asia/Shanghai）" + start + " 至 " + end + "，不含结束时刻。";
+              return { start: start, end: end, zone: rules.time_zone, version: rules.rule_version };
+            })
+            .catch(function () {
+              windowLabel.textContent = "无法确认学校开放窗口或时区，提交时将重新查询。";
+              return null;
+            })
+            .finally(function () { rulesRequest = null; });
+          return rulesRequest;
+        }
+
+        function checkImmediateDate(date, rules) {
+          var now = shanghaiDateStrings();
+          if (date !== now.todayStr) throw new Error("仅可立即执行北京时间今天的任务，其他日期请创建定时计划。");
+          if (now.time < rules.start || now.time >= rules.end) throw new Error("当前不在学校开放窗口内，不能立即抢座。");
+        }
+
+        function readSelection() {
+          var date = dateInput.value;
+          var time = clockTime(timeInput.value);
+          var area = areaSelect.value;
+          var seats = [seat1.value, seat2.value, seat3.value].filter(Boolean);
+          var slot = document.getElementById("plan-slot").value;
+          var days = Number(document.getElementById("plan-repeat-days").value);
+          if (!date || !time) throw new Error("请补选用座日期和目标开抢时刻。");
+          var midnight = Date.parse(date + "T00:00:00Z");
+          if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== date) {
+            throw new Error("请选择有效的用座日期。");
+          }
+          if (!area || !seats.length || !slot || !days) throw new Error("请补选区域、候选座位、用座时段和周期。");
+          return {
+            area_code: area, area_name: (LIVE_REGIONS_MAP[area] || FALLBACK_AREAS[area] || {}).name || area,
+            candidate_seats: seats, slot_window: slot, target_local_date: date, target_local_time: time,
+            repeat_days: days, remaining_days: days
+          };
+        }
+
+        function checkSelection(selection, rules, immediate) {
+          if (!rules) throw new Error("无法确认学校开放窗口或时区，未提交计划。");
+          if (dateInput !== document.getElementById("plan-date") || liveRegionsLoading ||
+              JSON.stringify(readSelection()) !== JSON.stringify(selection)) {
+            throw new Error("预约选项发生变化，请重新确认。");
+          }
+          var date = selection.target_local_date;
+          var time = selection.target_local_time;
+          var now = shanghaiDateStrings();
+          if (time < rules.start || time >= rules.end) throw new Error("目标时刻不在学校开放窗口内，请重新选择。");
+          if (date < now.todayStr || (date === now.todayStr && time <= now.time)) {
+            throw new Error("目标时刻已过，请按北京时间重新选择。");
+          }
+          if (immediate) checkImmediateDate(date, rules);
+        }
+
+        function checkQuote(quote) {
+          var shown = displayedQuote.dataset.priceMicropeach;
+          if (!shown || !quote || !quote.quote_id || quote.cloud_user_id !== displayedQuote.dataset.userId ||
+              quote.unit !== "PER_CONFIRMED_RESERVATION" || !quote.price_version ||
+              !Number.isSafeInteger(quote.amount_micropeach) || quote.amount_micropeach < 0 ||
+              !(Date.parse(quote.expires_at) > Date.now())) {
+            throw Object.assign(new Error("报价无效或已过期，请刷新报价并重新确认。"), { refreshQuote: true });
+          }
+          if (Number(shown) !== quote.amount_micropeach) {
+            throw Object.assign(new Error("报价已变化，未创建计划。请刷新报价并重新确认。"), { refreshQuote: true });
+          }
+        }
+
+        function checkBalance(wallet, quote) {
+          var snapshot = displayWallet(wallet, quote.cloud_user_id);
+          if (snapshot.balance === null) {
+            throw new Error(snapshot.text + "，无法核实可用余额，未创建计划。请重新同步余额。");
+          }
+          if (snapshot.balance < quote.amount_micropeach) {
+            throw new Error("账户余额不足，本次报价 " + reservationAmount(quote.amount_micropeach) + " 🍑，请先补充余额。");
+          }
+        }
+
+        function checkReservationBinding(ids, revision, original) {
+          var studentInput = document.getElementById("bind-student-no");
+          if (!btnRevokeBinding && !ids) throw new Error("请先验证并绑定校园学号。");
+          if (!ids?.bindingId || ids.bindingId !== btnRevokeBinding?.getAttribute("data-binding-id") ||
+              !ids.student || ids.student !== studentInput.defaultValue.trim() || ids.student !== studentInput.value.trim() ||
+              ids.school !== document.getElementById("bind-school").value ||
+              !["ACTIVE", "DELEGATED_ACTIVE"].includes(ids.status) ||
+              ids.authVersion !== Number(displayedQuote.dataset.bindingVersion) ||
+              revision !== bindingRevision || btnSaveBinding.disabled || btnRevokeBinding.disabled ||
+              (original && JSON.stringify(ids) !== JSON.stringify(original))) {
+            throw Object.assign(new Error("校园绑定已变化。请刷新核实学号，重新选择区域、座位和预约时间。"),
+              { bindingChanged: true });
+          }
+        }
+
+        function clearReservationSelection() {
+          // 使原绑定下尚未返回的区域与座位查询失效，避免晚到结果重新选中旧座位。
+          ++liveQueryRevision;
+          ++seatQueryRevision;
+          LIVE_REGIONS_MAP = {};
+          seatCatalog = {};
+          displayedSeatArea = "";
+          areaSelect.value = "";
+          dateInput.value = "";
+          timeInput.value = "";
+          [seat1, seat2, seat3].forEach(function (seat) { seat.value = ""; seat.innerHTML = ""; });
+          if (seatGrid) seatGrid.innerHTML = "";
+          if (areaPillsBar) areaPillsBar.innerHTML = "";
+          if (liveBadge) liveBadge.style.display = "none";
+          updateSeatGridHighlights();
+          showSeatQueryStatus("校园绑定已变化，请刷新后重新选择。");
+        }
+
+        var checkPlanButton = document.getElementById("btn-check-plan");
+        var receiptSlot = displayedQuote?.dataset.receiptScope
+          ? "cis:pending-plan:v1:" + displayedQuote.dataset.receiptScope : null;
+
+        function pendingPlanKey() {
+          try {
+            return receiptSlot ? window.localStorage.getItem(receiptSlot) : null;
+          } catch {
+            throw new Error("无法读取本机建单凭证，请恢复浏览器存储后刷新核实。");
+          }
+        }
+
+        function rememberPlanKey(key) {
+          if (!receiptSlot || !/^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) {
+            throw new Error("建单凭证无效，未提交计划。请刷新报价。");
+          }
+          if (pendingPlanKey() !== null) throw new Error("上次建单结果待核实，请刷新记录，勿重复提交。");
+          try {
+            window.localStorage.setItem(receiptSlot, key);
+            if (pendingPlanKey() === key) return;
+          } catch {}
+          throw new Error("无法保存建单凭证，未提交计划。请恢复浏览器存储后刷新。");
+        }
+
+        function clearPlanKey(key) {
+          try {
+            // 旧页面的迟到响应不能删除其他页面刚保存的凭证。
+            if (pendingPlanKey() !== key) return false;
+            window.localStorage.removeItem(receiptSlot);
+            return pendingPlanKey() === null;
+          } catch {
+            return false;
+          }
+        }
+
+        async function reconcilePlan() {
+          if (!receiptSlot || !checkPlanButton || checkPlanButton.disabled) return;
+          var revision = bindingRevision;
+          try {
+            var key = pendingPlanKey();
+            if (key === null) return;
+            reservationBusy = true;
+            setActionButtonsRegionLoading(liveRegionsLoading);
+            checkPlanButton.hidden = false;
+            checkPlanButton.disabled = true;
+            planMessage("正在只读核实上次建单，请勿重复提交。", false, false);
+            if (!/^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) throw new Error();
+            var result = await apiFetch("/api/v1/reservation-plans", {
+              method: "GET", cache: "no-store", headers: { "Idempotency-Key": key }
+            });
+            var receipt = result.meta?.reservation_receipt;
+            var plans = result.data?.plans;
+            var unused = result.meta?.expired_unused_quote_id;
+            if (!receipt && typeof unused === "string" && "web-plan-" + unused === key &&
+                Array.isArray(plans) && !plans.some(function (p) { return p.accepted_quote_id === unused; }) &&
+                revision === bindingRevision && document.getElementById("plan-quote") === displayedQuote &&
+                clearPlanKey(key)) {
+              checkPlanButton.hidden = true;
+              planMessage("已核实上次报价过期且未使用。请刷新页面，重新选择并确认报价。", false, true);
               return;
             }
-            btnFireNow.disabled = true;
-            btnFireNow.textContent = "正在抢座…";
-            createReservationPlanFromSelection()
-              .then(function (planRes) {
-                var jobId = planRes.data && (planRes.data.job_id || (planRes.data.job && planRes.data.job.id));
-                return apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/execute-now", {
-                  method: "POST",
-                  body: JSON.stringify({})
-                });
-              })
-              .then(handleExecuteJobResult)
-              .catch(function (err) {
-                showToast(err.message, true);
-              })
-              .finally(function () {
-                btnFireNow.disabled = false;
-                btnFireNow.textContent = "立即抢座";
+            var plan = Array.isArray(plans) && plans.find(function (p) { return p.id === receipt?.plan_id; });
+            if (!receipt?.job_id || !receipt.plan_id || !plan || plan.cloud_user_id !== displayedQuote.dataset.userId ||
+                plan.school_binding_id !== btnRevokeBinding?.getAttribute("data-binding-id") ||
+                plan.auth_version !== Number(displayedQuote.dataset.bindingVersion) ||
+                plan.acceptance_source !== "SERVER_QUOTE" || "web-plan-" + plan.accepted_quote_id !== key ||
+                revision !== bindingRevision || document.getElementById("plan-quote") !== displayedQuote ||
+                !clearPlanKey(key)) throw new Error();
+            checkPlanButton.hidden = true;
+            planMessage("已按原凭证核实，上次计划已创建。未重复建单或发起立即执行，请刷新查看任务与账单。", false, true);
+          } catch {
+            reservationBusy = true;
+            setActionButtonsRegionLoading(liveRegionsLoading);
+            checkPlanButton.hidden = false;
+            planMessage("上次建单结果待核实。请稍后只读核实，勿重复提交或清除浏览器存储。", true, true);
+          } finally {
+            checkPlanButton.disabled = false;
+          }
+        }
+
+        async function submitReservation(immediate) {
+          if (reservationBusy || liveRegionsLoading) return;
+          reservationBusy = true;
+          setActionButtonsRegionLoading(liveRegionsLoading);
+          var submitted = false;
+          var planKey;
+          var created = false;
+          var requireRefresh = false;
+          try {
+            if (pendingPlanKey() !== null) {
+              requireRefresh = true;
+              await reconcilePlan();
+              return;
+            }
+            var revision = bindingRevision;
+            var selection = readSelection();
+            var rules = await loadBookingRules();
+            checkSelection(selection, rules, immediate);
+            var originalBinding = await ensureBindingAndConsent();
+            checkReservationBinding(originalBinding, revision);
+            checkSelection(selection, rules, immediate);
+            var quote = (await apiFetch("/api/v1/reservation-quote", { method: "GET", cache: "no-store" })).data;
+            checkQuote(quote);
+            var wallet = await apiFetch("/api/v1/me/wallet", { method: "GET", cache: "no-store" })
+              .catch(function () { return null; });
+            checkBalance(wallet?.data, quote);
+            checkSelection(selection, rules, immediate);
+            var ids = await ensureBindingAndConsent();
+            checkReservationBinding(ids, revision, originalBinding);
+            checkSelection(selection, rules, immediate);
+            checkQuote(quote);
+            if (!ids.consentId) {
+              var consent = await apiFetch("/api/v1/me/consents", {
+                method: "POST", body: JSON.stringify({ school_id: ids.school })
               });
+              ids = await ensureBindingAndConsent();
+              if (!consent.data?.id) throw new Error("未取得授权回执，请核实校园绑定。");
+              if (ids && !ids.consentId) ids.consentId = consent.data.id;
+              checkReservationBinding(ids, revision, { ...originalBinding, consentId: consent.data.id });
+              checkSelection(selection, rules, immediate);
+              checkQuote(quote);
+            }
+            // 一次报价对应一次建单意图。相同请求重放复用同一回执，不覆盖已有委托。
+            planKey = "web-plan-" + quote.quote_id;
+            rememberPlanKey(planKey);
+            submitted = true;
+            var result = await apiFetch("/api/v1/reservation-plans", {
+              method: "POST",
+              headers: { "Idempotency-Key": planKey },
+              body: JSON.stringify({
+                ...selection,
+                school_binding_id: ids.bindingId, consent_id: ids.consentId,
+                execution_mode: "CLOUD_HOSTED", time_zone: rules.zone, accepted_policy_version: rules.version,
+                quote_id: quote.quote_id, accepted_price_version: quote.price_version,
+                expected_price_micropeach: quote.amount_micropeach,
+                replace_existing: false
+              })
+            });
+            var plan = result.data || {};
+            var jobId = plan.job_id || plan.job?.id;
+            if (!jobId || !(plan.plan_id || plan.plan?.id)) throw new Error("缺少建单回执");
+            created = true;
+            if (!clearPlanKey(planKey)) {
+              requireRefresh = true;
+              planMessage("计划已创建，原凭证仍待核对，未发起立即执行。请刷新记录。", true, true);
+              return;
+            }
+            requireRefresh = true;
+            if (revision !== bindingRevision || document.getElementById("plan-quote") !== displayedQuote) {
+              planMessage("计划已创建，绑定或页面已变化，未发起立即执行。请核实原计划。", true, true);
+              return;
+            }
+            if (!immediate || result.code === "REQUEST_DUPLICATE") {
+              planMessage("计划已创建，学校结果和账单待核实。" +
+                (selection.repeat_days > 1 ? "后续续期以实际任务为准。" : "") +
+                devicePullNotice, false, true);
+              return;
+            }
+            try {
+              checkImmediateDate(selection.target_local_date, rules);
+            } catch {
+              planMessage("计划已创建，当前已不在当天开放窗口内，未发起立即执行。请刷新记录核实计划。", true, true);
+              return;
+            }
+            await executeJob(jobId);
+          } catch (error) {
+            var message = error.message || "操作未完成，请刷新核实。";
+            var rejected = error.code === "STORAGE_PERSISTENCE_FAILED" ||
+              (error.code && error.code !== "STORAGE_COMMIT_UNKNOWN" &&
+                error.status >= 400 && error.status < 500 && error.status !== 408);
+            var uncertain = submitted && !created && !rejected;
+            if (submitted && !created && !uncertain) clearPlanKey(planKey);
+            if (created) {
+              message = "计划已创建，立即执行结果待核实。请刷新记录，勿重复提交。";
+            } else if (error.bindingChanged) {
+              clearReservationSelection();
+              requireRefresh = true;
+            } else if (uncertain) {
+              requireRefresh = true;
+              checkPlanButton.hidden = false;
+              message = "建单结果待核实，请刷新记录，勿重复提交。";
+            } else if (error.code === "CONFLICT" && (error.details?.current_price_micropeach != null || /报价|价格/.test(message))) {
+              requireRefresh = true;
+              message = "报价已变化或失效，未创建计划。请刷新报价并重新确认。";
+            } else if (error.code === "CONFLICT") {
+              message = /补扣/.test(message) ? message : "建单冲突，请先核实已有委托和授权。";
+            } else if (error.code === "BOOKING_WINDOW_CLOSED") {
+              message = "学校开放窗口已变化，请重新选择目标时刻。";
+            } else if (error.refreshQuote) {
+              requireRefresh = true;
+            } else if (!/\\p{Script=Han}/u.test(message)) {
+              message = "无法完成预约核验，请检查网络和登录状态。";
+            }
+            planMessage(message, true, requireRefresh);
+          } finally {
+            reservationBusy = requireRefresh;
+            setActionButtonsRegionLoading(liveRegionsLoading);
+          }
+        }
+
+        if (checkPlanButton) {
+          checkPlanButton.addEventListener("click", reconcilePlan);
+          reconcilePlan();
+        }
+        if (dateInput && timeInput) loadBookingRules();
+        if (btnRefreshPlan) btnRefreshPlan.addEventListener("click", function () { window.location.reload(); });
+        if (btnCreatePlan) btnCreatePlan.addEventListener("click", createReservationPlanFromSelection);
+        if (btnFireNow) btnFireNow.addEventListener("click", function () { return submitReservation(true); });
+
+        // 立即执行遇到已结束任务时，接口可能只返回任务。订单和计划分别回查，互不覆盖。
+        async function readReservationReceipt(url, collection, match) {
+          try {
+            var result = await apiFetch(url, { method: "GET", cache: "no-store" });
+            var records = result.data?.[collection];
+            return Array.isArray(records) ? records.find(match) : null;
+          } catch {
+            return null;
+          }
+        }
+
+        async function executeJob(jobId) {
+          var result = await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/execute-now", {
+            method: "POST", body: JSON.stringify({})
           });
+          var data = result.data || {};
+          if (!data.job || data.job.id !== jobId) throw new Error("未取得对应的任务回执");
+          var planId = data.job.plan_id;
+          function matchesOrder(order) {
+            return order?.id && order.job_id === jobId && order.payment_state;
+          }
+          function hasSettlement(order) {
+            return matchesOrder(order) && (order.payment_state !== "REFUNDED" || order.refund_amount_micropeach != null);
+          }
+          function matchesPlan(plan) {
+            return planId && plan?.id === planId && typeof plan.enabled === "boolean";
+          }
+          var [order, plan] = await Promise.all([
+            hasSettlement(data.order) ? data.order : readReservationReceipt("/api/v1/me/orders", "orders", matchesOrder),
+            matchesPlan(data.plan) ? data.plan : planId && readReservationReceipt("/api/v1/reservation-plans", "plans", matchesPlan)
+          ]);
+          var status = reservationStatus(data.job, plan || {}, order || (matchesOrder(data.order) ? data.order : null), data.next_job_id);
+          var seat = data.job.confirmed_seat_name || data.schoolReservation?.seat_alias || data.school_reservation?.seat_alias;
+          planMessage(status.school + (status.confirmed && seat ? "（" + seat + "）" : "") +
+            "。账单 · " + status.bill + "。续期 · " + status.renewal +
+            "。实际开始（北京时间）" + status.execution + "。" + devicePullNotice,
+            !status.confirmed || status.due || status.manual, true);
         }
 
         document.querySelectorAll("[data-execute-now-job]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var jobId = btn.getAttribute("data-execute-now-job");
+          btn.addEventListener("click", async function () {
+            if (btn.disabled || reservationBusy) return;
             btn.disabled = true;
-            btn.textContent = "抢座中…";
-            apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/execute-now", {
-              method: "POST",
-              body: JSON.stringify({})
-            })
-              .then(handleExecuteJobResult)
-              .catch(function (err) {
-                showToast(err.message, true);
-                btn.disabled = false;
-                btn.textContent = "立即抢座";
-              });
+            reservationBusy = true;
+            setActionButtonsRegionLoading(liveRegionsLoading);
+            try {
+              var rules = await loadBookingRules();
+              if (!rules) throw new Error("无法确认学校开放窗口，未执行。");
+              checkImmediateDate(btn.getAttribute("data-booking-date"), rules);
+            } catch (error) {
+              planMessage(error.message, true, false);
+              reservationBusy = false;
+              setActionButtonsRegionLoading(liveRegionsLoading);
+              btn.disabled = Boolean(btn.dataset.stopRequested);
+              return;
+            }
+            if (btn.dataset.stopRequested) {
+              reservationBusy = false;
+              setActionButtonsRegionLoading(liveRegionsLoading);
+              return;
+            }
+            try {
+              await executeJob(btn.getAttribute("data-execute-now-job"));
+            } catch {
+              planMessage("立即执行结果待核实，请刷新记录，勿重复提交。", true, true);
+            }
           });
         });
 
-        document.querySelectorAll("[data-cancel-job]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var jobId = btn.getAttribute("data-cancel-job");
-            var planId = btn.getAttribute("data-plan-id");
-            btn.disabled = true;
-            var req = planId
-              ? apiFetch("/api/v1/reservation-plans/" + encodeURIComponent(planId), { method: "DELETE" })
-              : apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel", {
-                  method: "POST",
-                  body: JSON.stringify({})
-                });
-            req
-              .then(function (res) {
-                var blocking = res && res.data && res.data.blocking_jobs;
-                if (Array.isArray(blocking) && blocking.length > 0) {
-                  showToast("已停止后续续期，但当前任务已在执行或结果待核对，请刷新核实座位状态", true);
-                } else {
-                  showToast("已停止云端抢座委托（未扣费）");
-                }
-                setTimeout(function () { window.location.reload(); }, 650);
-              })
-              .catch(function (err) {
-                btn.disabled = false;
-                showToast(err.message, true);
-                if (err.details && Array.isArray(err.details.blocking_jobs) && err.details.blocking_jobs.length > 0) {
-                  setTimeout(function () { window.location.reload(); }, 900);
-                }
-              });
+        // 计划下的多个任务可能同时展示操作入口。一次停止发出后，本页只允许回读。
+        function freezePlanActions(planId, jobId) {
+          document.querySelectorAll("[data-plan-id]").forEach(function (action) {
+            if (planId ? action.getAttribute("data-plan-id") === planId :
+                action.getAttribute("data-execute-now-job") === jobId) {
+              action.dataset.stopRequested = "1";
+              action.disabled = true;
+            }
           });
-        });
+        }
 
-        document.querySelectorAll("[data-stop-plan]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var planId = btn.getAttribute("data-stop-plan");
-            if (!planId) return;
-            btn.disabled = true;
-            apiFetch("/api/v1/reservation-plans/" + encodeURIComponent(planId), {
-              method: "DELETE"
-            })
-              .then(function () {
-                showToast("已停止后续连续抢座委托（不影响今日已确认座位）");
-                setTimeout(function () { window.location.reload(); }, 500);
-              })
-              .catch(function (err) {
-                btn.disabled = false;
-                showToast(err.message, true);
-              });
-          });
-        });
+        async function readStoppedJob(jobId, planId) {
+          try {
+            var current = (await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId),
+              { method: "GET", cache: "no-store" })).data;
+            if (!current || current._stopPersistencePending || current.id !== jobId || (current.plan_id || "") !== (planId || "") ||
+                (current.cloud_user_id && current.cloud_user_id !== displayedQuote.dataset.userId)) return null;
+            return current;
+          } catch {
+            return null;
+          }
+        }
 
-        document.querySelectorAll("[data-cancel-seat-job]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var jobId = btn.getAttribute("data-cancel-seat-job");
-            btn.disabled = true;
-            btn.textContent = "正在退座核对…";
-            apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel-seat", {
-              method: "POST",
-              body: JSON.stringify({})
-            })
-              .then(function (r) {
-                showToast((r.data && r.data.message) || "退座请求已处理并完成学校端回查");
-                setTimeout(function () { window.location.reload(); }, 600);
-              })
-              .catch(function (err) {
-                showToast(err.message, true);
-                btn.disabled = false;
-                btn.textContent = "退座释放";
-              });
+        function stopRecorded(job, planId) {
+          return job && (!planId || (job.parent_plan_enabled === false &&
+            ["STOP_REQUESTED", "REVOKED"].includes(job.parent_plan_user_intent_state))) &&
+            ["STOP_REQUESTED", "REVOKED"].includes(job.user_intent_state);
+        }
+
+        function updateStopRows(jobId, planId, school, stopped) {
+          var row = document.getElementById("school-state-" + jobId);
+          if (row) row.textContent = school;
+          if (!planId) return;
+          document.querySelectorAll("[data-renewal-plan]").forEach(function (line) {
+            if (line.getAttribute("data-renewal-plan") === planId) {
+              line.textContent = stopped ? "续期 · 后续续期已停止" : "续期 · 停止结果待核实";
+            }
           });
-        });
+        }
+
+        function bindStop(btn) {
+          var jobId = btn.getAttribute("data-cancel-job") || btn.getAttribute("data-stop-job");
+          var planId = btn.getAttribute("data-plan-id");
+          var sent = btn.getAttribute("data-stop-read-only") === "true";
+          var blocked = [];
+          if (!jobId) return;
+          btn.addEventListener("click", async function () {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.textContent = "正在核实停止结果…";
+            if (!sent) {
+              sent = true;
+              freezePlanActions(planId, jobId);
+              try {
+                var response = planId
+                  ? await apiFetch("/api/v1/reservation-plans/" + encodeURIComponent(planId), { method: "DELETE" })
+                  : await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel",
+                      { method: "POST", body: JSON.stringify({}) });
+                blocked = response?.data?.blocking_jobs || [];
+              } catch (err) {
+                // 超时可能发生在写入之后，冲突也可能只表示已有任务发出。
+                blocked = err.details?.blocking_jobs || [];
+              }
+            }
+            var job = await readStoppedJob(jobId, planId);
+            var stopped = stopRecorded(job, planId);
+            var status = job && reservationStatus(job, {}, null);
+            var unsent = stopped && ["CANCELLED", "REVOKED"].includes(job.state) &&
+              job.external_execution_state === "NOT_DISPATCHED";
+            var processing = job && (job.state === "EXECUTING" || job.external_execution_state === "DISPATCH_INTENT");
+            var school = unsent ? "已停止委托，预约未发出" : processing ? "预约处理中，学校结果待核实" :
+              status && !status.queued && (stopped || status.confirmed || status.cancelUnknown) ? status.school : "停止结果待核实";
+            var otherBlocked = Array.isArray(blocked) && blocked.some(function (item) { return item?.id !== jobId; });
+            var pending = !stopped || processing || status.cancelUnknown ||
+              (!unsent && !status.confirmed && job.state !== "SCHOOL_CANCELLED" &&
+                !["FAILED", "SKIPPED_AUTH", "SKIPPED_FINANCE", "EXPIRED"].includes(job.state));
+            updateStopRows(jobId, planId, school, stopped);
+            btn.textContent = pending ? "只读核实停止结果" : "已停止委托";
+            btn.disabled = !pending;
+            var renewal = !stopped ? "请勿重复提交。" : planId ? "后续续期已停止。" : "";
+            if (!stopped && school !== "停止结果待核实") renewal = "停止结果待核实。" + renewal;
+            planMessage(renewal + school + "。" + (otherBlocked ? "同计划另有已发出或已确认的任务，请逐条核实。" : "") +
+              "停止委托不会退座，结算请查看对应账单。", pending || otherBlocked, true);
+          });
+        }
+        document.querySelectorAll("[data-cancel-job]").forEach(bindStop);
+        document.querySelectorAll("[data-stop-plan]").forEach(bindStop);
+
+        function bindSeatCancellation(btn, readOnly) {
+          var jobId = btn.getAttribute(readOnly ? "data-verify-seat-job" : "data-cancel-seat-job");
+          if (!jobId || btn.dataset.seatBound) return;
+          btn.dataset.seatBound = "1";
+          var path = "/api/v1/reservation-jobs/" + encodeURIComponent(jobId);
+          var planId = btn.getAttribute("data-seat-plan");
+          async function showCancellation(cancelled, manual, message) {
+            var current = planId ? await readStoppedJob(jobId, planId) : null;
+            var stopped = stopRecorded(current, planId);
+            // 同计划回读必须也确认这笔退座，不能把停止续期或旧回执当成学校已释放。
+            if (cancelled && planId && (!stopped || !reservationStatus(current, {}, null).cancelled)) {
+              cancelled = false;
+              message = "";
+            }
+            var impact = !planId ? "" : stopped ? "后续续期已停止，同计划未发出的任务已取消。" :
+              "后续委托是否停止待核实，请刷新记录。";
+            if (stopped) freezePlanActions(planId, jobId);
+            var label = manual ? "退座需人工处理" : cancelled ? "学校已退座" : "退座结果待核实";
+            btn.textContent = label;
+            updateStopRows(jobId, planId, label, stopped);
+            if (!cancelled && !manual) {
+              // 未知结果只能再查云端证据。即使后续读到旧的已预约快照，也不恢复退座写入。
+              readOnly = true;
+              btn.removeAttribute("data-cancel-seat-job");
+              btn.setAttribute("data-verify-seat-job", jobId);
+              btn.textContent = "只读核实退座结果";
+              btn.disabled = false;
+            }
+            planMessage(label + "。" + impact + (message || (cancelled ? "请刷新查看记录。" : "请在学校端核对预约号。")),
+              !cancelled || Boolean(planId && !stopped), true);
+          }
+          btn.addEventListener("click", async function () {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.textContent = "正在核对退座记录…";
+            try {
+              // 旧页面也可能在其他设备退座后仍显示可退座，先读取此任务当前状态。
+              var evidence = (await apiFetch(path + "/evidence", { method: "GET", cache: "no-store" })).data;
+              if (evidence?.job_id !== jobId) throw new Error("未取得对应的任务证据");
+              var status = reservationStatus(evidence, {}, null);
+              if (readOnly || !status.confirmed || status.manual) {
+                return showCancellation(status.cancelled, status.manual, status.cancelled ? "云端记录已确认退座。" :
+                  "仅查询了云端记录，请在学校端核对预约号。");
+              }
+              if (!window.confirm("确认退座并停止后续委托？提交后将停止同一计划的续期，并取消尚未发出的任务。即使退座失败、结果未知或需人工处理，后续委托也可能已停止。退座不会自动退款。")) {
+                btn.disabled = false;
+                btn.textContent = "退座并停止后续委托";
+                return;
+              }
+              freezePlanActions(planId, jobId);
+              var result = await apiFetch(path + "/cancel-seat", { method: "POST", body: JSON.stringify({}) });
+              var data = result.data || {};
+              if (data.job?.id !== jobId) throw new Error("未取得对应的退座回执");
+              var cancellation = data.live_cancel;
+              var resultStatus = reservationStatus({ ...data.job,
+                school_reservation: data.school_reservation || data.job.school_reservation }, {}, null);
+              var manual = resultStatus.manual && cancellation?.cancelled === false &&
+                cancellation.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
+              var cancelled = resultStatus.cancelled && cancellation?.cancelled === true &&
+                cancellation.school_cancellation_state === "SCHOOL_CANCELLED" &&
+                (!cancellation.outcome || cancellation.outcome === "SCHOOL_CANCELLED");
+              // 学校可能先返回成功文案，只有确认后的终态才能展示这段文字。
+              return showCancellation(cancelled, manual, cancelled && typeof cancellation.message === "string"
+                ? cancellation.message.trim() : manual ? "请持预约号在学校端自行处理。" : "请在学校端核对原预约，勿重复提交。");
+            } catch {
+              return showCancellation(false, false, "请刷新记录并在学校端核对，勿重复提交。");
+            }
+          });
+        }
+        document.querySelectorAll("[data-verify-seat-job]").forEach(function (btn) { bindSeatCancellation(btn, true); });
+        document.querySelectorAll("[data-cancel-seat-job]").forEach(function (btn) { bindSeatCancellation(btn, false); });
         }
 
         window.initDisConsoleStage = initDisConsoleStage;
