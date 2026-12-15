@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { buildDebitEventKey, buildRefundEventKey } from "../packages/finance/src/index.mjs";
-import { consoleFixture, visiblePage, one } from "./helpers/console-page.mjs";
+import { all, consoleFixture, visiblePage, one } from "./helpers/console-page.mjs";
 
 test("H05 从账单页按北京时间归集原单，跨月部分退还、凭据异常和筛选互不串页", async () => {
   const { app, admin } = consoleFixture();
@@ -68,7 +68,11 @@ test("H05 孤立流水、载荷冲突、重复流水和派发缺失均可从差�
   const conflict = await read();
   assert.match(conflict.text, /凭据确认已退 0/);
   assert.match(conflict.text, /退还凭据缺失或矛盾/);
-  assert.doesNotMatch((await read("2027-01")).text, /verify/);
+  // 历史申请保留可定位入口，下一账期不得重复列示原订单或累计金额。
+  const nextMonth = await read("2027-01");
+  assert.equal(all(nextMonth, "article", "data-order-row").length, 0);
+  assert.match(nextMonth.text, /报价合计 0 · 凭据确认已收 0 · 待扣 0 · 欠款 0 · 凭据确认已退 0/);
+  one(nextMonth, "article", "data-refund-request", req.id);
   reservationOrders.clear();
   assert.match((await read()).text, /缺少原订单.*退还流水 200/);
 });
