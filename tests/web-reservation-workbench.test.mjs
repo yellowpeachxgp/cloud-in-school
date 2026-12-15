@@ -14,7 +14,8 @@ const ruleUrl = "/api/v1/schools/haut/booking-rules";
 const rules = { school_id: "haut", time_zone: "Asia/Shanghai", rule_version: "test",
   window_start: "09:13:15", window_end_exclusive: "16:44:32" };
 const user = { id: "test-user" };
-const common = { user, activeNav: "reservations", pricingMicropeach: price };
+const initialBinding = { id: "binding", status: "ACTIVE", school_id: "haut", student_no: "20990001" };
+const common = { user, activeNav: "reservations", pricingMicropeach: price, userBindings: [initialBinding] };
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // 运行页面完整内联脚本，通过真实按钮和请求封装验证行为。所有外部传输均替换为隔离响应。
@@ -29,6 +30,11 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
   const get = id => nodes.get(id) || null;
   const [, shown, account] = html.match(/id="plan-quote" data-price-micropeach="([^"]*)" data-user-id="([^"]+)"/);
   get("plan-quote").dataset = { priceMicropeach: shown, userId: account };
+  const bindingId = html.match(/id="btn-revoke-binding" data-binding-id="([^"]*)"/)?.[1];
+  if (bindingId) get("btn-revoke-binding").getAttribute = key => key === "data-binding-id" ? bindingId : null;
+  const student = get("bind-student-no");
+  student.defaultValue = student.value = html.match(/id="bind-student-no"[^>]* value="([^"]*)"/)[1];
+  get("bind-school").value = "haut";
   get("plan-area").value = "五层中区";
   get("plan-repeat-days").value = "3";
   get("plan-slot").value = "08:00-22:00";
@@ -39,7 +45,7 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
       unit: "PER_CONFIRMED_RESERVATION", price_version: "test", expires_at: new Date(now + 600000).toISOString() },
     "/api/v1/me/wallet": { cloud_user_id: account, source: "xpeach-sso-live", micropeach_balance: price },
     "/api/v1/me/orders": { orders: [] },
-    "/api/v1/school-bindings": { bindings: [{ id: "binding", status: "ACTIVE", school_id: "haut" }] },
+    "/api/v1/school-bindings": { bindings: [{ ...initialBinding }] },
     "/api/v1/me/consents": { consents: [{ id: "consent", school_id: "haut" }] },
     [plansUrl]: { job_id: "job", plan_id: "plan" }
   };
@@ -59,9 +65,10 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
   }
   const window = { location: { search: "" } };
   const actions = [];
-  for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:cancel-seat|execute-now)-job="[^"]+"[^>]*)>/g)) {
+  for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:cancel-seat|verify-seat|execute-now)-job="[^"]+"[^>]*)>/g)) {
     const attributes = Object.fromEntries([...attrs.matchAll(/(data-[\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, value]));
-    actions.push({ events: {}, disabled: false, getAttribute: key => attributes[key] ?? null,
+    actions.push({ events: {}, dataset: {}, disabled: false, getAttribute: key => attributes[key] ?? null,
+      setAttribute(key, value) { attributes[key] = value; }, removeAttribute(key) { delete attributes[key]; },
       addEventListener(type, fn) { this.events[type] = fn; } });
   }
   const document = { getElementById: get, documentElement: { getAttribute() { return ""; } },
@@ -99,7 +106,8 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
   const complete = await post(`/api/v1/school-bindings/${binding.body.data.id}/complete`, {
     consent_id: consentId, delegated_secret: randomUUID() });
   assert.equal(complete.status, 200);
-  const w = workbench({ context: { ...common, user: member }, inject });
+  const w = workbench({ context: { ...common, user: member,
+    userBindings: app.store.recordsForUser("schoolBindings", member.id) }, inject });
   assert.match(w.html, /当前报价 1\.5001 🍑/);
   w.select("2026-12-15", "11:23:17");
   await Promise.all([w.click(), w.click("btn-fire-now"), w.click()]);
@@ -392,13 +400,14 @@ test("C02 退座读取嵌套回执，人工处理、待核实与学校确认退�
   ]) {
     const updated = { ...job, state, school_cancellation_state: outcome };
     const w = workbench({ context: { ...common, userJobs: [job] }, intercept({ url }) {
+      if (url.endsWith("/evidence")) return Response.json({ data: { job_id: job.id, state: job.state } });
       if (url.endsWith("/cancel-seat")) return Response.json({ data: { job: updated, message: "过时消息",
         live_cancel: { cancelled: state === "SCHOOL_CANCELLED", school_cancellation_state: outcome, message } } });
     } });
     const button = w.actions[0];
     await Promise.all([button.events.click(), button.events.click()]);
     assert.equal(w.calls.filter(r => r.url.endsWith("/cancel-seat")).length, 1);
-    assert.equal(button.textContent, label);
+    assert.equal(button.textContent, state === "CANCEL_RESULT_UNKNOWN" ? "只读核实退座结果" : label);
     assert.ok(w.feedback().includes(message));
     assert.doesNotMatch(w.feedback(), /过时消息/);
     const records = renderConsoleHtml({ ...common, userJobs: [updated] }).split("<script src=")[0];
@@ -409,4 +418,157 @@ test("C02 退座读取嵌套回执，人工处理、待核实与学校确认退�
     }
     assert.equal(w.get("toast-banner").className.includes("danger"), state !== "SCHOOL_CANCELLED");
   }
+});
+
+test("C02 退座未知及处理中仅允许读取本任务证据，旧确认、错单与断网均不恢复写入", async () => {
+  for (const pending of [
+    { state: "CANCEL_RESULT_UNKNOWN" },
+    { state: "CONFIRMED", school_cancellation_state: "CANCEL_RESULT_UNKNOWN" },
+    { state: "CONFIRMED", school_cancellation_state: "CANCEL_IN_PROGRESS" },
+    { state: "CONFIRMED", display_status: "CANCEL_RESULT_UNKNOWN" }
+  ]) {
+    const job = { id: "held", ...pending };
+    let evidence = null;
+    const w = workbench({ context: { ...common, userJobs: [job] }, intercept({ url }) {
+      if (url.endsWith("/evidence")) {
+        if (!evidence) throw new Error("只读查询断网");
+        return Response.json({ data: evidence });
+      }
+    } });
+    const [button] = w.actions;
+    assert.equal(button.getAttribute("data-verify-seat-job"), job.id);
+    assert.equal(button.getAttribute("data-cancel-seat-job"), null);
+    assert.doesNotMatch(w.html.split("<script src=")[0], /再次核对\/退座|退座释放/);
+    for (evidence of [null, { job_id: job.id, state: "CONFIRMED" },
+      { job_id: "wrong", state: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED" }]) {
+      await button.events.click();
+      assert.match(w.feedback(), /退座结果待核实/);
+      assert.equal(button.disabled, false);
+    }
+    evidence = { job_id: job.id, state: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED" };
+    await button.events.click();
+    assert.match(w.feedback(), /学校已退座/);
+    assert.equal(w.calls.filter(r => r.url === "/api/v1/reservation-jobs/held/evidence").length, 4);
+    assert.ok(w.calls.every(r => r.method === "GET" && !r.url.endsWith("/cancel-seat")));
+  }
+});
+
+test("C02 旧页面跨设备退座、退座超时及未知回执后，后续点击只核实不重发", async () => {
+  for (const scenario of ["跨设备", "超时", "结果未知"]) {
+    const job = { id: "job", state: "CONFIRMED" };
+    let evidenceCount = 0;
+    const w = workbench({ context: { ...common, userJobs: [job] }, intercept({ url }) {
+      if (url.endsWith("/evidence")) {
+        evidenceCount++;
+        const unknown = scenario === "跨设备" && evidenceCount === 1;
+        return Response.json({ data: { job_id: job.id, state: unknown ? "CANCEL_RESULT_UNKNOWN" : "CONFIRMED" } });
+      }
+      if (url.endsWith("/cancel-seat")) {
+        if (scenario === "超时") throw new Error("退座请求超时");
+        return Response.json({ data: { job: { ...job, state: "CANCEL_RESULT_UNKNOWN" },
+          live_cancel: { cancelled: false, school_cancellation_state: "CANCEL_RESULT_UNKNOWN" } } });
+      }
+    } });
+    const [button] = w.actions;
+    await button.events.click();
+    assert.equal(button.getAttribute("data-cancel-seat-job"), null);
+    assert.equal(button.getAttribute("data-verify-seat-job"), job.id);
+    await button.events.click();
+    assert.equal(evidenceCount, 2);
+    assert.match(w.feedback(), /仅查询了云端记录/);
+    assert.equal(w.calls.filter(r => r.method === "POST").length, scenario === "跨设备" ? 0 : 1);
+  }
+});
+
+test("C01 报价等待期间换绑、撤销或原绑定信息变化，旧选择清空且不再授权、建单或执行", async () => {
+  for (const change of [
+    { id: "replacement", student_no: "20990002" }, { id: "replacement" }, { student_no: "20990002" },
+    { school_id: "other" }, { revoked_at: new Date(nowMs).toISOString() }, { auth_version: 2 }
+  ]) {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let binding = { ...initialBinding };
+    const w = workbench({ async intercept({ url }) {
+      if (url === "/api/v1/school-bindings") return Response.json({ data: { bindings: [binding] } });
+      if (url === quoteUrl) await pending;
+    } });
+    w.select();
+    w.get("plan-seat-2").value = "02桌 A座";
+    w.get("plan-seat-3").value = "03桌 B座";
+    const submission = w.click("btn-fire-now");
+    await settle();
+    assert.ok(w.calls.some(r => r.url === quoteUrl));
+    assert.equal(w.calls.filter(r => r.url === "/api/v1/school-bindings").length, 1);
+    binding = { ...initialBinding, ...change };
+    release();
+    await submission;
+    assert.match(w.feedback(), /绑定已变化.*重新选择/);
+    for (const id of ["plan-area", "plan-seat-1", "plan-seat-2", "plan-seat-3", "plan-date", "plan-time"]) {
+      assert.equal(w.get(id).value, "", id);
+    }
+    assert.equal(w.get("btn-refresh-plan").hidden, false);
+    assert.equal(w.get("btn-create-plan").disabled, true);
+    assert.equal(w.get("btn-fire-now").disabled, true);
+    w.select();
+    await w.click();
+    assert.ok(w.calls.every(r => r.method === "GET"));
+  }
+});
+
+test("C01 页面仍显示旧绑定时先拒绝，更新绑定后重新选择才可按新绑定建单", async () => {
+  const binding = { ...initialBinding, id: "new-binding", student_no: "20990002" };
+  const intercept = ({ url }) => {
+    if (url === "/api/v1/school-bindings") return Response.json({ data: { bindings: [binding] } });
+  };
+  const old = workbench({ intercept });
+  old.select();
+  await old.click();
+  assert.match(old.feedback(), /绑定已变化/);
+  assert.equal(old.calls.some(r => r.url === quoteUrl || r.method === "POST"), false);
+  const fresh = workbench({ context: { ...common, userBindings: [binding] }, intercept });
+  fresh.select();
+  fresh.get("plan-seat-1").value = "03桌 A座";
+  await fresh.click();
+  const writes = fresh.calls.filter(r => r.method === "POST");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].body.school_binding_id, binding.id);
+  assert.deepEqual(writes[0].body.candidate_seats, ["03桌 A座"]);
+});
+
+test("C01 补齐授权期间再次换绑，迟到授权不能使旧选择进入建单", async () => {
+  let binding = initialBinding;
+  const w = workbench({ intercept({ url, method }) {
+    if (url === "/api/v1/school-bindings") return Response.json({ data: { bindings: [binding] } });
+    if (url === "/api/v1/me/consents") {
+      if (method === "GET") return Response.json({ data: { consents: [] } });
+      binding = { ...initialBinding, id: "other" };
+      return Response.json({ data: { id: "new-consent" } });
+    }
+  } });
+  w.select();
+  await w.click();
+  assert.match(w.feedback(), /绑定已变化.*重新选择/);
+  assert.deepEqual(w.calls.filter(r => r.method === "POST").map(r => r.url), ["/api/v1/me/consents"]);
+});
+
+test("C01 同页重新绑定期间即使查询仍返回旧快照，原报价也不能继续下单", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const w = workbench({ async intercept({ url }) {
+    if (url === quoteUrl) await pending;
+    if (url.endsWith("/bind-live")) return Response.json({ data: { id: "changed" } });
+  } });
+  w.select();
+  const submission = w.click();
+  await settle();
+  assert.ok(w.calls.some(r => r.url === quoteUrl));
+  w.get("bind-secret").value = randomUUID();
+  w.click("btn-save-binding");
+  await settle();
+  assert.equal(w.get("btn-save-binding").disabled, false);
+  release();
+  await submission;
+  assert.match(w.feedback(), /绑定已变化.*重新选择/);
+  assert.equal(w.get("plan-seat-1").value, "");
+  assert.deepEqual(w.calls.filter(r => r.method === "POST").map(r => r.url), ["/api/v1/school-bindings/bind-live"]);
 });
