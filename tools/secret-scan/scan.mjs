@@ -497,7 +497,7 @@ function isBusinessLoginOccurrence(line, pos, login, before, file) {
     if (file === "core/academic/src/main/kotlin/cn/edu/haut/campus/core/academic/GitHubReleaseUpdater.kt" &&
         head === 'const val REPO_OWNER = "yellow' && rest === 'xgp"') return true;
     if (file === "packages/identity/src/index.mjs" && head === "group: " &&
-        rest === 'Wallet?.group || ssoUser.group || "默认分组"') return true;
+        rest === 'Wallet?.group || ssoUser.group || "默认分组",') return true;
     if (file === "tests/contract-parity.test.mjs" && /^username: "(?:zero|funded)_$/.test(head) &&
         rest === '_user",') return true;
     if (/^tests\/(?:contract-parity|redis-buffer-high-concurrency|triple-schedule)\.test\.mjs$/.test(file) &&

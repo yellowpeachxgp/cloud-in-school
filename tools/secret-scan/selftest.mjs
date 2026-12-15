@@ -237,7 +237,7 @@ try {
     "RUN_AS=" + " ".repeat(256) + login, "RUN_AS=" + login + "Balance",
     "RUN_AS=orchardUsed", "RUN_AS=expectedPriceMicroorchard", "user: yelloworchardxgp/day-in-school",
     'username: "zero_orchard_user",', 'const val REPO_OWNER = "yelloworchardxgp"',
-    'group: orchardWallet?.group || ssoUser.group || "默认分组"',
+    'group: orchardWallet?.group || ssoUser.group || "默认分组",',
     "expectedPriceMicroorchard; RUN_AS=orchard", 'username: "yelloworchard",',
     "yelloworchardxgp/other-project", "orchardBalanceMicroorchardExtra", "unrelated_orchardUsed",
     "RUN_AS=price_" + login, "runAsUser: 'price_" + login + "'",
@@ -293,7 +293,7 @@ try {
   const reviewed = {
     "core/academic/src/main/kotlin/cn/edu/haut/campus/core/academic/GitHubReleaseUpdater.kt":
       'const val REPO_OWNER = "yelloworchardxgp"',
-    "packages/identity/src/index.mjs": 'group: orchardWallet?.group || ssoUser.group || "默认分组"',
+    "packages/identity/src/index.mjs": 'group: orchardWallet?.group || ssoUser.group || "默认分组",',
     "tests/contract-parity.test.mjs": 'username: "funded_orchard_user",'
   };
   const reviewedRoot = makeRepo(Object.fromEntries(Object.entries(reviewed).map(([file, row]) =>
