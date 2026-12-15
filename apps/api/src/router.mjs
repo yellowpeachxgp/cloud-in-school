@@ -26,6 +26,7 @@ import {
   CONSOLE_UI_VERSION
 } from "../../console/src/main.mjs";
 
+import { auditReport, canReadAudit } from "./audit-view.mjs";
 import { orderWithRefundAmount } from "./routes/me.mjs";
 import { MOMENTS_CLAIM_PATH } from "./routes/moments-claim.mjs";
 
@@ -433,6 +434,15 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           : isCookieAdmin && !financeDenied
             ? rawCookieAuth
             : null;
+        const canViewAudit = isCookieAdmin && canReadAudit(store.getUserRoles(rawCookieAuth.cloudUserId));
+        if (activeNav === "audit" && isCookieAdmin && !canViewAudit) {
+          const denied = errorEnvelope(new ContractError("FORBIDDEN", "当前账号没有审计查看权限"), requestId);
+          return {
+            status: denied.httpStatus, body: denied.body,
+            headers: { ...SECURITY_HEADERS, "cache-control": "no-store", "content-type": "text/html; charset=utf-8" },
+            rawBody: '<!doctype html><html lang="zh-CN"><title>无权访问</title><main>当前账号没有审计查看权限。<a href="/console">返回总览</a></main></html>'
+          };
+        }
         const referer = String(headers?.referer || headers?.Referer || "");
         let isTrustedSsoReferer = false;
         if (referer) {
@@ -517,21 +527,19 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
             const memoEntry = !fresh && consoleViewDataMemo.get(activeNav);
             let viewData =
               memoEntry && nowMs - memoEntry.atMs < CONSOLE_VIEW_MEMO_MS ? memoEntry.data : null;
-            if (!viewData) {
+            if (!viewData || activeNav === "console") {
               viewData = {};
               if (activeNav === "console") {
                 viewData.adminStats = {
                   users_count: store.users.size,
                   orders_count: store.reservationOrders.size,
-                  parcels_count: store.parcels.size,
-                  audit_events_count: store.auditEvents.length
+                  parcels_count: store.parcels.size
                 };
                 try {
                   Object.assign(viewData.adminStats, operationSummary(store, parsedUrl.searchParams, nowMs));
                 } catch {
                   viewData.adminStats.unavailable = true;
                 }
-                viewData.auditEvents = store.auditEvents.slice(-10).reverse();
                 viewData.schools = Array.from(store.schoolIntegrations.values());
               } else if (activeNav === "jobs") {
                 try {
@@ -548,8 +556,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 viewData.legacyRefundOps = Array.from(store.financeOperations.values()).filter(
                   (op) => op.kind === "REFUND" && op.legacy_reconcile_required
                 );
-              } else if (activeNav === "audit") {
-                viewData.auditEvents = store.auditEvents.slice(-200).reverse();
               } else if (activeNav === "schools") {
                 viewData.schools = Array.from(store.schoolIntegrations.values());
               } else if (activeNav === "content") {
@@ -567,6 +573,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               pricingMicropeach: store.pricingMicropeach,
               accessToken: cookieAuth.accessToken,
               ...viewData,
+              auditReport: canViewAudit && (activeNav === "console" || activeNav === "audit")
+                ? auditReport(store, rawCookieAuth, parsedUrl.searchParams, activeNav === "console") : null,
               canViewFinance,
               // 共享页面缓存不能决定当前访问者的财务权限。
               financeMatrix: canViewFinance && (activeNav === "console" || activeNav === "orders")
@@ -575,6 +583,9 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           }
         }
 
+        // 角色、财务范围、筛选条件和关联详情逐次读取，均不写入共享页面缓存。
+        consoleCtx.canViewAudit = canViewAudit;
+        if (activeNav === "audit") delete consoleCtx.accessToken;
         return {
           status: 200,
           headers: {

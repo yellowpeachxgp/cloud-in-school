@@ -1,10 +1,10 @@
+import { auditReport, canReadAudit, commitSchoolChange, listAdminAuditEvents } from "../audit-view.mjs";
 import { route } from "./route-table.mjs";
 import { activeBindingCount } from "../operations-view.mjs";
 import { FINANCE_WRITE_ROLES } from "../../../../packages/finance/src/index.mjs";
 import {
   ContractError,
-  DEFAULT_RESERVATION_PRICE_MICROPEACH,
-  redactSensitiveFields
+  DEFAULT_RESERVATION_PRICE_MICROPEACH
 } from "../../../../packages/contracts/src/index.mjs";
 import {
   auditCredentialRefConsistency
@@ -29,6 +29,8 @@ export function createAdminRoutes(ctx) {
       "SECURITY_AUDITOR"
     ]);
     const redisTelemetry = await redisBuffer.getTelemetrySnapshot();
+    const audit = canReadAudit(store.getUserRoles(auth.cloudUserId))
+      ? auditReport(store, auth, null, true) : null;
     return {
       status: 200,
       code: "ADMIN_OVERVIEW_OK",
@@ -38,7 +40,7 @@ export function createAdminRoutes(ctx) {
         jobs_count: store.reservationJobs.size,
         orders_count: store.reservationOrders.size,
         parcels_count: store.parcels.size,
-        audit_events_count: store.auditEvents.length,
+        ...(Number.isInteger(audit?.total) ? { audit_events_count: audit.total } : {}),
         redis_buffer: redisTelemetry
       }
     };
@@ -68,19 +70,14 @@ export function createAdminRoutes(ctx) {
       store.requireRole(auth, ["PLATFORM_OWNER", "OPERATIONS_ADMIN", "SCHOOL_OPERATOR"]);
       const school = store.schoolIntegrations.get(params.schoolId);
       if (!school) throw new ContractError("NOT_FOUND", "School not found");
-      school.kill_switch = Boolean(body?.kill_switch);
-      school.updated_at = new Date().toISOString();
+      if (typeof body?.kill_switch !== "boolean") {
+        throw new ContractError("BAD_REQUEST", "请明确选择暂停或恢复预约服务");
+      }
+      const paused = body.kill_switch;
+      const updated = commitSchoolChange(store, auth, school, { kill_switch: paused },
+        "TOGGLE_SCHOOL_KILL_SWITCH", paused ? "KILL_SWITCH_ON" : "KILL_SWITCH_OFF", body?.reason);
       await redisBuffer.invalidate("schools");
-      store.recordAudit({
-        actor_kind: "ADMIN",
-        actor_ref: auth.cloudUserId,
-        action: "TOGGLE_SCHOOL_KILL_SWITCH",
-        resource_kind: "school_integration",
-        resource_ref: params.schoolId,
-        outcome: school.kill_switch ? "KILL_SWITCH_ON" : "KILL_SWITCH_OFF"
-      });
-      store.flushSnapshotStrictSync?.();
-      return { status: 200, code: "KILL_SWITCH_UPDATED", data: school };
+      return { status: 200, code: "KILL_SWITCH_UPDATED", data: updated };
     }
   ),
 
@@ -99,24 +96,16 @@ export function createAdminRoutes(ctx) {
           "Dual-person approval requires a distinct secondary_approver_ref"
         );
       }
-      school.authorization_evidence_ref = body?.authorization_evidence_ref || null;
-      school.approver_primary_ref = auth.cloudUserId;
-      school.approver_secondary_ref = body.secondary_approver_ref;
-      // 这里仅登记提交人填报的引用，不能把既有生效许可转给新引用。
-      school.capability_status = "MOCK_ONLY";
-      school.authorization_expires_at = null;
-      school.updated_at = new Date().toISOString();
+      // 此处仅登记引用，原许可不会转移。审计只记录能力状态，不收录凭据或审批材料。
+      const updated = commitSchoolChange(store, auth, school, {
+        authorization_evidence_ref: body?.authorization_evidence_ref || null,
+        approver_primary_ref: auth.cloudUserId,
+        approver_secondary_ref: body.secondary_approver_ref,
+        capability_status: "MOCK_ONLY",
+        authorization_expires_at: null
+      }, "APPROVE_SCHOOL_AUTHORIZATION", "MOCK_ONLY", body?.note);
       await redisBuffer.invalidate("schools");
-      store.recordAudit({
-        actor_kind: "ADMIN",
-        actor_ref: auth.cloudUserId,
-        action: "APPROVE_SCHOOL_AUTHORIZATION",
-        resource_kind: "school_integration",
-        resource_ref: params.schoolId,
-        outcome: "MOCK_ONLY"
-      });
-      store.flushSnapshotStrictSync?.();
-      return { status: 200, code: "SCHOOL_AUTHORIZATION_APPROVED", data: school };
+      return { status: 200, code: "SCHOOL_AUTHORIZATION_APPROVED", data: updated };
     }
   ),
 
@@ -288,18 +277,7 @@ export function createAdminRoutes(ctx) {
     "/api/v1/admin/audit-events",
     "listAdminAuditEvents",
     "bearer_rbac",
-    async ({ auth }) => {
-      store.requireRole(auth, [
-        "PLATFORM_OWNER",
-        "OPERATIONS_ADMIN",
-        "SECURITY_AUDITOR"
-      ]);
-      return {
-        status: 200,
-        code: "ADMIN_AUDIT_EVENTS_LISTED",
-        data: { events: redactSensitiveFields(store.auditEvents) }
-      };
-    }
+    async ({ auth }) => listAdminAuditEvents(store, auth)
   ),
 
   route(
