@@ -68,8 +68,7 @@ test("J23 同班最后一席、跨端同键、两键重复、候补补位、退�
   assert.equal((await write(c, second, { action: "JOIN", shift_id: future.shifts[0].shift_id })).status, 409);
 });
 
-test("J23 正式解绑在同一快照递补，开班前只读和重启后仍能申报、考勤与周结", async t => {
-  const f = await fixture(t, true);
+async function checkPromotionAfterRevocation(f, revoke) {
   const { owner, lead, a, b, c, get, write, mutate, call } = f;
   await mutate(owner, null, { action: "CONFIGURE", rules: { ...(await get(owner)).rules, days: [1], waitlist_capacity: 2 } });
   const shift_id = (await f.publish()).shifts[0].shift_id;
@@ -80,9 +79,20 @@ test("J23 正式解绑在同一快照递补，开班前只读和重启后仍能�
   assert.equal(data(await write(c, first, join)).status, "WAITLISTED");
   const request = data(await write(a, first, { action: "LEAVE", registration_id: old, reason }));
   const version = (await get(owner, first)).version;
-  const orgVersion = (await get(owner)).version;
-  const unbound = data(await call(a, "DELETE", "/api/v1/school-bindings/" + a.binding));
-  assert.equal(unbound.status, "REVOKED");
+  const { version: orgVersion, group_id: publishedGroup } = await get(owner);
+  await revoke();
+
+  // 在第一次查询前检查同一份落盘结果，防止查询副本或后续登录保存掩盖漏提交。
+  const { store } = f.app;
+  const saved = JSON.parse(store.snapshotFs.readFileSync(store.snapshotPath));
+  const org = new Map(saved.shiftOrganizations).get(publishedGroup);
+  const storedWeek = org.weeks.find(w => w.week_start === first);
+  assert.equal(new Map(saved.schoolBindings).get(a.binding).status, "REVOKED");
+  assert.equal(org.version, orgVersion + 1);
+  assert.equal(org.history.filter(e => e.action === "END_TERM" && e.resource_id === a.member).length, 1);
+  assert.equal(storedWeek.version, version + 1);
+  assert.deepEqual(storedWeek.registrations.map(r => r.status), ["DEPARTED", "ENROLLED", "WAITLISTED"]);
+  assert.equal(storedWeek.history.filter(e => e.action === "PROMOTE").length, 1);
 
   const assertPromoted = async () => {
     const view = await get(b, first);
@@ -127,6 +137,49 @@ test("J23 正式解绑在同一快照递补，开班前只读和重启后仍能�
   const exported = data(await call(owner, "GET", f.root + "/" + first + "/export"));
   assert.deepEqual(exported.statistics.filter(row => row.member_id === b.member), closed.statistics);
   assert.ok(!exported.statistics.some(row => row.member_id === a.member));
+}
+
+test("J23 正式解绑在同一快照递补，开班前只读和重启后仍能申报、考勤与周结", async t => {
+  const f = await fixture(t, true);
+  await checkPromotionAfterRevocation(f, async () => {
+    const unbound = data(await f.call(f.a, "DELETE", "/api/v1/school-bindings/" + f.a.binding));
+    assert.equal(unbound.status, "REVOKED");
+  });
+});
+
+test("J23 正式撤回学校授权同时结束任期并递补，跨开班、重启、考勤和周结名单不反转", async t => {
+  const f = await fixture(t, true);
+  const { a, call, app: { store } } = f;
+  const extra = { ...store.schoolBindings.get(a.binding), id: randomUUID(), student_no: "test-" + randomUUID() };
+  store.schoolBindings.set(extra.id, extra);
+  store.indexUserScoped("schoolBindings", extra.id, a.id);
+  const consent = data(await call(a, "POST", "/api/v1/me/consents", { school_id: "haut" }), 201);
+  await checkPromotionAfterRevocation(f, async () => {
+    const result = data(await call(a, "DELETE", "/api/v1/me/consents/" + consent.id));
+    assert.equal(result.consent_id, consent.id);
+    assert.equal(result.sync_withdrawal, null);
+    const snapshot = JSON.parse(store.snapshotFs.readFileSync(store.snapshotPath));
+    assert.equal(new Map(snapshot.consents).get(consent.id).withdrawn_at, result.withdrawn_at);
+    assert.equal(new Map(snapshot.schoolBindings).get(extra.id).status, "REVOKED");
+  });
+});
+
+test("J23 单独撤回云同步授权不取消学校资格或改变正选候补", async t => {
+  const f = await fixture(t, true);
+  const { owner, a, b, get, call, write } = f;
+  const join = { action: "JOIN", shift_id: (await f.publish()).shifts[0].shift_id };
+  data(await write(a, first, join));
+  data(await write(b, first, join));
+  const before = await get(owner, first);
+  const consent = data(await call(a, "POST", "/api/v1/me/consents", {
+    purpose: "E2EE_CLOUD_SYNC", document_version: "e2ee-sync-consent-v1", document_sha256: "a".repeat(64)
+  }), 201);
+  const result = data(await call(a, "DELETE", "/api/v1/me/consents/" + consent.id));
+  assert.ok(result.sync_withdrawal);
+  f.restart();
+  assert.equal(f.app.store.schoolBindings.get(a.binding).status, "DELEGATED_ACTIVE");
+  assert.deepEqual(await get(owner, first), before);
+  assert.equal((await get(b, first)).registrations[0].status, "WAITLISTED");
 });
 
 test("J23 同校还有有效绑定不释放名额，其他学校绑定不能维持本校资格", async t => {

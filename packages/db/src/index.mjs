@@ -4196,14 +4196,22 @@ export class CloudDatabaseStore {
       user._lastRevocationSeq = Number(user._lastRevocationSeq || 0) + 1;
     }
 
+    const revokedSchools = new Set();
     for (const b of this.schoolBindings.values()) {
       if (b.cloud_user_id === cloudUserId && !b.revoked_at) {
+        if (b.status === "DELEGATED_ACTIVE") revokedSchools.add(b.school_id);
         b.revoked_at = ts;
         b.status = "REVOKED";
         if (b.credential_ref && this.encryptedCredentials.has(b.credential_ref)) {
           this.encryptedCredentials.get(b.credential_ref).revoked_at = ts;
         }
       }
+    }
+
+    // 在全部绑定变更后逐校处理，值班任期和候补变更与本次撤权一起提交。
+    // 删号由同一隔离快照中的 purgeShifts 清除成员并补位，避免重复推进版本。
+    if (reason !== "USER_DATA_DELETE") {
+      for (const schoolId of revokedSchools) endUnboundShiftTerms(this, cloudUserId, schoolId, nowMs);
     }
 
     const hasIndependentE2eeScope = (consent) => Boolean(
