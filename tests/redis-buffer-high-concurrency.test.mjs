@@ -264,7 +264,6 @@ test("Redis Gateway Buffer: Native RESP2 pipelining, config tuning audit, 500-wa
       headers: { authorization: `Bearer ${session.access_token}` },
       body: {
         school_id: "haut",
-        id: "comp_raicom",
         title: "睿抗机器人开发者大赛 (RAICOM)",
         short_title: "睿抗大赛",
         official_website_url: "https://www.raicom.com.cn"

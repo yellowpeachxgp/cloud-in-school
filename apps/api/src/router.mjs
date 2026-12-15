@@ -2,6 +2,8 @@ import { pluginCenterRows } from "../../console/src/plugin-center.mjs";
 import { jobReport, operationSummary } from "./operations-view.mjs";
 import { orderStatement } from "./order-statement.mjs";
 import { accountSupport, supportViewer } from "./account-support.mjs";
+import { canManageCampusContent } from "./routes/campus-content.mjs";
+import { catalogETag } from "../../../packages/db/src/campus-content.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -441,6 +443,10 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         }
         const canViewFinance = isCookieAdmin && store.getUserRoles(rawCookieAuth.cloudUserId)
           .some(role => role === "PLATFORM_OWNER" || role === "FINANCE_OPERATOR");
+        const canEditContent = isCookieAdmin && canManageCampusContent(store, rawCookieAuth.cloudUserId);
+        if (activeNav === "content" && isCookieAdmin && !canEditContent) {
+          throw new ContractError("FORBIDDEN", "内容维护需要运营权限");
+        }
         const financeDenied = activeNav === "orders" && !canViewFinance;
         const cookieAuth = isPortalRoute
           ? rawCookieAuth
@@ -499,7 +505,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
           financeDenied: isCookieAdmin && financeDenied,
           nonAdminBlocked: Boolean(!isPortalRoute && rawCookieAuth && (!isCookieAdmin || financeDenied)),
           pricingMicropeach: store.pricingMicropeach,
-          campusContent: store.getCampusContent(DEFAULT_SCHOOL_ID, { includeDisabled: false })
+          campusContent: store.getCampusContent(DEFAULT_SCHOOL_ID, { nowMs })
         };
         if (support) {
           // 仅具有支持角色时可经本人工作台进入，不提升为通用管理员，不进入共享缓存。
@@ -571,12 +577,14 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 );
               } else if (activeNav === "schools") {
                 viewData.schools = Array.from(store.schoolIntegrations.values());
-              } else if (activeNav === "content") {
-                viewData.campusContent = store.getCampusContent(DEFAULT_SCHOOL_ID, {
-                  includeDisabled: true
-                });
               }
               if (!fresh) consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
+            }
+            if (activeNav === "content" && canEditContent) {
+              const campusContent = store.getCampusContent(parsedUrl.searchParams.get("school_id") || DEFAULT_SCHOOL_ID,
+                { includeDisabled: true, nowMs });
+              viewData = { campusContent, contentETag: catalogETag(campusContent),
+                previousContent: store.campusContent.get(campusContent.school_id)?.previous_content };
             }
             consoleCtx = {
               user: cookieAuth.user,
@@ -612,7 +620,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
             "x-response-time": `${Date.now() - nowMs}ms`,
             "server-timing": `app;dur=${Date.now() - nowMs}`
           },
-          rawBody: renderConsoleHtml({ ...consoleCtx, canViewSupport: Boolean(viewer), canViewFinance }),
+          rawBody: renderConsoleHtml({ ...consoleCtx, canViewSupport: Boolean(viewer), canViewFinance, canEditContent }),
           body: okEnvelope("CONSOLE_PORTAL_OK", { portal: "cloud-in-school-console" }, requestId)
         };
       }

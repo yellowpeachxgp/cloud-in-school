@@ -1,4 +1,5 @@
 import { bindPluginCenter, renderPluginCenter } from "./plugin-center.mjs";
+import { bindCampusContent, renderCampusContent } from "./campus-content.mjs";
 import { renderAccountSupport } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -12,9 +13,6 @@ import {
   xpeachStatusDot,
   xpeachBentoTile,
   xpeachEmptyState,
-  xpeachClubCard,
-  xpeachChannelCard,
-  xpeachCompetitionCard,
   reservationAmount,
   orderPriceMicropeach,
   refundLabel,
@@ -523,23 +521,6 @@ export function renderConsoleHtml(ctx = {}) {
   const canViewAudit = ctx.canViewAudit === true;
   const trail = (kind, id) => canViewAudit ? auditTrail(kind, id) : "";
   const financeMatrix = canViewFinance && ctx.financeMatrix && typeof ctx.financeMatrix === "object" ? ctx.financeMatrix : null;
-
-  const campusContent = ctx.campusContent || {
-    version: 2,
-    updated_at: "",
-    bulletin: {
-      enabled: true,
-      title: "河工大社团与竞赛目录",
-      content: "汇总校内合作社团招新群与常见学科竞赛信息。",
-      tag: "社团与竞赛"
-    },
-    channels: [],
-    clubs: []
-  };
-  const ccBulletin = campusContent.bulletin || {};
-  const ccChannels = Array.isArray(campusContent.channels) ? campusContent.channels : [];
-  const ccClubs = Array.isArray(campusContent.clubs) ? campusContent.clubs : [];
-  const ccCompetitions = Array.isArray(campusContent.competitions) ? campusContent.competitions : [];
 
   const accessToken = ctx.accessToken || "";
 
@@ -1085,259 +1066,6 @@ export function renderConsoleHtml(ctx = {}) {
       </section>`;
   }
 
-  function renderContentView() {
-    return `
-      <section class="xp-card" id="section-campus-content-admin" style="margin-bottom: 18px;">
-        <div class="xp-entity-header" style="margin-bottom: 16px;">
-          <div class="xp-icon-box" aria-hidden="true">📢</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">合作社团与校园频道云控中心 (实时热更新)</h2>
-              ${xpeachBadge(`云控 v${campusContent.version || 2} · ${ccClubs.length} 社团 / ${ccChannels.length} 频道`, "success")}
-            </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">在后台动态新增、置顶、隐藏或修改合作社团 QQ 群号与校园频道，保存后所有「日在校园」Android 客户端与网页端实时生效。</p>
-          </div>
-        </div>
-
-        <!-- 1. 顶部社区横幅公告云控 -->
-        <div class="xp-well" style="padding: 16px; margin-bottom: 18px;">
-          <div class="xp-badge-flow" style="justify-content: space-between; margin-bottom: 10px;">
-            <h3 class="xp-entity-title" style="font-size: 15px;">1. 社区顶部横幅公告 (App 与网页端置顶展示)</h3>
-            ${xpeachBadge(ccBulletin.enabled !== false ? "当前已启用" : "当前已隐藏", ccBulletin.enabled !== false ? "primary" : "neutral")}
-          </div>
-          <div class="xp-form-grid-3">
-            <div class="field">
-              <label class="label" for="cc-bulletin-title">公告标题</label>
-              <input class="input" id="cc-bulletin-title" type="text" value="${escapeHtml(ccBulletin.title || "")}" placeholder="例如：河工大合作社团与交流群云端直通车" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-bulletin-tag">角标标签</label>
-              <input class="input" id="cc-bulletin-tag" type="text" value="${escapeHtml(ccBulletin.tag || "云端实时同步")}" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-bulletin-enabled">展示状态</label>
-              <select class="input" id="cc-bulletin-enabled">
-                <option value="true" ${ccBulletin.enabled !== false ? "selected" : ""}>启用展示</option>
-                <option value="false" ${ccBulletin.enabled === false ? "selected" : ""}>隐藏横幅</option>
-              </select>
-            </div>
-          </div>
-          <div class="field" style="margin-top: 10px;">
-            <label class="label" for="cc-bulletin-content">公告正文</label>
-            <input class="input" id="cc-bulletin-content" type="text" value="${escapeHtml(ccBulletin.content || "")}" placeholder="输入向全校学生展示的引导说明文案" />
-          </div>
-          <div class="xp-action-bar">
-            <span class="text-xs text-muted">保存后将自动递增云控版本号并同步至全端</span>
-            <button type="button" class="xp-pill xp-pill--active" id="btn-save-bulletin">保存并下发横幅公告</button>
-          </div>
-        </div>
-
-        <!-- 2. 合作社团名录云控管理 (5层无遮挡卡片网格 + 编辑表单) -->
-        <div class="xp-well" style="padding: 16px; margin-bottom: 18px;">
-          <div class="xp-badge-flow" style="justify-content: space-between; margin-bottom: 12px;">
-            <h3 class="xp-entity-title" style="font-size: 15px;">2. 合作社团名录云控管理 (${ccClubs.length} 个社团)</h3>
-            ${xpeachStatusDot("与 Android 社团卡片 1:1 视觉对齐", "success")}
-          </div>
-          <div class="xp-card-grid" style="margin-bottom: 16px;">
-            ${
-              ccClubs.length === 0
-                ? xpeachEmptyState({
-                    icon: "🤝",
-                    title: "暂无学生社团配置",
-                    subtitle: "在下方填写社团名称与 QQ 群号即可新增并实时下发。"
-                  })
-                : ccClubs.map((cl) => xpeachClubCard(cl, { isAdmin: true })).join("")
-            }
-          </div>
-          <div class="xp-form-grid-3">
-            <div class="field">
-              <label class="label" for="cc-club-id">社团 ID (编辑自动填入，留空自动生成)</label>
-              <input class="input" id="cc-club-id" type="text" placeholder="如 club_partner_chiyekong_acg" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-name">社团名称</label>
-              <input class="input" id="cc-club-name" type="text" placeholder="如 炽夜空动漫社" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-category">社团分类</label>
-              <select class="input" id="cc-club-category">
-                <option value="TECH_INNOVATION">科技创新</option>
-                <option value="ART_PERFORMANCE">文艺展演</option>
-                <option value="ACADEMIC_CULTURE">学术文化</option>
-                <option value="SPORTS_FITNESS">体育竞技</option>
-                <option value="VOLUNTEER_ORG">志愿与组织</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-qq">纳新/交流 QQ 群号</label>
-              <input class="input" id="cc-club-qq" type="text" placeholder="如 314623763" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-unit">挂靠/指导单位</label>
-              <input class="input" id="cc-club-unit" type="text" placeholder="如 校团委社团管理部" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-venue">常规活动场地</label>
-              <input class="input" id="cc-club-venue" type="text" placeholder="如 大学生活动中心" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-highlights">亮点标签 (逗号分隔)</label>
-              <input class="input" id="cc-club-highlights" type="text" placeholder="如 合作社团,动漫文化节,Cosplay/宅舞" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-club-sort">排序权重 (越小越靠前)</label>
-              <input class="input" id="cc-club-sort" type="number" value="10" />
-            </div>
-          </div>
-          <div class="field" style="margin-top: 10px;">
-            <label class="label" for="cc-club-summary">社团活动简介</label>
-            <input class="input" id="cc-club-summary" type="text" placeholder="简要介绍社团主要活动方向与技术交流内容" />
-          </div>
-          <div class="xp-action-bar">
-            <span class="text-xs text-muted">点击上方社团卡片的「编辑/改群号」可快速回填表单</span>
-            <button type="button" class="xp-pill xp-pill--active" id="btn-save-club">新增 / 更新合作社团</button>
-          </div>
-        </div>
-
-        <!-- 3. 学科竞赛清单与专业发展指南云控管理 -->
-        <div class="xp-well" style="padding: 16px; margin-bottom: 18px;">
-          <div class="xp-badge-flow" style="justify-content: space-between; margin-bottom: 12px;">
-            <h3 class="xp-entity-title" style="font-size: 15px;">3. 学科竞赛清单与专业指南云控管理 (${ccCompetitions.length} 项赛事)</h3>
-            ${xpeachBadge("支持按专业赛道与合作社团联动下发", "peach")}
-          </div>
-          <div class="xp-card-grid" style="margin-bottom: 16px;">
-            ${
-              ccCompetitions.length === 0
-                ? xpeachEmptyState({
-                    icon: "🏆",
-                    title: "暂无学科竞赛配置",
-                    subtitle: "在下方表单填写竞赛名称与官网链接即可新增并实时下发。"
-                  })
-                : ccCompetitions.map((cp) => xpeachCompetitionCard(cp, { isAdmin: true })).join("")
-            }
-          </div>
-          <div class="xp-form-grid-3">
-            <div class="field">
-              <label class="label" for="cc-comp-id">竞赛 ID (编辑自动填入，留空自动生成)</label>
-              <input class="input" id="cc-comp-id" type="text" placeholder="如 comp_lanqiao" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-title">竞赛完整名称</label>
-              <input class="input" id="cc-comp-title" type="text" placeholder="如 蓝桥杯全国软件和信息技术专业人才大赛" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-short">竞赛简称</label>
-              <input class="input" id="cc-comp-short" type="text" placeholder="如 蓝桥杯" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-tier">赛事级别徽标</label>
-              <input class="input" id="cc-comp-tier" type="text" value="教育部白名单 A 类赛事" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-category">兴趣发展分类</label>
-              <select class="input" id="cc-comp-category">
-                <option value="ALGO_PROGRAMMING">算法与程序设计</option>
-                <option value="ELECTRONICS_ROBO">电子与机器人硬件</option>
-                <option value="MATH_MODELING">数学建模与数据分析</option>
-                <option value="INNOVATION_ENTREPRENEURSHIP">创新创业与双创孵化</option>
-                <option value="CYBER_SECURITY_AI">网安与人工智能</option>
-                <option value="DIGITAL_MEDIA_ART">数媒创意与外语综合</option>
-              </select>
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-url">官方网站 (HTTPS)</label>
-              <input class="input" id="cc-comp-url" type="url" placeholder="https://dasai.lanqiao.cn" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-majors">适合专业赛道 (逗号分隔枚举)</label>
-              <input class="input" id="cc-comp-majors" type="text" placeholder="CS_AI_SOFTWARE,EE_AUTOMATION_IOT,ALL_MAJORS" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-tags">能力/兴趣标签 (逗号分隔)</label>
-              <input class="input" id="cc-comp-tags" type="text" placeholder="算法编程,单片机/EDA,保研加分" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-window">报名与赛程时间窗</label>
-              <input class="input" id="cc-comp-window" type="text" placeholder="每年 10月–12月报名 · 次年 4月省赛" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-college">校内承办学院</label>
-              <input class="input" id="cc-comp-college" type="text" placeholder="信息科学与工程学院" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-club-name">关联组队合作社团名称</label>
-              <input class="input" id="cc-comp-club-name" type="text" placeholder="如 计算机服务社 / 硬件技术联盟" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-club-qq">关联社团 QQ 群号</label>
-              <input class="input" id="cc-comp-club-qq" type="text" placeholder="如 1043885481" />
-            </div>
-          </div>
-          <div class="xp-form-grid-3" style="margin-top: 10px;">
-            <div class="field" style="grid-column: span 2;">
-              <label class="label" for="cc-comp-roadmap">备赛成长路线</label>
-              <input class="input" id="cc-comp-roadmap" type="text" placeholder="从零基础入门到冲奖的学习路径建议" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-comp-sort">排序权重</label>
-              <input class="input" id="cc-comp-sort" type="number" value="20" />
-            </div>
-          </div>
-          <div class="field" style="margin-top: 10px;">
-            <label class="label" for="cc-comp-summary">赛事简介与参赛价值</label>
-            <input class="input" id="cc-comp-summary" type="text" placeholder="介绍赛事含金量、考察形式与适合人群" />
-          </div>
-          <div class="xp-action-bar">
-            <span class="text-xs text-muted">保存后实时同步下发至全校 Android 客户端与网页端「竞赛指南」</span>
-            <button type="button" class="xp-pill xp-pill--active" id="btn-save-comp">新增 / 更新学科竞赛</button>
-          </div>
-        </div>
-
-        <!-- 4. 校园频道云控管理 -->
-        <div class="xp-well" style="padding: 16px;">
-          <div class="xp-badge-flow" style="justify-content: space-between; margin-bottom: 12px;">
-            <h3 class="xp-entity-title" style="font-size: 15px;">4. 校园频道云控列表 (${ccChannels.length} 个频道 · 当前默认置空)</h3>
-            ${xpeachBadge(ccChannels.length === 0 ? "已置空" : `${ccChannels.length} 个启用`, "neutral")}
-          </div>
-          ${
-            ccChannels.length === 0
-              ? `<p class="text-xs text-muted" style="margin: 0 0 12px;">当前校园频道处于置空状态（客户端展示空状态提示）。如需后续开放频道，可在下方表单新增。</p>`
-              : `<div class="xp-card-grid" style="margin-bottom: 14px;">${ccChannels.map((ch) => xpeachChannelCard(ch, { isAdmin: true })).join("")}</div>`
-          }
-          <div class="xp-form-grid-3">
-            <div class="field">
-              <label class="label" for="cc-ch-id">频道 ID (选填)</label>
-              <input class="input" id="cc-ch-id" type="text" placeholder="如 ch_official_main" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-ch-title">频道名称</label>
-              <input class="input" id="cc-ch-title" type="text" placeholder="如 工大主频道" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-ch-tag">分类标签</label>
-              <input class="input" id="cc-ch-tag" type="text" placeholder="如 主频道 / 新生 / 学习" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-ch-url">频道邀请链接</label>
-              <input class="input" id="cc-ch-url" type="text" placeholder="https://pd.qq.com/s/..." />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-ch-subtitle">副标题简介</label>
-              <input class="input" id="cc-ch-subtitle" type="text" placeholder="版本更新 · 校园消息 · 答疑" />
-            </div>
-            <div class="field">
-              <label class="label" for="cc-ch-sort">排序权重</label>
-              <input class="input" id="cc-ch-sort" type="number" value="10" />
-            </div>
-          </div>
-          <div class="xp-action-bar">
-            <span class="text-xs text-muted">频道列表为空时，App 自动展示「校园频道暂时置空」卡片</span>
-            <button type="button" class="xp-pill" id="btn-save-channel">新增 / 更新校园频道</button>
-          </div>
-        </div>
-      </section>`;
-  }
-
   function renderReservationsView() {
     // 浏览器只需隔离索引和原幂等键，无需保留账号、学号、座位、请求体或登录凭据。
     const bindingVersion = Number(activeBinding?.auth_version || 1);
@@ -1596,7 +1324,7 @@ export function renderConsoleHtml(ctx = {}) {
             : activeNav === "schools"
               ? renderSchoolsView()
               : activeNav === "content"
-                ? renderContentView()
+                ? renderCampusContent(ctx)
                 : renderDashboardView();
 
   const htmlDocTitle =
@@ -1675,10 +1403,10 @@ export function renderConsoleHtml(ctx = {}) {
                     <span>学校服务</span>
                   </a>
                   ${ctx.canOperatePlugins ? `<a class="nav-item ${activeNav === "plugins" ? "active" : ""}" href="/console/plugins"><span>扩展中心</span></a>` : ""}
-                  <a class="nav-item ${activeNav === "content" ? "active" : ""}" href="/console/content">
+                  ${ctx.canEditContent ? `<a class="nav-item ${activeNav === "content" ? "active" : ""}" href="/console/content">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
                     <span>内容云控</span>
-                  </a>
+                  </a>` : ""}
                 </div>`
               : ""
           }
@@ -1828,7 +1556,7 @@ export function renderConsoleHtml(ctx = {}) {
           setTimeout(function () { el.style.display = "none"; }, 4500);
         }
 
-        function apiFetch(url, options) {
+        function apiFetch(url, options, readSuccess) {
           options = options || {};
           options.headers = options.headers || {};
           if (SERVER_TOKEN) {
@@ -1844,7 +1572,7 @@ export function renderConsoleHtml(ctx = {}) {
                 e.details = d && d.error && (d.error.detail || d.error.details);
                 throw e;
               }
-              return d;
+              return readSuccess ? readSuccess(d, r.headers) : d;
             });
           });
         }
@@ -2094,315 +1822,7 @@ export function renderConsoleHtml(ctx = {}) {
           });
         }
 
-        // Admin: Cloud-Controlled Campus Channels & Student Clubs
-        var btnSaveBulletin = document.getElementById("btn-save-bulletin");
-        if (btnSaveBulletin) {
-          btnSaveBulletin.addEventListener("click", function () {
-            btnSaveBulletin.disabled = true;
-            apiFetch("/api/v1/admin/campus-content", {
-              method: "PUT",
-              body: JSON.stringify({
-                school_id: "haut",
-                bulletin: {
-                  title: (document.getElementById("cc-bulletin-title").value || "").trim(),
-                  tag: (document.getElementById("cc-bulletin-tag").value || "云端实时同步").trim(),
-                  content: (document.getElementById("cc-bulletin-content").value || "").trim(),
-                  enabled: document.getElementById("cc-bulletin-enabled").value !== "false"
-                }
-              })
-            })
-              .then(function () {
-                showToast("社区横幅公告已更新并实时下发至全校客户端！");
-                setTimeout(function () { window.location.reload(); }, 500);
-              })
-              .catch(function (err) {
-                btnSaveBulletin.disabled = false;
-                showToast(err.message, true);
-              });
-          });
-        }
-
-        var btnSaveChannel = document.getElementById("btn-save-channel");
-        if (btnSaveChannel) {
-          btnSaveChannel.addEventListener("click", function () {
-            var title = (document.getElementById("cc-ch-title").value || "").trim();
-            if (!title) {
-              showToast("请填写校园频道名称", true);
-              return;
-            }
-            btnSaveChannel.disabled = true;
-            apiFetch("/api/v1/admin/campus-content/channels", {
-              method: "POST",
-              body: JSON.stringify({
-                school_id: "haut",
-                id: (document.getElementById("cc-ch-id").value || "").trim() || undefined,
-                title: title,
-                tag_label: (document.getElementById("cc-ch-tag").value || "频道").trim(),
-                invite_url: (document.getElementById("cc-ch-url").value || "").trim(),
-                subtitle: (document.getElementById("cc-ch-subtitle").value || "").trim(),
-                sort_order: Number(document.getElementById("cc-ch-sort").value || 50)
-              })
-            })
-              .then(function () {
-                showToast("校园频道已保存并下发！");
-                setTimeout(function () { window.location.reload(); }, 500);
-              })
-              .catch(function (err) {
-                btnSaveChannel.disabled = false;
-                showToast(err.message, true);
-              });
-          });
-        }
-
-        document.querySelectorAll("[data-edit-channel]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            try {
-              var ch = JSON.parse(btn.getAttribute("data-edit-channel"));
-              document.getElementById("cc-ch-id").value = ch.id || "";
-              document.getElementById("cc-ch-title").value = ch.title || "";
-              document.getElementById("cc-ch-tag").value = ch.tag_label || "";
-              document.getElementById("cc-ch-url").value = ch.invite_url || "";
-              document.getElementById("cc-ch-subtitle").value = ch.subtitle || "";
-              document.getElementById("cc-ch-sort").value = ch.sort_order || 10;
-              document.getElementById("cc-ch-title").focus();
-            } catch (e) {}
-          });
-        });
-
-        document.querySelectorAll("[data-toggle-pin-channel]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var ch = JSON.parse(btn.getAttribute("data-toggle-pin-channel"));
-            apiFetch("/api/v1/admin/campus-content/channels", {
-              method: "POST",
-              body: JSON.stringify({ id: ch.id, title: ch.title, pinned: !ch.pinned })
-            }).then(function () {
-              showToast(!ch.pinned ? "已置顶频道" : "已取消置顶");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        document.querySelectorAll("[data-toggle-enable-channel]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var ch = JSON.parse(btn.getAttribute("data-toggle-enable-channel"));
-            var nextEnabled = ch.enabled === false;
-            apiFetch("/api/v1/admin/campus-content/channels", {
-              method: "POST",
-              body: JSON.stringify({ id: ch.id, title: ch.title, enabled: nextEnabled })
-            }).then(function () {
-              showToast(nextEnabled ? "已启用频道" : "已隐藏频道");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        document.querySelectorAll("[data-delete-channel]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var id = btn.getAttribute("data-delete-channel");
-            apiFetch("/api/v1/admin/campus-content/channels/" + encodeURIComponent(id), {
-              method: "DELETE"
-            }).then(function () {
-              showToast("频道已删除");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        var btnSaveClub = document.getElementById("btn-save-club");
-        if (btnSaveClub) {
-          btnSaveClub.addEventListener("click", function () {
-            var name = (document.getElementById("cc-club-name").value || "").trim();
-            if (!name) {
-              showToast("请填写学生社团名称", true);
-              return;
-            }
-            btnSaveClub.disabled = true;
-            apiFetch("/api/v1/admin/campus-content/clubs", {
-              method: "POST",
-              body: JSON.stringify({
-                school_id: "haut",
-                id: (document.getElementById("cc-club-id").value || "").trim() || undefined,
-                name: name,
-                category: document.getElementById("cc-club-category").value || "TECH_INNOVATION",
-                qq_group_number: (document.getElementById("cc-club-qq").value || "").trim(),
-                affiliated_unit: (document.getElementById("cc-club-unit").value || "").trim(),
-                activity_venue: (document.getElementById("cc-club-venue").value || "").trim(),
-                highlights: (document.getElementById("cc-club-highlights").value || "").trim(),
-                summary: (document.getElementById("cc-club-summary").value || "").trim(),
-                sort_order: Number(document.getElementById("cc-club-sort").value || 50)
-              })
-            })
-              .then(function () {
-                showToast("合作社团信息已保存并实时下发！");
-                setTimeout(function () { window.location.reload(); }, 500);
-              })
-              .catch(function (err) {
-                btnSaveClub.disabled = false;
-                showToast(err.message, true);
-              });
-          });
-        }
-
-        document.querySelectorAll("[data-edit-club]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            try {
-              var cl = JSON.parse(btn.getAttribute("data-edit-club"));
-              document.getElementById("cc-club-id").value = cl.id || "";
-              document.getElementById("cc-club-name").value = cl.name || "";
-              document.getElementById("cc-club-category").value = cl.category || "TECH_INNOVATION";
-              document.getElementById("cc-club-qq").value = cl.qq_group_number || "";
-              document.getElementById("cc-club-unit").value = cl.affiliated_unit || "";
-              document.getElementById("cc-club-venue").value = cl.activity_venue || "";
-              document.getElementById("cc-club-highlights").value = (cl.highlights || []).join(",");
-              document.getElementById("cc-club-summary").value = cl.summary || "";
-              document.getElementById("cc-club-sort").value = cl.sort_order || 50;
-              document.getElementById("cc-club-name").focus();
-            } catch (e) {}
-          });
-        });
-
-        document.querySelectorAll("[data-toggle-pin-club]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var cl = JSON.parse(btn.getAttribute("data-toggle-pin-club"));
-            apiFetch("/api/v1/admin/campus-content/clubs", {
-              method: "POST",
-              body: JSON.stringify({ id: cl.id, name: cl.name, pinned: !cl.pinned })
-            }).then(function () {
-              showToast(!cl.pinned ? "已置顶社团" : "已取消置顶");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        document.querySelectorAll("[data-toggle-enable-club]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var cl = JSON.parse(btn.getAttribute("data-toggle-enable-club"));
-            var nextEnabled = cl.enabled === false;
-            apiFetch("/api/v1/admin/campus-content/clubs", {
-              method: "POST",
-              body: JSON.stringify({ id: cl.id, name: cl.name, enabled: nextEnabled })
-            }).then(function () {
-              showToast(nextEnabled ? "已启用社团展示" : "已隐藏社团");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        document.querySelectorAll("[data-delete-club]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var id = btn.getAttribute("data-delete-club");
-            apiFetch("/api/v1/admin/campus-content/clubs/" + encodeURIComponent(id), {
-              method: "DELETE"
-            }).then(function () {
-              showToast("社团已删除");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        var btnSaveComp = document.getElementById("btn-save-comp");
-        if (btnSaveComp) {
-          btnSaveComp.addEventListener("click", function () {
-            var title = (document.getElementById("cc-comp-title").value || "").trim();
-            if (!title) {
-              showToast("请填写学科竞赛名称", true);
-              return;
-            }
-            btnSaveComp.disabled = true;
-            apiFetch("/api/v1/admin/campus-content/competitions", {
-              method: "POST",
-              body: JSON.stringify({
-                school_id: "haut",
-                id: (document.getElementById("cc-comp-id").value || "").trim() || undefined,
-                title: title,
-                short_title: (document.getElementById("cc-comp-short").value || title).trim(),
-                tier_badge: (document.getElementById("cc-comp-tier").value || "教育部白名单 A 类赛事").trim(),
-                category: document.getElementById("cc-comp-category").value || "INNOVATION_ENTREPRENEURSHIP",
-                official_website_url: (document.getElementById("cc-comp-url").value || "").trim(),
-                recommended_major_tracks: (document.getElementById("cc-comp-majors").value || "ALL_MAJORS").trim(),
-                interest_tags: (document.getElementById("cc-comp-tags").value || "").trim(),
-                registration_window: (document.getElementById("cc-comp-window").value || "").trim(),
-                haut_host_college: (document.getElementById("cc-comp-college").value || "").trim(),
-                partner_club_name: (document.getElementById("cc-comp-club-name").value || "").trim(),
-                partner_club_qq: (document.getElementById("cc-comp-club-qq").value || "").trim(),
-                skill_roadmap: (document.getElementById("cc-comp-roadmap").value || "").trim(),
-                summary: (document.getElementById("cc-comp-summary").value || "").trim(),
-                sort_order: Number(document.getElementById("cc-comp-sort").value || 20)
-              })
-            })
-              .then(function () {
-                showToast("学科竞赛信息已保存并实时下发！");
-                setTimeout(function () { window.location.reload(); }, 500);
-              })
-              .catch(function (err) {
-                btnSaveComp.disabled = false;
-                showToast(err.message, true);
-              });
-          });
-        }
-
-        document.querySelectorAll("[data-edit-comp]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            try {
-              var cp = JSON.parse(btn.getAttribute("data-edit-comp"));
-              document.getElementById("cc-comp-id").value = cp.id || "";
-              document.getElementById("cc-comp-title").value = cp.title || "";
-              document.getElementById("cc-comp-short").value = cp.short_title || "";
-              document.getElementById("cc-comp-tier").value = cp.tier_badge || "教育部白名单 A 类赛事";
-              document.getElementById("cc-comp-category").value = cp.category || "INNOVATION_ENTREPRENEURSHIP";
-              document.getElementById("cc-comp-url").value = cp.official_website_url || "";
-              document.getElementById("cc-comp-majors").value = (cp.recommended_major_tracks || []).join(",");
-              document.getElementById("cc-comp-tags").value = (cp.interest_tags || []).join(",");
-              document.getElementById("cc-comp-window").value = cp.registration_window || "";
-              document.getElementById("cc-comp-college").value = cp.haut_host_college || "";
-              document.getElementById("cc-comp-club-name").value = cp.partner_club_name || "";
-              document.getElementById("cc-comp-club-qq").value = cp.partner_club_qq || "";
-              document.getElementById("cc-comp-roadmap").value = cp.skill_roadmap || "";
-              document.getElementById("cc-comp-summary").value = cp.summary || "";
-              document.getElementById("cc-comp-sort").value = cp.sort_order || 20;
-              document.getElementById("cc-comp-title").focus();
-            } catch (e) {}
-          });
-        });
-
-        document.querySelectorAll("[data-toggle-pin-comp]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var cp = JSON.parse(btn.getAttribute("data-toggle-pin-comp"));
-            apiFetch("/api/v1/admin/campus-content/competitions", {
-              method: "POST",
-              body: JSON.stringify({ id: cp.id, title: cp.title, pinned: !cp.pinned })
-            }).then(function () {
-              showToast(!cp.pinned ? "已置顶竞赛" : "已取消置顶");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        document.querySelectorAll("[data-toggle-enable-comp]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var cp = JSON.parse(btn.getAttribute("data-toggle-enable-comp"));
-            var nextEnabled = cp.enabled === false;
-            apiFetch("/api/v1/admin/campus-content/competitions", {
-              method: "POST",
-              body: JSON.stringify({ id: cp.id, title: cp.title, enabled: nextEnabled })
-            }).then(function () {
-              showToast(nextEnabled ? "已启用竞赛展示" : "已隐藏竞赛");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
-
-        document.querySelectorAll("[data-delete-comp]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var id = btn.getAttribute("data-delete-comp");
-            apiFetch("/api/v1/admin/campus-content/competitions/" + encodeURIComponent(id), {
-              method: "DELETE"
-            }).then(function () {
-              showToast("竞赛已删除");
-              setTimeout(function () { window.location.reload(); }, 400);
-            });
-          });
-        });
+        (${bindCampusContent.toString()})(apiFetch, showToast);
 
         // =========================================================================
         // 用户预约工作台（/reservations 和 /）

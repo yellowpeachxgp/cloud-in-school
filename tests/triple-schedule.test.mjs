@@ -324,10 +324,11 @@ test("Cloud-Native Campus Content: Public /api/v1/campus-content and Admin contr
   assert.ok(pubRes1.body.data.competitions.length >= 14);
   assert.ok(pubRes1.body.data.competitions.every((c) => c.official_website_url.startsWith("https://")));
 
+  const current = await app.inject({ method: "GET", url: "/api/v1/admin/campus-content?school_id=haut", headers: adminHeaders });
+  assert.equal(current.status, 200);
   const upsertComp = await app.inject({
-    method: "POST",
-    url: "/api/v1/admin/campus-content/competitions",
-    headers: adminHeaders,
+    method: "POST", url: "/api/v1/admin/campus-content/competitions",
+    headers: { ...adminHeaders, "If-Match": current.headers.etag },
     body: {
       school_id: "haut",
       id: "comp_raicom",
@@ -344,9 +345,8 @@ test("Cloud-Native Campus Content: Public /api/v1/campus-content and Admin contr
   assert.equal(upsertComp.status, 200);
 
   const upsertCh = await app.inject({
-    method: "POST",
-    url: "/api/v1/admin/campus-content/channels",
-    headers: adminHeaders,
+    method: "POST", url: "/api/v1/admin/campus-content/channels",
+    headers: { ...adminHeaders, "If-Match": upsertComp.headers.etag },
     body: {
       school_id: "haut",
       id: "ch_ai_lab",

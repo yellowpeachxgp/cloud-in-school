@@ -431,7 +431,7 @@ export function createCampusCloudApp(options = {}) {
     });
   }
 
-  async function buildUserSyncSnapshot(cloudUserId) {
+  async function buildUserSyncSnapshot(cloudUserId, nowMs = Date.now()) {
     const user = store.users.get(cloudUserId);
     const wallet = await financeService.getWalletSnapshot(cloudUserId);
     reservationEngine.assertUserReservationsPersisted(cloudUserId);
@@ -490,7 +490,7 @@ export function createCampusCloudApp(options = {}) {
       }));
     const parcels = parcelHub.listUserParcels(cloudUserId);
     const parcelConnections = parcelHub.listConnections(cloudUserId);
-    const campusContent = store.getCampusContent(DEFAULT_SCHOOL_ID, { includeDisabled: false });
+    const campusContent = store.getCampusContent(DEFAULT_SCHOOL_ID, { nowMs });
     return {
       user: {
         cloud_user_id: user.id,
