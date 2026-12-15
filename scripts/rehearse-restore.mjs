@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
@@ -6,7 +7,8 @@ import { CloudDatabaseStore } from "../packages/db/src/index.mjs";
 
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const domains = ["users", "schoolBindings", "reservationPlans", "reservationJobs", "scheduleEvents",
-  "reservationOrders", "financeOperations", "refundRequests", "syncDevices", "syncBlobs"];
+  "reservationOrders", "financeOperations", "refundRequests", "syncDevices", "syncBlobs",
+  "reservationAttempts", "consents", "encryptedCredentials", "idempotencyRecords"];
 function readFile(file) {
   if (!fs.lstatSync(file).isFile()) throw new Error("拒绝非常规文件");
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -57,7 +59,13 @@ export function rehearseRestore(source, scratch) {
         }
         counts[key] = rows.length;
       }
-      store.flushSnapshotSync();
+      store.flushSnapshotStrictSync();
+      const restored = JSON.parse(readFile(target));
+      for (const key of domains) {
+        if (!isDeepStrictEqual(new Map(raw[key]), new Map(restored[key]))) {
+          throw new Error("领域内容不一致，需核实恢复或迁移产生的变化");
+        }
+      }
     }
     ensureStable();
     if (!readFile(source).equals(bytes)) throw new Error("演练期间快照发生变化");
