@@ -1,9 +1,11 @@
+import { createShiftRoutes } from "./shifts.mjs";
 import { route } from "./route-table.mjs";
 
 export function createCommunityRoutes(ctx) {
   const { community } = ctx;
 
   return [
+    ...createShiftRoutes(ctx),
     route("GET", "/api/v1/groups", "listGroups", "bearer", async ({ auth, query, nowMs }) =>
       community.listGroups(auth, query, nowMs)
     ),

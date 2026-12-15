@@ -84,6 +84,7 @@ function compileRouteTable(routeTable, label) {
       operationId: routeDef.operationId,
       handler: routeDef.handler,
       auth: routeDef.auth,
+      strictJson: routeDef.handler.strictJson === true,
       regex,
       paramNames
     };
@@ -818,6 +819,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         maxBodyBytes: upperMethod === "POST" && pathname === "/api/v1/content-pack-submissions"
           ? CONTENT_PACK_SUBMISSION_MAX_HTTP_BODY_BYTES
           : MAX_HTTP_BODY_BYTES,
+        strictJson: routes.some(r => r.strictJson && r.method === upperMethod && r.regex.test(pathname)),
         keepPluginInstallSource: upperMethod === pluginInstallRoute?.method && pluginInstallRoute.regex.test(pathname)
       };
     } catch {
@@ -825,17 +827,20 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
     }
   }
 
-  function sanitizeParsedJson(val) {
+  function sanitizeParsedJson(val, strict = false) {
     if (!val || typeof val !== "object") return val;
     if (Array.isArray(val)) {
-      const arr = val.map(sanitizeParsedJson);
+      const arr = val.map(item => sanitizeParsedJson(item, strict));
       return copyJsonNumberLiteralMetadata(val, arr);
     }
     const out = {};
     copyJsonNumberLiteralMetadata(val, out);
     for (const [k, v] of Object.entries(val)) {
-      if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
-      out[k] = sanitizeParsedJson(v);
+      if (k === "__proto__" || k === "constructor" || k === "prototype") {
+        if (strict) throw new SyntaxError("请求字段无效");
+        continue;
+      }
+      out[k] = sanitizeParsedJson(v, strict);
     }
     return out;
   }
@@ -860,7 +865,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
     return http.createServer(async (req, res) => {
       try {
         const chunks = [];
-        const { maxBodyBytes, keepPluginInstallSource } = httpBodyPolicyForRequest(req.method, req.url);
+        const { maxBodyBytes, keepPluginInstallSource, strictJson } = httpBodyPolicyForRequest(req.method, req.url);
         let totalBytes = 0;
         let bodyTooLarge = false;
         // destroyOnReturn:false is load-bearing: breaking the default request
@@ -886,7 +891,9 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         let bodyParseError = null;
         if (!keepPluginInstallSource && rawBody && rawBody.trim().length > 0) {
           try {
-            parsedBody = sanitizeParsedJson(parseJsonWithNumberLiterals(rawBody));
+            // 由领域路由显式选择，防止重复字段改变已核对的命令或版本。
+            const parsed = parseJsonWithNumberLiterals(rawBody, { rejectDuplicateKeys: strictJson });
+            parsedBody = sanitizeParsedJson(parsed, strictJson);
           } catch (err) {
             bodyParseError = err;
           }

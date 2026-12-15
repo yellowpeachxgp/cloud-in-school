@@ -76,6 +76,22 @@ permissions:
     scope: user_school_scope
     description: Run privacy-minimizing intersection queries and read per-member AVAILABLE/BUSY/UNKNOWN states inside an active group; raw busy blocks are not exposed by query results.
     default_granted: true
+  - id: group.shifts.read
+    scope: user_school_scope
+    description: 同校有效成员读取本人周表和当日必要名单，部长按当班范围读取。
+    default_granted: false
+  - id: group.shifts.manage
+    scope: user_school_scope
+    description: 仅社团群主和群管理员管理服务社规则和任期。
+    default_granted: false
+  - id: group.shifts.write
+    scope: user_school_scope
+    description: 按本人、指定当班部长、群管理员分级处理报名、申请、考勤和周结。
+    default_granted: false
+  - id: group.shifts.export
+    scope: user_school_scope
+    description: 社团群主和群管理员导出封账后的最小统计。
+    default_granted: false
   - id: group.poll.create
     scope: user_school_scope
     description: Create deadline-bound time polls as an active group member in the same school scope.

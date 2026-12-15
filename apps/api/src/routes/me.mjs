@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { buildRefundEventKey } from "../../../../packages/finance/src/index.mjs";
 import { route } from "./route-table.mjs";
 import { revokeAllUserSessionsInStore } from "../../../../packages/identity/src/index.mjs";
+import { exportMyShifts, purgeShifts, shiftMembershipIds } from "../../../../packages/shifts/src/storage.mjs";
 import { CommunityService } from "../../../../packages/community/src/index.mjs";
 import { AvailabilityService } from "../../../../packages/availability/src/index.mjs";
 import { PlaceStatusService } from "../../../../packages/place-status/src/index.mjs";
@@ -491,6 +492,7 @@ export function createMeRoutes(ctx) {
       moments_books: momentsBooks,
       moments_anti_lost_tags: momentsTags,
       ...communityExport,
+      service_shifts: exportMyShifts(store, auth.cloudUserId),
       ...availabilityExport,
       ...placeStatusExport,
       ...ledgerExport,
@@ -522,7 +524,9 @@ export function createMeRoutes(ctx) {
       // Availability erasure must run before membership rows are removed: its
       // busy blocks and votes are keyed by membership-period IDs.
       const availabilityPurged = stagingAvailability.purgeUserAvailabilityData?.(auth.cloudUserId, nowMs) || null;
+      const shiftIds = shiftMembershipIds(staging, auth.cloudUserId);
       const communityPurged = stagingCommunity.purgeUserCommunityData?.(auth.cloudUserId, nowMs) || null;
+      const shiftsPurged = purgeShifts(staging, shiftIds, nowMs);
       // Ledger erasure runs after community group/member deletion so groups whose
       // final member was erased cascade exactly like SQL 0007 ON DELETE CASCADE;
       // surviving group rows keep pseudonymous membership-period audit refs.
@@ -540,7 +544,7 @@ export function createMeRoutes(ctx) {
       });
       const user = staging.users.get(auth.cloudUserId);
       if (user) user.status = "DELETED";
-      return { cascade, momentsPurged, availabilityPurged, communityPurged, ledgerPurged, pluginPurged, placeStatusPurged, syncPurged, contentPackPurged };
+      return { cascade, momentsPurged, availabilityPurged, communityPurged, shiftsPurged, ledgerPurged, pluginPurged, placeStatusPurged, syncPurged, contentPackPurged };
     });
     return {
       status: 202,
@@ -552,6 +556,7 @@ export function createMeRoutes(ctx) {
         moments_purged: outcome.momentsPurged,
         availability_purged: outcome.availabilityPurged,
         community_purged: outcome.communityPurged,
+        shifts_purged: outcome.shiftsPurged,
         ledger_purged: outcome.ledgerPurged,
         plugin_purged: outcome.pluginPurged,
         place_status_purged: outcome.placeStatusPurged,

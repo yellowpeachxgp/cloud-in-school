@@ -9,7 +9,7 @@ const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const domains = ["users", "schoolBindings", "reservationPlans", "reservationJobs", "scheduleEvents",
   "reservationOrders", "financeOperations", "refundRequests", "syncDevices", "syncBlobs",
   "reservationAttempts", "consents", "encryptedCredentials", "idempotencyRecords", "notifications", "schoolReservations",
-  "contentPackSubmissions", "contentPackVersions"];
+  "contentPackSubmissions", "contentPackVersions", "shiftOrganizations"];
 
 // 演练只允许下面的显式严格提交。构造过程即使抛错，也不能遗留能重新创建目录的回调。
 class RehearsalStore extends CloudDatabaseStore {
@@ -50,7 +50,9 @@ export function rehearseRestore(source, scratch) {
   };
   ensureStable();
   const bytes = readFile(source);
-  const raw = JSON.parse(bytes);
+  // 旧版快照尚无排班字段。仅给对照基线补空数组，首轮仍用原始字节加载，
+  // 显式空值或错误类型不能视为缺失，两次刷盘后的副本都必须写出排班数组。
+  const raw = { shiftOrganizations: [], ...JSON.parse(bytes) };
   const root = fs.mkdtempSync(path.join(scratch, "cis-restore-"));
   try {
     const target = path.join(root, "snapshot.json");
@@ -91,7 +93,9 @@ export function rehearseRestore(source, scratch) {
       verifyReferences(store);
       const restored = JSON.parse(readFile(target));
       for (const key of domains) {
-        if (!isDeepStrictEqual(new Map(raw[key]), new Map(restored[key]))) {
+        // 空领域也必须保留字段。排班按群比较完整内容，群内报名次序、版本、审计及幂等回执均不可漂移。
+        if (!Array.isArray(restored[key]) || restored[key].length !== counts[key] ||
+            !isDeepStrictEqual(new Map(raw[key]), new Map(restored[key]))) {
           throw new Error("领域内容不一致，需核实恢复或迁移产生的变化");
         }
       }

@@ -1,5 +1,6 @@
 import { publicCampusContent, writeCampusContent } from "./campus-content.mjs";
 import fs from "node:fs";
+import { cleanShiftHistory, endUnboundShiftTerms, validateShiftSnapshot } from "../../shifts/src/storage.mjs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -581,7 +582,7 @@ const DATA_DELETE_MAP_FIELDS = Object.freeze([
   "parcelSyncJobs", "installedPlugins", "pluginPublishers", "pluginVersions",
   "pluginInstallations", "pluginPermissionGrants", "pluginStorageEntries",
   "pluginCacheEntries", "pluginRuntimeStates", "campusContent", "groups", "groupMembers",
-  "groupInvites", "availabilityShares", "busyBlocks", "meetingPolls", "pollOptions",
+  "groupInvites", "shiftOrganizations", "availabilityShares", "busyBlocks", "meetingPolls", "pollOptions",
   "pollVotes", "confirmedGroupEvents", "ledgerEntries", "ledgerBalanceRevisions", "settlements",
   "dutyRotas", "dutyTasks", "dutySwaps", "repairTickets", "repairTicketRevisions", "repairReviews",
   "notifications", "priceQuotes", "idempotencyRecords", "campusGraphPlaces", "placeReports",
@@ -916,6 +917,7 @@ export class CloudDatabaseStore {
     // Community Groups (W4-01): school-scoped groups, membership periods, invites
     this.groups = new Map(); // groupId -> group
     this.groupMembers = new Map(); // memberId -> membership-period record
+    this.shiftOrganizations = new Map(); // 按群保存排班、任期、审核与同一提交的回执
     this.groupInvites = new Map(); // inviteId -> invite
 
     // Availability & time polls (W4-02): privacy-minimized blocks and collaboration state
@@ -1269,6 +1271,7 @@ export class CloudDatabaseStore {
       loadMap(this.groups, raw.groups);
       loadMap(this.groupMembers, raw.groupMembers);
       loadMap(this.groupInvites, raw.groupInvites);
+      loadMap(this.shiftOrganizations, raw.shiftOrganizations);
       loadMap(this.availabilityShares, raw.availabilityShares);
       loadMap(this.busyBlocks, raw.busyBlocks);
       loadMap(this.meetingPolls, raw.meetingPolls);
@@ -2088,6 +2091,7 @@ export class CloudDatabaseStore {
     }
 
     const members = new Map(raw.groupMembers || []);
+    validateShiftSnapshot(raw.shiftOrganizations, groups, members);
     const shares = new Map(raw.availabilityShares || []);
     const polls = new Map(raw.meetingPolls || []);
     const options = new Map(raw.pollOptions || []);
@@ -2738,6 +2742,7 @@ export class CloudDatabaseStore {
         groups: Array.from(source.groups.entries()),
         groupMembers: Array.from(source.groupMembers.entries()),
         groupInvites: Array.from(source.groupInvites.entries()),
+        shiftOrganizations: Array.from(source.shiftOrganizations.entries()),
         availabilityShares: Array.from(source.availabilityShares.entries()),
         busyBlocks: Array.from(source.busyBlocks.entries()),
         meetingPolls: Array.from(source.meetingPolls.entries()),
@@ -3229,7 +3234,7 @@ export class CloudDatabaseStore {
 
   migrateAndRecoverState(nowMs = Date.now()) {
     const ts = new Date(nowMs).toISOString();
-    let mutated = false;
+    let mutated = cleanShiftHistory(this.shiftOrganizations);
 
     // 1. Recover in-flight attempts that crashed in DISPATCH_INTENT / DISPATCHED -> RESULT_UNKNOWN (never blind-retry!)
     for (const att of this.reservationAttempts.values()) {
@@ -3869,14 +3874,22 @@ export class CloudDatabaseStore {
       user._lastRevocationSeq = Number(user._lastRevocationSeq || 0) + 1;
     }
 
+    const revokedSchools = new Set();
     for (const b of this.schoolBindings.values()) {
       if (b.cloud_user_id === cloudUserId && !b.revoked_at) {
+        if (b.status === "DELEGATED_ACTIVE") revokedSchools.add(b.school_id);
         b.revoked_at = ts;
         b.status = "REVOKED";
         if (b.credential_ref && this.encryptedCredentials.has(b.credential_ref)) {
           this.encryptedCredentials.get(b.credential_ref).revoked_at = ts;
         }
       }
+    }
+
+    // 在全部绑定变更后逐校处理，值班任期和候补变更与本次撤权一起提交。
+    // 删号由同一隔离快照中的 purgeShifts 清除成员并补位，避免重复推进版本。
+    if (reason !== "USER_DATA_DELETE") {
+      for (const schoolId of revokedSchools) endUnboundShiftTerms(this, cloudUserId, schoolId, nowMs);
     }
 
     const hasIndependentE2eeScope = (consent) => Boolean(
@@ -4097,6 +4110,7 @@ export class CloudDatabaseStore {
     const ts = new Date(nowMs).toISOString();
     const targetStudentNo = String(binding.student_no || "").trim();
     const affectedBindingIds = new Set([bindingId]);
+    let revokedActiveBinding = false;
 
     for (const b of this.schoolBindings.values()) {
       if (
@@ -4107,6 +4121,7 @@ export class CloudDatabaseStore {
       ) {
         affectedBindingIds.add(b.id);
         if (!b.revoked_at) {
+          if (b.status === "DELEGATED_ACTIVE") revokedActiveBinding = true;
           b.revoked_at = ts;
           b.status = "REVOKED";
         }
@@ -4158,6 +4173,8 @@ export class CloudDatabaseStore {
         ev.actual_at = ts;
       }
     }
+
+    if (revokedActiveBinding) endUnboundShiftTerms(this, cloudUserId, binding.school_id, nowMs);
 
     this.recordAudit({
       actor_kind: "USER",

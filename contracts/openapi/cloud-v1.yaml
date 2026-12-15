@@ -6249,6 +6249,216 @@ paths:
               example: '<!doctype html><html lang="zh-CN"><title>防丢码认领 · HAUT-TAG-ABSENT</title><h1>未登记或已停用的防丢标签</h1></html>'
         '503':
           $ref: '#/components/responses/MomentsUnavailable'
+  /api/v1/groups/{groupId}/shifts:
+    get:
+      operationId: getGroupShifts
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
+      x-dis-permissions: [group.shifts.read]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CAMPUS_BINDING_REQUIRED, SCHOOL_SCOPE_MISMATCH, GROUP_NOT_FOUND, GROUP_PERMISSION_DENIED, NOT_FOUND, CONFLICT, STORAGE_COMMIT_UNKNOWN]
+      tags: [shifts]
+      security:
+        - bearerAuth: []
+      summary: 读取组织规则、本人任期及可见周次。群主管理员可在配置前读取默认值和全部任期。
+      description: |
+        仅限同校有效社团群成员。周一日期与钟点按北京时间解释。角色、请求体、状态机、最小可见字段和重试边界见 contracts/shifts.md。
+      parameters:
+        - $ref: '#/components/parameters/GroupIdParam'
+      responses:
+        '200':
+          description: 按当前有效权限裁剪的结果。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShiftOrganizationEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: manageGroupShifts
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
+      x-dis-permissions: [group.shifts.manage]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CAMPUS_BINDING_REQUIRED, SCHOOL_SCOPE_MISMATCH, GROUP_NOT_FOUND, GROUP_PERMISSION_DENIED, NOT_FOUND, CONFLICT, STORAGE_COMMIT_UNKNOWN, REQUEST_DUPLICATE, STORAGE_PERSISTENCE_FAILED]
+      x-dis-idempotency: required
+      tags: [shifts]
+      security:
+        - bearerAuth: []
+      summary: 群主或群管理员配置规则、登记或结束成员任期。首次 CONFIGURE 版本为零，省略 rules 使用默认规则。
+      description: |
+        仅限同校有效社团群成员。周一日期与钟点按北京时间解释。角色、请求体、状态机、最小可见字段和重试边界见 contracts/shifts.md。
+      parameters:
+        - $ref: '#/components/parameters/GroupIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShiftAdminCommand'
+      responses:
+        '200':
+          description: 返回操作回执，原键重放只返回原回执，最新状态需另行读取。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShiftReceiptEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/groups/{groupId}/shifts/{weekStart}:
+    get:
+      operationId: getGroupShiftWeek
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
+      x-dis-permissions: [group.shifts.read]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CAMPUS_BINDING_REQUIRED, SCHOOL_SCOPE_MISMATCH, GROUP_NOT_FOUND, GROUP_PERMISSION_DENIED, NOT_FOUND, CONFLICT, STORAGE_COMMIT_UNKNOWN]
+      tags: [shifts]
+      security:
+        - bearerAuth: []
+      summary: 读取周表、本人冲突、申请、核对及周统计。仅当日当班名单可向成员显示，部长仅见所辖班次，管理员可核查历史。
+      description: |
+        仅限同校有效社团群成员。周一日期与钟点按北京时间解释。角色、请求体、状态机、最小可见字段和重试边界见 contracts/shifts.md。
+      parameters:
+        - $ref: '#/components/parameters/GroupIdParam'
+        - name: weekStart
+          in: path
+          required: true
+          schema:
+            type: string
+            format: date
+          description: 周一的公历日期，格式为 YYYY-MM-DD。
+      responses:
+        '200':
+          description: 按当前有效权限裁剪的结果。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShiftWeekEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: updateGroupShiftWeek
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
+      x-dis-permissions: [group.shifts.write]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CAMPUS_BINDING_REQUIRED, SCHOOL_SCOPE_MISMATCH, GROUP_NOT_FOUND, GROUP_PERMISSION_DENIED, NOT_FOUND, CONFLICT, STORAGE_COMMIT_UNKNOWN, REQUEST_DUPLICATE, STORAGE_PERSISTENCE_FAILED]
+      x-dis-idempotency: required
+      tags: [shifts]
+      security:
+        - bearerAuth: []
+      summary: 发布或停排、报名或候补、申请与审批、本人申报核对、手动考勤及封账更正。按 action 区分严格字段和权限。
+      description: |
+        仅限同校有效社团群成员。周一日期与钟点按北京时间解释。角色、请求体、状态机、最小可见字段和重试边界见 contracts/shifts.md。
+      parameters:
+        - $ref: '#/components/parameters/GroupIdParam'
+        - name: weekStart
+          in: path
+          required: true
+          schema:
+            type: string
+            format: date
+          description: 周一的公历日期，格式为 YYYY-MM-DD。
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShiftWeekCommand'
+      responses:
+        '200':
+          description: 返回操作回执，原键重放只返回原回执，最新状态需另行读取。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShiftReceiptEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/v1/groups/{groupId}/shifts/{weekStart}/export:
+    get:
+      operationId: exportGroupShiftWeek
+      x-dis-status: active
+      x-dis-api-version: v1
+      x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
+      x-dis-permissions: [group.shifts.export]
+      x-dis-error-codes: [BAD_REQUEST, CLOUD_AUTH_REQUIRED, CAMPUS_BINDING_REQUIRED, SCHOOL_SCOPE_MISMATCH, GROUP_NOT_FOUND, GROUP_PERMISSION_DENIED, NOT_FOUND, CONFLICT, STORAGE_COMMIT_UNKNOWN]
+      tags: [shifts]
+      security:
+        - bearerAuth: []
+      summary: 仅群主或群管理员可导出封账周的成员任期标识、汇总和依据编号，不含理由、账号和忙闲。
+      description: |
+        仅限同校有效社团群成员。周一日期与钟点按北京时间解释。角色、请求体、状态机、最小可见字段和重试边界见 contracts/shifts.md。
+      parameters:
+        - $ref: '#/components/parameters/GroupIdParam'
+        - name: weekStart
+          in: path
+          required: true
+          schema:
+            type: string
+            format: date
+          description: 周一的公历日期，格式为 YYYY-MM-DD。
+      responses:
+        '200':
+          description: 按当前有效权限裁剪的结果。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShiftExportEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 components:
   securitySchemes:
     bearerAuth:
@@ -12305,3 +12515,927 @@ components:
           description: Mutation metadata rows in ascending change_sequence order, at most the limit ceiling of 100. Ciphertext bytes are intentionally absent; use downloadSyncBlob for live UPSERT rows.
         meta:
           $ref: '#/components/schemas/SyncChangePageMeta'
+    ShiftRules:
+      type: object
+      additionalProperties: false
+      required: [days, start, end, location, capacity, waitlist_capacity, weekly_limit, credit_absence, credit_leave, credit_substitute]
+      properties:
+        days:
+          type: array
+          items:
+            type: integer
+            minimum: 1
+            maximum: 7
+          minItems: 1
+          maxItems: 7
+          uniqueItems: true
+        start:
+          type: string
+          pattern: '^(?:[01][0-9]|2[0-3]):[03]0$'
+        end:
+          type: string
+          pattern: '^(?:[01][0-9]|2[0-3]):[03]0$'
+        location:
+          type: string
+          minLength: 1
+          maxLength: 80
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 100
+        waitlist_capacity:
+          type: integer
+          minimum: 0
+          maximum: 200
+        weekly_limit:
+          type: integer
+          minimum: 1
+          maximum: 7
+        credit_absence:
+          type: boolean
+        credit_leave:
+          type: boolean
+        credit_substitute:
+          type: boolean
+        credit_exempt:
+          type: boolean
+          default: true
+          description: 豁免是否抵扣周任务。未提供时沿用旧规则，已发布周使用保存的规则。
+    ShiftDefinition:
+      type: object
+      additionalProperties: false
+      required: [day, start, end, location, capacity, waitlist_capacity, leader_id]
+      properties:
+        day:
+          type: integer
+          minimum: 1
+          maximum: 7
+        start:
+          type: string
+          pattern: '^(?:[01][0-9]|2[0-3]):[03]0$'
+        end:
+          type: string
+          pattern: '^(?:[01][0-9]|2[0-3]):[03]0$'
+        location:
+          type: string
+          minLength: 1
+          maxLength: 80
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 100
+        waitlist_capacity:
+          type: integer
+          minimum: 0
+          maximum: 200
+        leader_id:
+          type: string
+          format: uuid
+    ShiftTerm:
+      type: object
+      additionalProperties: false
+      required: [member_id, role, valid_from, valid_until, ended]
+      properties:
+        member_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [MEMBER, LEADER]
+        valid_from:
+          type: string
+          format: date
+        valid_until:
+          type: string
+          format: date
+        ended:
+          type: boolean
+    ShiftConfigureInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, reason]
+      properties:
+        action:
+          type: string
+          const: CONFIGURE
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        rules:
+          $ref: '#/components/schemas/ShiftRules'
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftTermInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, member_id, role, valid_from, valid_until, reason]
+      properties:
+        action:
+          type: string
+          const: TERM
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        member_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum: [MEMBER, LEADER]
+        valid_from:
+          type: string
+          format: date
+        valid_until:
+          type: string
+          format: date
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftEndTermInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, member_id, reason]
+      properties:
+        action:
+          type: string
+          const: END_TERM
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        member_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftPublishInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, reason]
+      properties:
+        action:
+          type: string
+          const: PUBLISH
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        leader_id:
+          type: string
+          format: uuid
+        shifts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftDefinition'
+          minItems: 1
+          maxItems: 21
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+      oneOf:
+        - required: [leader_id]
+        - required: [shifts]
+    ShiftAssignInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, shift_id, leader_id, reason]
+      properties:
+        action:
+          type: string
+          const: ASSIGN
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shift_id:
+          type: string
+          format: uuid
+        leader_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftEditInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, shift_id, location, capacity, waitlist_capacity, reason]
+      properties:
+        action:
+          type: string
+          const: EDIT
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        shift_id:
+          type: string
+          format: uuid
+        location:
+          type: string
+          minLength: 1
+          maxLength: 80
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 100
+        waitlist_capacity:
+          type: integer
+          minimum: 0
+          maximum: 200
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftCancelWeekInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, reason]
+      properties:
+        action:
+          type: string
+          const: CANCEL_WEEK
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftJoinInput:
+      type: object
+      additionalProperties: false
+      required: [action, shift_id]
+      properties:
+        action:
+          type: string
+          const: JOIN
+        shift_id:
+          type: string
+          format: uuid
+    ShiftWithdrawInput:
+      type: object
+      additionalProperties: false
+      required: [action, registration_id, reason]
+      properties:
+        action:
+          type: string
+          const: WITHDRAW
+        registration_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftLeaveInput:
+      type: object
+      additionalProperties: false
+      required: [action, registration_id, reason]
+      properties:
+        action:
+          type: string
+          const: LEAVE
+        registration_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftSwapInput:
+      type: object
+      additionalProperties: false
+      required: [action, registration_id, partner_id, target_shift_id, reason]
+      properties:
+        action:
+          type: string
+          const: SWAP
+        registration_id:
+          type: string
+          format: uuid
+        partner_id:
+          type: string
+          format: uuid
+        target_shift_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftSubstituteInput:
+      type: object
+      additionalProperties: false
+      required: [action, registration_id, partner_id, reason]
+      properties:
+        action:
+          type: string
+          const: SUBSTITUTE
+        registration_id:
+          type: string
+          format: uuid
+        partner_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftRespondInput:
+      type: object
+      additionalProperties: false
+      required: [action, request_id, accept, reason]
+      properties:
+        action:
+          type: string
+          const: RESPOND
+        request_id:
+          type: string
+          format: uuid
+        accept:
+          type: boolean
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftWithdrawRequestInput:
+      type: object
+      additionalProperties: false
+      required: [action, request_id, reason]
+      properties:
+        action:
+          type: string
+          const: WITHDRAW_REQUEST
+        request_id:
+          type: string
+          format: uuid
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftReviewInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, request_id, shift_id, approve, reason]
+      properties:
+        action:
+          type: string
+          const: REVIEW
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        request_id:
+          type: string
+          format: uuid
+        shift_id:
+          type: string
+          format: uuid
+        approve:
+          type: boolean
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftReportInput:
+      type: object
+      additionalProperties: false
+      required: [action, registration_id, claim, reason]
+      properties:
+        action:
+          type: string
+          const: REPORT
+        registration_id:
+          type: string
+          format: uuid
+        claim:
+          type: string
+          enum: [PRESENT, LATE, ABSENT]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftAttendanceInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, registration_id, mark, reason]
+      properties:
+        action:
+          type: string
+          const: ATTENDANCE
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        registration_id:
+          type: string
+          format: uuid
+        mark:
+          type: string
+          enum: [PRESENT, LATE, LEAVE, ABSENT, EXEMPT, PENDING]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftVerifyInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, registration_id, agree, reason]
+      properties:
+        action:
+          type: string
+          const: VERIFY
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        registration_id:
+          type: string
+          format: uuid
+        agree:
+          type: boolean
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftCloseInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, reason]
+      properties:
+        action:
+          type: string
+          const: CLOSE
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftCorrectInput:
+      type: object
+      additionalProperties: false
+      required: [action, expected_version, registration_id, mark, reason]
+      properties:
+        action:
+          type: string
+          const: CORRECT
+        expected_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        registration_id:
+          type: string
+          format: uuid
+        mark:
+          type: string
+          enum: [PRESENT, LATE, LEAVE, ABSENT, EXEMPT, PENDING]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+    ShiftAdminCommand:
+      oneOf:
+        - $ref: '#/components/schemas/ShiftConfigureInput'
+        - $ref: '#/components/schemas/ShiftTermInput'
+        - $ref: '#/components/schemas/ShiftEndTermInput'
+    ShiftWeekCommand:
+      oneOf:
+        - $ref: '#/components/schemas/ShiftPublishInput'
+        - $ref: '#/components/schemas/ShiftAssignInput'
+        - $ref: '#/components/schemas/ShiftEditInput'
+        - $ref: '#/components/schemas/ShiftCancelWeekInput'
+        - $ref: '#/components/schemas/ShiftJoinInput'
+        - $ref: '#/components/schemas/ShiftWithdrawInput'
+        - $ref: '#/components/schemas/ShiftLeaveInput'
+        - $ref: '#/components/schemas/ShiftSwapInput'
+        - $ref: '#/components/schemas/ShiftSubstituteInput'
+        - $ref: '#/components/schemas/ShiftRespondInput'
+        - $ref: '#/components/schemas/ShiftWithdrawRequestInput'
+        - $ref: '#/components/schemas/ShiftReviewInput'
+        - $ref: '#/components/schemas/ShiftReportInput'
+        - $ref: '#/components/schemas/ShiftAttendanceInput'
+        - $ref: '#/components/schemas/ShiftVerifyInput'
+        - $ref: '#/components/schemas/ShiftCloseInput'
+        - $ref: '#/components/schemas/ShiftCorrectInput'
+    ShiftWeekSummary:
+      type: object
+      additionalProperties: false
+      required: [week_start, status, version]
+      properties:
+        week_start:
+          type: string
+          format: date
+        status:
+          type: string
+          enum: [OPEN, CANCELLED, CLOSED]
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+    ShiftOrganization:
+      type: object
+      additionalProperties: false
+      required: [group_id, version, school_id, my_member_id, manager, rule_version, rules, terms, weeks]
+      properties:
+        group_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        school_id:
+          type: string
+        my_member_id:
+          type: string
+          format: uuid
+        manager:
+          type: boolean
+        rule_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        rules:
+          $ref: '#/components/schemas/ShiftRules'
+        terms:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftTerm'
+        weeks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftWeekSummary'
+    ShiftRecord:
+      type: object
+      additionalProperties: false
+      required: [registration_id, shift_id, member_id, status, substitute, mark]
+      properties:
+        registration_id:
+          type: string
+          format: uuid
+        shift_id:
+          type: string
+          format: uuid
+        member_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [ENROLLED, WAITLISTED, WITHDRAWN, ON_LEAVE, REPLACED, CANCELLED, DEPARTED]
+        substitute:
+          type: boolean
+        mark:
+          type: string
+          enum: [PRESENT, LATE, LEAVE, ABSENT, EXEMPT, PENDING]
+        report:
+          type: string
+        verification:
+          type: string
+          enum: [AGREED, DISPUTED]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        report_reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        verification_reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        position:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+    ShiftSlot:
+      type: object
+      additionalProperties: false
+      required: [shift_id, day, start, end, location, capacity, waitlist_capacity, enrolled, waiting, conflicts, can_manage]
+      properties:
+        shift_id:
+          type: string
+          format: uuid
+        day:
+          type: integer
+          minimum: 1
+          maximum: 7
+        start:
+          type: string
+          pattern: '^(?:[01][0-9]|2[0-3]):[03]0$'
+        end:
+          type: string
+          pattern: '^(?:[01][0-9]|2[0-3]):[03]0$'
+        location:
+          type: string
+          minLength: 1
+          maxLength: 80
+        capacity:
+          type: integer
+          minimum: 1
+          maximum: 100
+        waitlist_capacity:
+          type: integer
+          minimum: 0
+          maximum: 200
+        leader_id:
+          type: string
+          format: uuid
+        enrolled:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        waiting:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        conflicts:
+          type: array
+          items:
+            type: string
+            enum: [BUSY, NOT_SHARED, OVERLAP, LIMIT, OUTSIDE_TERM]
+        can_manage:
+          type: boolean
+        today:
+          type: array
+          items:
+            type: string
+            format: uuid
+    ShiftRequest:
+      type: object
+      additionalProperties: false
+      required: [request_id, registration_id, shift_id, member_id, kind, status, approved_shifts]
+      properties:
+        request_id:
+          type: string
+          format: uuid
+        registration_id:
+          type: string
+          format: uuid
+        shift_id:
+          type: string
+          format: uuid
+        member_id:
+          type: string
+          format: uuid
+        kind:
+          type: string
+          enum: [LEAVE, SWAP, SUBSTITUTE]
+        status:
+          type: string
+          enum: [OFFERED, PENDING, APPROVED, REJECTED, WITHDRAWN, VOID]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        partner_id:
+          type: string
+          format: uuid
+        target_shift_id:
+          type: string
+          format: uuid
+        approved_shifts:
+          type: array
+          items:
+            type: string
+            format: uuid
+    ShiftTotals:
+      type: object
+      additionalProperties: false
+      required: [member_id, expected, present, late, leave, absent, pending, exempt, credited, records]
+      properties:
+        member_id:
+          type: string
+          format: uuid
+        expected:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        present:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        late:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        leave:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        absent:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        pending:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        exempt:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        credited:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        records:
+          type: array
+          items:
+            type: string
+            format: uuid
+    ShiftAudit:
+      type: object
+      additionalProperties: false
+      required: [at, action, resource_id, before, after]
+      properties:
+        actor_id:
+          type: string
+          format: uuid
+        at:
+          type: string
+          format: date-time
+        action:
+          type: string
+        resource_id:
+          type: string
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 200
+        before:
+          type: object
+        after:
+          type: object
+    ShiftWeek:
+      type: object
+      additionalProperties: false
+      required: [group_id, version, week_start, my_member_id, manager, rule_version, rules, status, shifts, registrations, requests, statistics, history]
+      properties:
+        group_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        week_start:
+          type: string
+          format: date
+        my_member_id:
+          type: string
+          format: uuid
+        manager:
+          type: boolean
+        rule_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        rules:
+          $ref: '#/components/schemas/ShiftRules'
+        status:
+          type: string
+          enum: [OPEN, CANCELLED, CLOSED]
+        shifts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftSlot'
+        registrations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftRecord'
+        requests:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftRequest'
+        statistics:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftTotals'
+        history:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftAudit'
+    ShiftReceipt:
+      type: object
+      additionalProperties: false
+      required: [group_id, version, action, resource_id, status]
+      properties:
+        group_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        action:
+          type: string
+          enum: [CONFIGURE, TERM, END_TERM, PUBLISH, ASSIGN, EDIT, CANCEL_WEEK, JOIN, WITHDRAW, LEAVE, SWAP, SUBSTITUTE, RESPOND, WITHDRAW_REQUEST, REVIEW, REPORT, ATTENDANCE, VERIFY, CLOSE, CORRECT]
+        resource_id:
+          type: string
+        week_start:
+          type: string
+          format: date
+        status:
+          type: string
+    ShiftExport:
+      type: object
+      additionalProperties: false
+      required: [group_id, version, week_start, rule_version, statistics]
+      properties:
+        group_id:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        week_start:
+          type: string
+          format: date
+        rule_version:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+        statistics:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShiftTotals'
+    ShiftOrganizationEnvelope:
+      type: object
+      additionalProperties: false
+      required: [ok, code, request_id, data, meta]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        code:
+          type: string
+        request_id:
+          type: string
+        data:
+          $ref: '#/components/schemas/ShiftOrganization'
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+    ShiftReceiptEnvelope:
+      type: object
+      additionalProperties: false
+      required: [ok, code, request_id, data, meta]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        code:
+          type: string
+        request_id:
+          type: string
+        data:
+          $ref: '#/components/schemas/ShiftReceipt'
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+    ShiftWeekEnvelope:
+      type: object
+      additionalProperties: false
+      required: [ok, code, request_id, data, meta]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        code:
+          type: string
+        request_id:
+          type: string
+        data:
+          $ref: '#/components/schemas/ShiftWeek'
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
+    ShiftExportEnvelope:
+      type: object
+      additionalProperties: false
+      required: [ok, code, request_id, data, meta]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        code:
+          type: string
+        request_id:
+          type: string
+        data:
+          $ref: '#/components/schemas/ShiftExport'
+        meta:
+          $ref: '#/components/schemas/ResponseMeta'
