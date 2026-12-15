@@ -94,6 +94,13 @@ export function purgeShifts(store, ids, now) {
     for (const r of org.receipts) {
       if (erased.has(r.data.resource_id)) r.data.resource_id = "erased";
     }
+    // 保留其他成员的任期依据，去除已擦除管理人的标识与说明。
+    for (const event of org.history) {
+      if (["TERM", "END_TERM"].includes(event.action) && erased.has(event.actor_id)) {
+        delete event.actor_id;
+        delete event.reason;
+      }
+    }
     org.history = org.history.filter(keepEvent);
     org.version++;
     removed += erased.size;

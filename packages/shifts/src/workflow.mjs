@@ -202,8 +202,7 @@ function updateWeek(ctx, week, body) {
         invalidate(ctx, week, row);
       }
     }
-    week.roster = [...new Set([...participants(ctx, week), ...week.registrations
-      .filter(r => ["ENROLLED", "ON_LEAVE"].includes(r.status)).map(r => r.member_id)])];
+    week.roster = participants(ctx, week);
     audit(ctx, week, action, week.week_start, { status: "OPEN" }, { status: week.status });
     return [week.week_start, week.status];
   }

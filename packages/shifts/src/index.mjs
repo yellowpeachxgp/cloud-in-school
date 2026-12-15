@@ -60,7 +60,7 @@ function weekView(ctx, week, exporting) {
   const { week_start, version, rule_version, status, rules } = week;
   if (exporting && !manager) denied();
   if (exporting && status !== "CLOSED") conflict("仅可导出已封账的周统计");
-  const people = week.roster ?? [...new Set([...participants(ctx, week), ...week.registrations.map(r => r.member_id)])];
+  const people = participants(ctx, week);
   const statistics = people.filter(id => manager || id === actor).map(id => stats(week, id));
   const base = { group_id: org.group_id, week_start, version, rule_version, statistics };
   if (exporting) return base;

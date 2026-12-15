@@ -170,9 +170,37 @@ export function reconcile(ctx, week, { advanceVersion = true } = {}) {
   if (advanceVersion && start !== week.history.length) week.version++;
 }
 
+// 已开班的应到义务按开班时有效的任期计算，不能用结账时的任期覆盖。
+// 从现有任期变更记录倒推，旧版尚未封账的周也能核对。已擦除成员不得重新进入名单。
 export function participants(ctx, week) {
-  return ctx.org.terms.filter(t => week.shifts.some(slot => eligible(ctx, t.member_id, shiftDate(week, slot))))
-    .map(t => t.member_id);
+  if (week.roster) return week.roster;
+  const people = new Set();
+  const terms = new Map(ctx.org.terms.map(t => [t.member_id, t]));
+  const changes = ctx.org.history.filter(e => ["TERM", "END_TERM"].includes(e.action) && terms.has(e.resource_id));
+  for (const slot of week.shifts) {
+    const day = shiftDate(week, slot);
+    const start = clock(week, slot);
+    if (start > ctx.now) {
+      for (const [id, term] of terms) {
+        if (ctx.members.has(id) && !term.ended && term.valid_from <= day && day <= term.valid_until) people.add(id);
+      }
+      continue;
+    }
+    const atStart = new Map(terms);
+    for (let i = changes.length - 1; i >= 0; i--) {
+      const event = changes[i];
+      if (Date.parse(event.at) <= start) continue;
+      if (event.before.member_id === event.resource_id) atStart.set(event.resource_id, event.before);
+      else atStart.delete(event.resource_id);
+    }
+    for (const [id, term] of atStart) {
+      if (!term.ended && term.valid_from <= day && day <= term.valid_until) people.add(id);
+    }
+  }
+  for (const row of week.registrations) {
+    if (["ENROLLED", "ON_LEAVE"].includes(row.status)) people.add(row.member_id);
+  }
+  return [...people].sort();
 }
 
 export function stats(week, id) {

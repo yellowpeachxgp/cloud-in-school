@@ -506,3 +506,36 @@ test("J23 过期申请连续跨时刻读取不产生审计，周结沿用已提�
   assert.equal(closed.history.filter(e => e.action === "VOID" && e.resource_id === request.resource_id).length, 1);
   assert.equal(closed.history.filter(e => e.action === "CLOSE").length, 1);
 });
+
+test("J23 未封账上周按开班时任期保留未报名应到，续任和追溯登记不改写上周", async t => {
+  const f = await fixture(t, true);
+  const { a, b, c, owner, mutate, get, call } = f;
+  await mutate(owner, null, { action: "END_TERM", member_id: b.member });
+  await f.publish();
+  f.advance("2026-12-21T10:00:00");
+  const before = (await get(owner, first)).statistics;
+  const owed = before.find(row => row.member_id === a.member);
+  assert.equal(owed.expected, 1);
+  assert.equal(owed.pending, 1);
+  assert.deepEqual(owed.records, []);
+  assert.ok(!before.some(row => row.member_id === b.member));
+  for (const [person, from] of [[a, second], [b, first]]) {
+    await mutate(owner, null, { action: "TERM", member_id: person.member,
+      role: "MEMBER", valid_from: from, valid_until: "2027-02-28" });
+  }
+  await mutate(owner, null, { action: "END_TERM", member_id: c.member });
+  f.restart();
+  assert.deepEqual((await get(owner, first)).statistics, before);
+  assert.deepEqual((await get(a, first)).statistics, [owed]);
+  assert.equal((await call(c, "GET", f.root + "/" + first)).status, 403);
+  await mutate(owner, first, { action: "CLOSE" });
+  const next = await f.publish(second);
+  assert.ok(next.statistics.some(r => r.member_id === b.member));
+  assert.ok(!next.statistics.some(r => r.member_id === c.member));
+  f.restart();
+  const report = data(await call(owner, "GET", f.root + "/" + first + "/export"));
+  assert.deepEqual(report.statistics, before);
+  data(await call(a, "POST", "/api/v1/me/data-delete"), 202);
+  assert.ok(!(await get(owner, first)).statistics.some(row => row.member_id === a.member));
+  assert.ok(!(await get(owner, second)).statistics.some(row => row.member_id === a.member));
+});
