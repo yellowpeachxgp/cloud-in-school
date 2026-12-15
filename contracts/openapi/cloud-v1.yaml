@@ -4898,6 +4898,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: STORAGE_PERSISTENCE_FAILED 表示本次未提交，STORAGE_COMMIT_UNKNOWN 表示持久性待核实。保留原申请和事件键，恢复后先回读，禁止另建申请重复退款。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/refund-requests:
     get:
       operationId: listRefundRequests
@@ -4939,6 +4945,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: STORAGE_PERSISTENCE_FAILED 表示本次未提交，STORAGE_COMMIT_UNKNOWN 表示持久性待核实。保留原申请和事件键，恢复后先回读，禁止另建申请重复退款。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/refund-requests/{requestId}/execute:
     post:
       operationId: executeRefundRequest
@@ -4960,10 +4972,22 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RefundExecutionEnvelope'
+        '202':
+          description: PAYMENT_RECONCILING，ok 为 false。资金结果仍待对账，仅允许按原申请的事件键核实。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: STORAGE_PERSISTENCE_FAILED 表示本次未提交，STORAGE_COMMIT_UNKNOWN 表示持久性待核实。保留原申请和事件键，恢复后先回读，禁止另建申请重复退款。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/credential-integrity:
     get:
       operationId: auditCredentialIntegrity
