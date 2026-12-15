@@ -13,7 +13,8 @@ import {
   parseOpenApiOperations,
   partitionByStatus
 } from "../tools/contract-ci/contract-utils.mjs";
-import { CONSOLE_UI_VERSION, CONSOLE_VIEWS, renderConsoleHtml } from "../apps/console/src/main.mjs";
+import { CONSOLE_UI_VERSION } from "../apps/console/src/main.mjs";
+import { all, consoleFixture, consolePages, navLink, one, visiblePage } from "./helpers/console-page.mjs";
 
 function routeKey(route) {
   return route.method + " " + route.path;
@@ -167,11 +168,57 @@ test("C28：合成标签的公开认领页维持 HTML 状态及隐私投影", as
   assert.equal(encoded.body.code, "BAD_REQUEST");
 });
 
-test("Contract Parity: Operations Console exposes all 12 mandatory views", () => {
-  assert.equal(CONSOLE_VIEWS.length, 12);
-  const html = renderConsoleHtml();
-  for (const view of CONSOLE_VIEWS) {
-    assert.ok(html.includes(`id="view-${view.id}"`), `Missing console view ${view.id}`);
+test("H05 管理员从首页主导航进入现有后台页面，移除隐藏模板不影响验收", async () => {
+  const { app, admin } = consoleFixture();
+  app.store.reservationOrders.set("h05-paid", {
+    id: "h05-paid", cloud_user_id: admin.user.id, payment_state: "PAID", price_micropeach: 15000
+  });
+  const html = await admin.read("/console");
+  const home = visiblePage(html.replace(/<template\b[^>]*>[\s\S]*?<\/template>/gi, ""));
+  const controls = {
+    overview: ["a", "href", "/console/audit"],
+    jobs: ["input", "id", "jobs-search"],
+    orders: ["button", "data-refund-order", "h05-paid"],
+    audit: ["input", "id", "audit-search"],
+    schools: ["button", "id", "btn-submit-auth-approval"],
+    content: ["button", "id", "btn-save-bulletin"]
+  };
+  for (const id of Object.keys(consolePages)) {
+    const { main } = await admin.open(id, home);
+    one(main, ...controls[id]);
+  }
+});
+
+test("H05 登录页和没有后台权限的业务角色不能用同名占位取得页面验收", async () => {
+  const { app, login } = consoleFixture();
+  const anonymous = visiblePage((await app.inject({ url: "/console" })).rawBody);
+  one(anonymous, "a", "id", "sso-login-btn");
+  assert.equal(all(anonymous, "nav", "class", "sidebar-nav").length, 0);
+  for (const role of ["USER", "OPERATOR", "FINANCE", "SUPPORT"]) {
+    const member = login("h05-" + role, "member", [role]);
+    for (const [url] of Object.values(consolePages)) {
+      const page = visiblePage(await member.read(url));
+      assert.match(page.text, /当前登录账号无管理员权限/, role + " " + url);
+      assert.equal(all(page, "nav", "class", "sidebar-nav").length, 0);
+      assert.equal(all(page, "main", "class", "console-main").length, 0);
+      assert.doesNotMatch(page.text, /h05-admin/);
+    }
+  }
+});
+
+test("H05 移除真实入口后，隐藏模板、隐藏祖先、脚本及其他导航不能补位", async () => {
+  const { admin } = consoleFixture();
+  const html = await admin.read("/console");
+  const original = visiblePage(html);
+  for (const id of Object.keys(consolePages)) {
+    const { href } = navLink(original, id).attrs;
+    const anchor = html.match(new RegExp('<a class="nav-item [^"]*" href="' + href + '">[\\s\\S]*?</a>'))?.[0];
+    assert.ok(anchor, id + " 未定位到待移除的主导航链接");
+    for (const substitute of ["", "<template>" + anchor + "</template>", "<div hidden>" + anchor + "</div>",
+      '<div style="display: none">' + anchor + "</div>", "<script>" + anchor + "</script>"]) {
+      const altered = visiblePage(html.replace(anchor, () => substitute));
+      assert.throws(() => navLink(altered, id), /应有唯一可用元素 a href/, id + " 的入口缺失未被识别");
+    }
   }
 });
 
