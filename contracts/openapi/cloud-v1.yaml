@@ -4347,6 +4347,11 @@ paths:
       responses:
         '201':
           description: Plugin verified and installed
+          headers:
+            ETag:
+              description: 当前个人安装的版本及授权状态标识。全站停用或移除后无个人安装时不返回。
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -4357,6 +4362,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 安装状态尚未确认持久化，需重新读取核实，勿以当前内存状态判断成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/plugins/{pluginId}/lifecycle:
     post:
       operationId: transitionPluginLifecycle
@@ -4365,6 +4376,12 @@ paths:
         - bearerAuth: []
       summary: Enable, disable, revoke a permission, roll back, uninstall, or admin-disable an installed plugin
       parameters:
+        - name: If-Match
+          in: header
+          required: false
+          description: ENABLE 必须提交最新安装响应的 ETag。确认前展示对应版本及权限；其他个人操作提供时同样核对，禁止跨账号或跨学校复用。
+          schema:
+            type: string
         - name: pluginId
           in: path
           required: true
@@ -4379,6 +4396,11 @@ paths:
       responses:
         '200':
           description: Plugin lifecycle transitioned
+          headers:
+            ETag:
+              description: 当前个人安装的版本及授权状态标识。全站停用或移除后无个人安装时不返回。
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -4389,6 +4411,24 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '412':
+          description: 安装记录已变化，重新读取后请本人复核版本和权限。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '428':
+          description: 恢复或确认权限缺少 If-Match，禁止直接重试。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 安装状态尚未确认持久化，需重新读取核实，勿以当前内存状态判断成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/plugins/{pluginId}/commands/{commandId}/invoke:
     post:
       operationId: invokePluginCommand
