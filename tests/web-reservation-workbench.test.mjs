@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { renderConsoleHtml } from "../apps/console/src/main.mjs";
 import { DeterministicMockSchoolBackend } from "../apps/mock-school/src/main.mjs";
+import { SnapshotFs } from "./helpers/snapshot-fs.mjs";
 
 const nowMs = Date.parse("2026-12-15T10:00:00+08:00");
 const price = 15_001;
@@ -94,10 +95,10 @@ function workbench({ storage = receiptStorage(), context = common, now = nowMs, 
   return { html, get, click, select, calls, actions, stops, feedback: () => get("plan-feedback").textContent };
 }
 
-async function reservationFixture(t, readClock = () => nowMs) {
+async function reservationFixture(t, readClock = () => nowMs, storeOptions) {
   t.mock.method(Date, "now", readClock);
   t.mock.method(globalThis, "fetch", async () => { throw new Error("隔离测试禁止外部网络"); });
-  const app = createCampusCloudApp({ requireAdminAccess: false,
+  const app = createCampusCloudApp({ requireAdminAccess: false, storeOptions,
     schoolProviderOptions: { mockBackend: new DeterministicMockSchoolBackend(), clockNow: readClock },
     financeBridgeOptions: { realDebitsEnabled: false, allowSandboxFallback: true } });
   app.schoolProvider.prewarmJobTargetSeats = async () => null;
@@ -414,7 +415,7 @@ test("C02 退座读取嵌套回执，人工处理、待核实与学校确认退�
   const job = { id: "job", state: "CONFIRMED", external_booking_id: "school-ref" };
   for (const [state, outcome, label, message] of [
     ["DELEGATION_STOPPED_SCHOOL_CONFIRMED", "MANUAL_ACTION_REQUIRED", "退座需人工处理", "请持预约号在学校端自行处理"],
-    ["CANCEL_RESULT_UNKNOWN", "CANCEL_RESULT_UNKNOWN", "退座结果待核实", "学校查询超时，请核实原预约"],
+    ["CANCEL_RESULT_UNKNOWN", "CANCEL_RESULT_UNKNOWN", "退座结果待核实", "学校已退座，座位已释放"],
     ["SCHOOL_CANCELLED", "SCHOOL_CANCELLED", "学校已退座", "该预约号已经核实释放"]
   ]) {
     const updated = { ...job, state, school_cancellation_state: outcome };
@@ -427,7 +428,12 @@ test("C02 退座读取嵌套回执，人工处理、待核实与学校确认退�
     await Promise.all([button.events.click(), button.events.click()]);
     assert.equal(w.calls.filter(r => r.url.endsWith("/cancel-seat")).length, 1);
     assert.equal(button.textContent, state === "CANCEL_RESULT_UNKNOWN" ? "只读核实退座结果" : label);
-    assert.ok(w.feedback().includes(message));
+    if (state === "CANCEL_RESULT_UNKNOWN") {
+      assert.match(w.feedback(), /退座结果待核实.*核对原预约/);
+      assert.doesNotMatch(w.feedback(), /已退座|已释放/);
+    } else {
+      assert.ok(w.feedback().includes(message));
+    }
     assert.doesNotMatch(w.feedback(), /过时消息/);
     const records = renderConsoleHtml({ ...common, userJobs: [updated] }).split("<script src=")[0];
     assert.ok(records.includes(label));
@@ -444,7 +450,10 @@ test("C02 退座未知及处理中仅允许读取本任务证据，旧确认、�
     { state: "CANCEL_RESULT_UNKNOWN" },
     { state: "CONFIRMED", school_cancellation_state: "CANCEL_RESULT_UNKNOWN" },
     { state: "CONFIRMED", school_cancellation_state: "CANCEL_IN_PROGRESS" },
-    { state: "CONFIRMED", display_status: "CANCEL_RESULT_UNKNOWN" }
+    { state: "CONFIRMED", display_status: "CANCEL_RESULT_UNKNOWN" },
+    { state: "SCHOOL_CANCELLED" },
+    { state: "CONFIRMED", school_cancellation_state: "SCHOOL_CANCELLED" },
+    { state: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED", _stopPersistencePending: true }
   ]) {
     const job = { id: "held", ...pending };
     let evidence = null;
@@ -457,7 +466,7 @@ test("C02 退座未知及处理中仅允许读取本任务证据，旧确认、�
     const [button] = w.actions;
     assert.equal(button.getAttribute("data-verify-seat-job"), job.id);
     assert.equal(button.getAttribute("data-cancel-seat-job"), null);
-    assert.doesNotMatch(w.html.split("<script src=")[0], /再次核对\/退座|退座释放|退座并停止后续委托/);
+    assert.doesNotMatch(w.html.split("<script src=")[0], /再次核对\/退座|退座释放|学校已退座|退座并停止后续委托/);
     for (evidence of [null, { job_id: job.id, state: "CONFIRMED" },
       { job_id: "wrong", state: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED" }]) {
       await button.events.click();
@@ -668,7 +677,8 @@ test("C03 退座先披露全计划影响，取消确认零写入，人工处理�
           return Response.json({ data: { job: { ...job, state, school_cancellation_state: outcome },
             live_cancel: { cancelled: mode === "成功", school_cancellation_state: outcome } } });
         }
-        if (url.endsWith("/seat")) return Response.json({ data: { ...job, state, user_intent_state: "STOP_REQUESTED",
+        if (url.endsWith("/seat")) return Response.json({ data: { ...job, state, school_cancellation_state: outcome,
+          user_intent_state: "STOP_REQUESTED",
           parent_plan_enabled: mode === "未核实", parent_plan_user_intent_state: "STOP_REQUESTED" } });
       } });
     const btn = w.actions.find(action => action.getAttribute("data-cancel-seat-job"));
@@ -890,4 +900,144 @@ test("建单未送达，原报价确实过期且未消费才允许重新选择�
   assert.equal(storage.entries.size, 0);
   assert.ok(check.calls.every(call => call.method === "GET"));
   assert.equal(app.store.reservationPlans.size, 0);
+});
+
+async function confirmedSeatFixture(t) {
+  const snapshotFs = new SnapshotFs();
+  const snapshotPath = "/cis-tests/seat.json";
+  const fixture = await reservationFixture(t, () => nowMs, { snapshotFs, snapshotPath, requireDurableSnapshot: true });
+  const { app, member, context, inject } = fixture;
+  t.after(() => clearTimeout(app.store._snapshotFlushTimer));
+  const create = workbench({ context, inject });
+  create.get("plan-repeat-days").value = "1";
+  create.select();
+  await create.click("btn-fire-now");
+  const [job] = app.store.recordsForUser("reservationJobs", member.id);
+  assert.equal(job?.state, "CONFIRMED");
+  const plan = app.store.reservationPlans.get(job.plan_id);
+  const path = "/api/v1/reservation-jobs/" + job.id;
+  const savedJob = () => new Map(JSON.parse(snapshotFs.readFileSync(snapshotPath, "utf8")).reservationJobs).get(job.id);
+  return { ...fixture, job, plan, path, savedJob };
+}
+
+test("C03 #61 学校回查后快照故障，退座证据和任务详情连续拒绝，保存后只读恢复", async t => {
+  for (const stage of ["rename", "verify_content"]) {
+    await t.test(stage === "rename" ? "发布前失败" : "发布后核验失败", async sub => {
+      const { app, inject, job, plan, path, context, savedJob } = await confirmedSeatFixture(sub);
+      const other = app.store.findOrCreateCloudUser({ issuer: "https://test.invalid", subject: "other-seat-reader" });
+      const session = app.identity.issueDeviceSession(other, "其他测试设备", null, 1, nowMs);
+      const cancel = sub.mock.method(app.schoolProvider, "cancelLiveSeatBooking", async ({ externalBookingId }) => {
+        app.store._persistFaultInject = stage;
+        return { bookingId: externalBookingId, cancelled: true, outcome: "SCHOOL_CANCELLED",
+          school_cancellation_state: "SCHOOL_CANCELLED", message: "已确认释放" };
+      });
+      const read = () => inject({ method: "GET", url: path + "/evidence" });
+      const before = await read();
+      assert.equal(before.status, 200);
+      const response = await inject({ method: "POST", url: path + "/cancel-seat", body: {} });
+      assert.equal(response.status, 503);
+      assert.equal(response.body.code, stage === "rename" ? "STORAGE_PERSISTENCE_FAILED" : "STORAGE_COMMIT_UNKNOWN");
+      assert.equal(job._stopPersistencePending, true);
+      assert.equal(before.body.data.school_reservation.official_status, "CONFIRMED");
+      if (stage === "rename") assert.equal(savedJob().school_cancellation_state, "CANCEL_IN_PROGRESS");
+
+      app.store._persistFaultInject = null;
+      const foreign = await app.inject({ method: "GET", url: path + "/evidence", nowMs,
+        headers: { authorization: "Bearer " + session.access_token } });
+      assert.equal(foreign.status, 403);
+      const w = workbench({ context: { ...context, userJobs: [job], userPlans: [plan] }, inject });
+      const [btn] = w.actions;
+      assert.equal(btn.getAttribute("data-verify-seat-job"), job.id);
+      assert.doesNotMatch(w.html.split("<script src=")[0], /学校已退座|data-cancel-seat-job=/);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        for (const url of [path, path + "/evidence"]) {
+          const result = await inject({ method: "GET", url });
+          assert.equal(result.status, 503);
+          assert.equal(result.body.code, "STORAGE_PERSISTENCE_FAILED");
+          assert.doesNotMatch(JSON.stringify(result.body), /SCHOOL_CANCELLED|已退座/);
+        }
+        await btn.events.click();
+        assert.match(w.feedback(), /退座结果待核实/);
+        assert.equal(btn.disabled, false);
+        assert.equal(job._stopPersistencePending, true);
+      }
+      app.store.flushSnapshotStrictSync();
+      assert.equal(savedJob().school_cancellation_state, "SCHOOL_CANCELLED");
+      assert.equal((await read()).body.data.school_reservation.official_status, "SCHOOL_CANCELLED");
+      await btn.events.click();
+      assert.match(w.feedback(), /学校已退座/);
+      assert.ok(w.calls.every(r => r.method === "GET"));
+      assert.equal(cancel.mock.callCount(), 1);
+    });
+  }
+});
+
+test("C03 #61 父计划单独待保存时禁止预检写入，错单回执保持待核实并保留原预约", async t => {
+  const { app, inject, job, plan, path, context } = await confirmedSeatFixture(t);
+  const cancel = t.mock.method(app.schoolProvider, "cancelLiveSeatBooking", async () => ({
+    bookingId: "other-booking", cancelled: true, outcome: "SCHOOL_CANCELLED",
+    school_cancellation_state: "SCHOOL_CANCELLED", message: "学校已退座"
+  }));
+  const page = () => workbench({ context: { ...context, userJobs: [job], userPlans: [plan] }, inject });
+  const stale = page();
+  plan._stopPersistencePending = true;
+  assert.equal((await inject({ method: "GET", url: path + "/evidence" })).status, 503);
+  await stale.actions[0].events.click();
+  app.store.flushSnapshotStrictSync();
+  await stale.actions[0].events.click();
+  assert.ok(stale.calls.every(r => r.method === "GET"));
+  assert.equal(cancel.mock.callCount(), 0);
+
+  const w = page();
+  const [btn] = w.actions;
+  await btn.events.click();
+  await btn.events.click();
+  assert.equal(w.calls.filter(r => r.method === "POST").length, 1);
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.match(w.feedback(), /退座结果待核实/);
+  assert.doesNotMatch(w.feedback(), /学校已退座/);
+  const evidence = await inject({ method: "GET", url: path + "/evidence" });
+  assert.equal(evidence.body.data.state, "CANCEL_RESULT_UNKNOWN");
+  assert.equal(evidence.body.data.school_reservation.confirmed_booking_evidence.external_booking_id, job.external_booking_id);
+});
+
+test("C03 #61 成功文案不能代替任务回读，连续核实只发查询且须等同单终态一致", async () => {
+  const job = { id: "seat", plan_id: "series", state: "CONFIRMED" };
+  const terminal = { state: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED" };
+  const saved = { ...job, ...terminal, user_intent_state: "STOP_REQUESTED",
+    parent_plan_enabled: false, parent_plan_user_intent_state: "STOP_REQUESTED" };
+  let current = null;
+  let evidence = { state: job.state };
+  const w = workbench({ context: { ...common, userJobs: [job], userPlans: [{ id: job.plan_id, enabled: true }] },
+    intercept({ url }) {
+      if (url.endsWith("/evidence")) return Response.json({ data: { job_id: job.id, ...evidence } });
+      if (url.endsWith("/cancel-seat")) return Response.json({ data: { job: saved,
+        live_cancel: { ...terminal, cancelled: true, message: "座位已释放" } } });
+      if (url.endsWith("/seat")) return current ? Response.json({ data: current }) : Response.json({}, { status: 503 });
+    } });
+  const [btn] = w.actions;
+  for ([evidence, current] of [
+    [evidence, null],
+    [terminal, { ...saved, _stopPersistencePending: true }],
+    [terminal, { ...saved, parent_plan_enabled: true }],
+    [terminal, { ...saved, school_cancellation_state: "CANCEL_IN_PROGRESS" }],
+    [terminal, { ...saved, plan_id: "other" }],
+    [{ ...terminal, _stopPersistencePending: true }, saved],
+    [{ ...terminal, school_reservation: { ...terminal, official_status: "CONFIRMED" } }, saved],
+    [{ ...terminal, state: "CONFIRMED" }, saved]
+  ]) {
+    await Promise.all([btn.events.click(), btn.events.click()]);
+    assert.equal(btn.getAttribute("data-verify-seat-job"), job.id);
+    assert.equal(btn.disabled, false);
+    assert.match(w.feedback(), /退座结果待核实/);
+    assert.doesNotMatch(w.feedback(), /学校已退座|已释放|已确认退座/);
+    assert.equal(w.get("school-state-seat").textContent, "退座结果待核实");
+  }
+  evidence = terminal;
+  current = saved;
+  await btn.events.click();
+  assert.match(w.feedback(), /学校已退座/);
+  assert.equal(w.get("school-state-seat").textContent, "学校已退座");
+  assert.equal(btn.disabled, true);
+  assert.deepEqual(w.calls.filter(r => r.method !== "GET").map(r => r.url), ["/api/v1/reservation-jobs/seat/cancel-seat"]);
 });

@@ -309,13 +309,21 @@ function reservationBill(order, billingState) {
 function reservationStatus(job, plan, order, nextJobId) {
   const state = job.state;
   const stopPending = Boolean(job._stopPersistencePending || plan._stopPersistencePending);
-  const manual = job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
-  const cancelUnknown = [state, job.display_status, job.school_cancellation_state, job.school_reservation?.school_cancellation_state].some(
-    value => value === "CANCEL_RESULT_UNKNOWN" || value === "CANCEL_IN_PROGRESS"
-  );
-  const cancelled = state === "SCHOOL_CANCELLED" || job.school_cancellation_state === "SCHOOL_CANCELLED";
   const unknown = ["RESULT_UNKNOWN", "DELEGATION_STOPPED_RESULT_UNKNOWN"].includes(state) ||
     ["RESULT_UNKNOWN", "DISPATCH_INTENT"].includes(job.external_execution_state);
+  const receipt = job.school_reservation;
+  const states = [state, job.display_status, job.school_cancellation_state,
+    receipt?.school_cancellation_state, receipt?.official_status];
+  const cancelled = !stopPending && !unknown && state === "SCHOOL_CANCELLED" &&
+    job.school_cancellation_state === "SCHOOL_CANCELLED" &&
+    (!job.display_status || job.display_status === "SCHOOL_CANCELLED") &&
+    (!receipt || (receipt.official_status === "SCHOOL_CANCELLED" &&
+      receipt.school_cancellation_state === "SCHOOL_CANCELLED" &&
+      (!receipt.job_id || receipt.job_id === (job.job_id || job.id))));
+  const cancelUnknown = states.some(value => value === "CANCEL_RESULT_UNKNOWN" || value === "CANCEL_IN_PROGRESS") ||
+    (!cancelled && states.includes("SCHOOL_CANCELLED")) ||
+    (stopPending && states.includes("MANUAL_ACTION_REQUIRED"));
+  const manual = !cancelUnknown && job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
   const confirmed = !cancelled && !cancelUnknown && !unknown &&
     ["CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(state);
   const queued = !manual && !unknown && !cancelled && !cancelUnknown &&
@@ -334,7 +342,7 @@ function reservationStatus(job, plan, order, nextJobId) {
   else if (state === "FAILED") school = "预约失败";
   else if (state === "EXPIRED") school = "已过预约窗口";
   else if (state === "CANCELLED" || state === "REVOKED") school = "已停止委托";
-  if (stopPending) school = "停止结果待核实，记录尚未保存";
+  if (stopPending) school = cancelUnknown ? "退座结果待核实，记录尚未保存" : "停止结果待核实，记录尚未保存";
   else if (manual && !cancelled) school += "，退座需人工处理，请到学校端核实";
   if (job.capability === "MOCK_ONLY") school = "模拟环境 · " + school;
 
@@ -356,7 +364,7 @@ function reservationStatus(job, plan, order, nextJobId) {
   if (actual > target) execution += "（延迟 " + (actual - target) / 1000 + " 秒）";
   if (actual < target) execution += "（提前执行）";
   return { school, bill, renewal, execution, confirmed: confirmed && !stopPending, queued: queued && !stopPending,
-    cancelUnknown, manual, due, stopPending };
+    cancelled, cancelUnknown, manual, due, stopPending };
 }
 
 const devicePullNotice = "设备最后拉取时间暂无回执，请在手机端核实。";
@@ -370,7 +378,7 @@ function renderReservationJob(job, plan, order) {
   const seat = job.confirmed_seat_name || job.booked_seat_alias ||
     (Array.isArray(plan.candidate_seats) ? plan.candidate_seats.join(" / ") : "");
   const actions = [];
-  if (status.stopPending) {
+  if (status.stopPending && !status.cancelUnknown) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}" data-stop-read-only="true">只读核实停止结果</button>`);
   } else if (status.cancelUnknown) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-verify-seat-job="${jobId}" data-seat-plan="${planId}">只读核实退座结果</button>`);
@@ -3453,16 +3461,20 @@ export function renderConsoleHtml(ctx = {}) {
           btn.dataset.seatBound = "1";
           var path = "/api/v1/reservation-jobs/" + encodeURIComponent(jobId);
           var planId = btn.getAttribute("data-seat-plan");
-          var requested = false;
           async function showCancellation(cancelled, manual, message) {
             var current = planId ? await readStoppedJob(jobId, planId) : null;
             var stopped = stopRecorded(current, planId);
+            // 同计划回读必须也确认这笔退座，不能把停止续期或旧回执当成学校已释放。
+            if (cancelled && planId && (!stopped || !reservationStatus(current, {}, null).cancelled)) {
+              cancelled = false;
+              message = "";
+            }
             var impact = !planId ? "" : stopped ? "后续续期已停止，同计划未发出的任务已取消。" :
               "后续委托是否停止待核实，请刷新记录。";
             if (stopped) freezePlanActions(planId, jobId);
             var label = manual ? "退座需人工处理" : cancelled ? "学校已退座" : "退座结果待核实";
             btn.textContent = label;
-            if (planId && (requested || stopped)) updateStopRows(jobId, planId, label, stopped);
+            updateStopRows(jobId, planId, label, stopped);
             if (!cancelled && !manual) {
               // 未知结果只能再查云端证据。即使后续读到旧的已预约快照，也不恢复退座写入。
               readOnly = true;
@@ -3484,9 +3496,7 @@ export function renderConsoleHtml(ctx = {}) {
               if (evidence?.job_id !== jobId) throw new Error("未取得对应的任务证据");
               var status = reservationStatus(evidence, {}, null);
               if (readOnly || !status.confirmed || status.manual) {
-                var verified = !status.manual && !status.cancelUnknown && evidence.state === "SCHOOL_CANCELLED" &&
-                  evidence.school_cancellation_state === "SCHOOL_CANCELLED";
-                return showCancellation(verified, status.manual, verified ? "云端记录已确认退座。" :
+                return showCancellation(status.cancelled, status.manual, status.cancelled ? "云端记录已确认退座。" :
                   "仅查询了云端记录，请在学校端核对预约号。");
               }
               if (!window.confirm("确认退座并停止后续委托？提交后将停止同一计划的续期，并取消尚未发出的任务。即使退座失败、结果未知或需人工处理，后续委托也可能已停止。退座不会自动退款。")) {
@@ -3494,17 +3504,21 @@ export function renderConsoleHtml(ctx = {}) {
                 btn.textContent = "退座并停止后续委托";
                 return;
               }
-              requested = true;
               freezePlanActions(planId, jobId);
               var result = await apiFetch(path + "/cancel-seat", { method: "POST", body: JSON.stringify({}) });
               var data = result.data || {};
               if (data.job?.id !== jobId) throw new Error("未取得对应的退座回执");
               var cancellation = data.live_cancel;
-              var manual = cancellation?.school_cancellation_state === "MANUAL_ACTION_REQUIRED" ||
-                data.job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
-              var cancelled = !manual && cancellation?.cancelled === true &&
-                cancellation.school_cancellation_state === "SCHOOL_CANCELLED" && data.job.state === "SCHOOL_CANCELLED";
-              return showCancellation(cancelled, manual, typeof cancellation?.message === "string" ? cancellation.message.trim() : "");
+              var resultStatus = reservationStatus({ ...data.job,
+                school_reservation: data.school_reservation || data.job.school_reservation }, {}, null);
+              var manual = resultStatus.manual && cancellation?.cancelled === false &&
+                cancellation.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
+              var cancelled = resultStatus.cancelled && cancellation?.cancelled === true &&
+                cancellation.school_cancellation_state === "SCHOOL_CANCELLED" &&
+                (!cancellation.outcome || cancellation.outcome === "SCHOOL_CANCELLED");
+              // 学校可能先返回成功文案，只有确认后的终态才能展示这段文字。
+              return showCancellation(cancelled, manual, cancelled && typeof cancellation.message === "string"
+                ? cancellation.message.trim() : manual ? "请持预约号在学校端自行处理。" : "请在学校端核对原预约，勿重复提交。");
             } catch {
               return showCancellation(false, false, "请刷新记录并在学校端核对，勿重复提交。");
             }
