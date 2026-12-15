@@ -1,3 +1,4 @@
+import { pluginCenterRows } from "../../console/src/plugin-center.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -347,6 +348,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         ["/console/orders", "orders"],
         ["/console/audit", "audit"],
         ["/console/schools", "schools"],
+        ["/console/plugins", "plugins"],
         ["/console/content", "content"]
       ]);
       const retiredConsoleRoutes = new Set(["/community", "/parcels"]);
@@ -404,6 +406,16 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         const isCookieAdmin = Boolean(
           rawCookieAuth && store.hasAdminAccess?.(rawCookieAuth.cloudUserId)
         );
+        const canOperatePlugins = isCookieAdmin && store.getUserRoles(rawCookieAuth.cloudUserId)
+          .some(role => role === "PLATFORM_OWNER" || role === "OPERATIONS_ADMIN");
+        if (activeNav === "plugins" && isCookieAdmin && !canOperatePlugins) {
+          return {
+            status: 403,
+            headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+            rawBody: "当前账号没有扩展运营权限。",
+            body: errorEnvelope(new ContractError("FORBIDDEN", "当前账号没有扩展运营权限。"), requestId)
+          };
+        }
         const cookieAuth = isPortalRoute
           ? rawCookieAuth
           : isCookieAdmin
@@ -552,6 +564,9 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               nowIso: new Date(nowMs).toISOString(),
               pricingMicropeach: store.pricingMicropeach,
               accessToken: cookieAuth.accessToken,
+              canOperatePlugins,
+              pluginRows: activeNav === "plugins" && canOperatePlugins
+                ? pluginCenterRows(store, ctx.pluginBroker, cookieAuth.cloudUserId) : [],
               ...viewData
             };
           }

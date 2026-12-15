@@ -89,13 +89,18 @@ export function createPluginsRoutes(ctx) {
         body?.action === "DISABLE" &&
         (body?.scope === "global" || body?.admin_kill_switch === true);
       if (wantsGlobalKillSwitch) {
-        if (!ctx.isAdminOrOperatorAuth?.(auth)) {
-          throw new ContractError("FORBIDDEN", "Plugin global kill switch requires admin or operator role");
+        if (!ctx.store.getUserRoles(auth.cloudUserId).some(role =>
+          role === "OPERATIONS_ADMIN" || role === "PLATFORM_OWNER")) {
+          throw new ContractError("FORBIDDEN", "全站停用需要扩展运营权限");
+        }
+        if (!ctx.store.installedPlugins.has(params.pluginId)) {
+          throw new ContractError("NOT_FOUND", "未找到对应的扩展");
         }
         const killed = pluginBroker.adminDisablePlugin(params.pluginId, {
           actorUserId: auth.cloudUserId,
           reason: body?.reason || null
         });
+        ctx.store.flushSnapshotStrictSync();
         return { status: 200, code: "PLUGIN_LIFECYCLE_OK", data: killed };
       }
       const res = pluginBroker.transitionUserPlugin(auth.cloudUserId, params.pluginId, {
