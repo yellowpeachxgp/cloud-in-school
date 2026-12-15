@@ -60,6 +60,9 @@ test('真实资金桥收到上游 409 时不能把订单伪装为已退款，重
   assert.equal(posts, 1);
   const req = app.store.refundRequests.get(requestId);
   const op = app.store.financeOperations.get(buildRefundEventKey(order.id));
+  // 过期只阻断首次派款，已发出的原事件仍须允许只读核对。
+  req.expires_at = new Date(0).toISOString();
+  app.store.flushSnapshotStrictSync();
   const before = structuredClone({ req, op });
   app.store._persistFaultInject = 'tmp_fsync';
   assertStorageFailure(await execute());
@@ -507,3 +510,88 @@ for (const [label, approved, change, expected, status] of [
     assert.deepEqual(writes, []);
   });
 }
+
+function assertRefundExpired(ctx, id, response, approved) {
+  assert.equal(response.status, 409);
+  assert.equal(response.body.ok, false);
+  assert.equal(response.body.error.code, 'CONFLICT');
+  assert.deepEqual(ctx.writes, []);
+  const { store, order } = ctx;
+  const req = store.refundRequests.get(id);
+  assert.equal(req.status, 'EXPIRED');
+  assert.equal(req.executed_at, null);
+  assert.equal(req.approved_by, approved ? ctx.reviewerId : null);
+  assert.equal(requestAudits(store, 'REFUND_REQUEST_APPROVED', id).length, approved ? 1 : 0);
+  assert.equal(store.financeOperations.size, 0);
+  const disk = persistedRefund(store, order.id, id);
+  assert.deepEqual(disk.request, req);
+  assert.equal(disk.order.payment_state, 'PAID');
+  assert.equal(disk.op, undefined);
+  assert.equal(disk.audits.length, 0);
+}
+
+for (const approved of [false, true]) {
+  const action = approved ? '首次执行' : '审批';
+  test('退款' + action + '恰好到达有效期上界返回 409，零派款且可重新申请', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 0, 1) });
+    const ctx = approvalScenario(t);
+    const created = (await ctx.create()).body.data.refund_request;
+    const expires = Date.parse(created.expires_at);
+    assert.equal(expires, Date.now() + 24 * 3600 * 1000);
+    t.mock.timers.setTime(expires - 1);
+    // 重新签发会话，避免令牌到期掩盖退款有效期判断。
+    const current = { ...ctx, ...ctx.restart() };
+    if (approved) assert.equal((await current.approve(created.id)).status, 200);
+    t.mock.timers.setTime(expires);
+    const response = await (approved ? current.execute : current.approve)(created.id);
+    assertRefundExpired(current, created.id, response, approved);
+    assert.equal((await current.execute(created.id)).status, 409);
+    assert.equal((await current.create()).status, 202);
+    assert.deepEqual(ctx.writes, []);
+  });
+
+  test('退款' + action + '等待订单锁期间恰好过期，不沿用入站时间放款', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 0, 1) });
+    const ctx = approvalScenario(t);
+    const { id } = (await ctx.create()).body.data.refund_request;
+    if (approved) assert.equal((await ctx.approve(id)).status, 200);
+    ctx.store.refundRequests.get(id).expires_at = new Date(Date.now() + 1).toISOString();
+    const service = ctx.app.financeService;
+    const lock = service.withOrderLock.bind(service);
+    const queued = Promise.withResolvers();
+    let response;
+    await lock(ctx.order.id, async () => {
+      t.mock.method(service, 'withOrderLock', (key, work) => {
+        const waiting = lock(key, work);
+        queued.resolve();
+        return waiting;
+      });
+      response = (approved ? ctx.execute : ctx.approve)(id);
+      assert.equal(await Promise.race([queued.promise.then(() => true), response.then(() => false)]), true);
+      t.mock.timers.tick(1);
+    });
+    assertRefundExpired(ctx, id, await response, approved);
+  });
+
+  test('退款' + action + '拒绝无效截止时间，零派款', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 0, 1) });
+    const ctx = approvalScenario(t);
+    for (const invalid of ['无效时间', null, '2032-02-30T00:00:00.000Z', '2032-02-01T00:00:00']) {
+      const id = (await ctx.create()).body.data.refund_request.id;
+      if (approved) assert.equal((await ctx.approve(id)).status, 200);
+      ctx.store.refundRequests.get(id).expires_at = invalid;
+      ctx.store.flushSnapshotStrictSync();
+      assertRefundExpired(ctx, id, await (approved ? ctx.execute : ctx.approve)(id), approved);
+    }
+  });
+}
+
+test('创建新退款与审批、派发共用截止判断，坏时间不能长期占用原订单', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 0, 1) });
+  const ctx = approvalScenario(t);
+  const id = (await ctx.create()).body.data.refund_request.id;
+  ctx.store.refundRequests.get(id).expires_at = '无效时间';
+  assert.equal((await ctx.create()).status, 202);
+  assert.equal(persistedRefund(ctx.store, ctx.order.id, id).request.status, 'EXPIRED');
+  assert.deepEqual(ctx.writes, []);
+});

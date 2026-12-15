@@ -31,6 +31,16 @@ export function buildFinancePayloadHash({ kind, orderId, eventKey, amountMicrope
     .digest("hex");
 }
 
+// 到期时刻不属于有效期。拒绝缺失、无时区或被日期解析器自动进位的非法日期。
+function refundWindowOpen(req, nowMs) {
+  const value = req.expires_at;
+  if (typeof value !== "string" || !Number.isFinite(nowMs)) return false;
+  const day = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.exec(value)?.[1];
+  if (!day) return false;
+  const expiresMs = Date.parse(value);
+  return Number.isFinite(expiresMs) && expiresMs > nowMs && new Date(day).toISOString().slice(0, 10) === day;
+}
+
 // 老快照可能缺少摘要，仍须按原事件、订单和金额核对。有摘要时还须逐字匹配。
 function refundPayload(orderId, amountMicropeach) {
   const eventKey = buildRefundEventKey(orderId);
@@ -888,6 +898,18 @@ export class FinanceSagaService {
     }
   }
 
+  // 以路由传入的请求时间为基准，取得订单锁后计入排队耗时，负差值按零处理。
+  _withRefundOrderLock(orderId, requestMs, decide) {
+    const queuedAt = Date.now();
+    return this.withOrderLock(orderId, () => decide(requestMs + Math.max(0, Date.now() - queuedAt)));
+  }
+
+  _requireOpenRefundWindow(req, nowMs) {
+    if (refundWindowOpen(req, nowMs)) return;
+    this._updateRefundRequest(req, { status: "EXPIRED" });
+    throw new ContractError("CONFLICT", "退款申请已过期或截止时间无效，请重新申请");
+  }
+
   _updateRefundRequest(req, fields) {
     return this._commitRefund({ req }, () => Object.assign(req, fields));
   }
@@ -943,9 +965,9 @@ export class FinanceSagaService {
    * amount, reason, order snapshot hash, the initiating admin and an expiry —
    * it CANNOT be executed by its creator.
    */
-  async createRefundRequest({ orderId, amountMicropeach, reason, actorRef }, nowMs = Date.now()) {
+  async createRefundRequest({ orderId, amountMicropeach, reason, actorRef }, requestMs = Date.now()) {
     this._requireFinanceOperator(actorRef);
-    return this.withOrderLock(orderId, async () => {
+    return this._withRefundOrderLock(orderId, requestMs, async nowMs => {
       this._requireFinanceOperator(actorRef);
       const order = this.store.reservationOrders.get(orderId);
       if (!order) throw new ContractError("NOT_FOUND", "Order not found");
@@ -956,7 +978,7 @@ export class FinanceSagaService {
       const expiring = [];
       for (const prior of this.store.refundRequests.values()) {
         if (prior.order_id !== orderId) continue;
-        if (["PENDING_APPROVAL", "APPROVED"].includes(prior.status) && Date.parse(prior.expires_at) <= nowMs) {
+        if (["PENDING_APPROVAL", "APPROVED"].includes(prior.status) && !refundWindowOpen(prior, nowMs)) {
           expiring.push(prior);
         } else if (["PENDING_APPROVAL", "APPROVED", "EXECUTING", "RESULT_UNKNOWN"].includes(prior.status)) {
           throw new ContractError("CONFLICT", "已有未结束的退款申请，请先核对原申请");
@@ -1028,7 +1050,7 @@ export class FinanceSagaService {
    * authenticated session (approverRef), never from a request body field —
    * filling in another admin's name grants nothing.
    */
-  async approveRefundRequest({ requestId, approverRef }, nowMs = Date.now()) {
+  async approveRefundRequest({ requestId, approverRef }, requestMs = Date.now()) {
     if (!this._hasFinanceApproverRole(approverRef)) {
       throw new ContractError("FORBIDDEN", "Approver does not hold a finance approval role");
     }
@@ -1036,7 +1058,7 @@ export class FinanceSagaService {
     if (!req) throw new ContractError("NOT_FOUND", "Refund request not found");
     // Serialize approvals on the per-order lock: two racing admins cannot
     // both pass the PENDING_APPROVAL check.
-    return this.withOrderLock(req.order_id, async () => {
+    return this._withRefundOrderLock(req.order_id, requestMs, async nowMs => {
       this._requireFinanceOperator(approverRef);
       if (this.store.refundRequests.get(requestId) !== req) {
         throw new ContractError("CONFLICT", "退款申请已变化，请刷新核对");
@@ -1044,10 +1066,7 @@ export class FinanceSagaService {
       if (req.status !== "PENDING_APPROVAL") {
         throw new ContractError("CONFLICT", `Refund request is ${req.status}, cannot approve`);
       }
-      if (nowMs > Date.parse(req.expires_at)) {
-        this._updateRefundRequest(req, { status: "EXPIRED" });
-        throw new ContractError("CONFLICT", "Refund request expired; create a new one");
-      }
+      this._requireOpenRefundWindow(req, nowMs);
       if (!approverRef || approverRef === req.created_by) {
         throw new ContractError("FORBIDDEN", "Refund approval requires a DISTINCT second approver; self-approval is rejected");
       }
@@ -1078,11 +1097,11 @@ export class FinanceSagaService {
    * The SSO call keeps the deterministic refund event_key, so a timeout marks
    * RESULT_UNKNOWN and re-execution dedupes instead of double-refunding.
    */
-  async executeRefundRequest({ requestId, actorRef }, nowMs = Date.now()) {
+  async executeRefundRequest({ requestId, actorRef }, requestMs = Date.now()) {
     this._requireFinanceOperator(actorRef);
     const req = this.store.refundRequests.get(requestId);
     if (!req) throw new ContractError("NOT_FOUND", "Refund request not found");
-    return this.withOrderLock(req.order_id, async () => {
+    return this._withRefundOrderLock(req.order_id, requestMs, async nowMs => {
       // 等锁期间可能撤权，也可能由前一个请求完成退款或将申请置为失败。
       this._requireFinanceOperator(actorRef);
       if (this.store.refundRequests.get(requestId) !== req) {
@@ -1113,13 +1132,10 @@ export class FinanceSagaService {
         this.store.financeOperations.get(eventKey) === operation && matches(operation) &&
         operation.refund_request_id === requestId && req.id === requestId && req.amount_micropeach === resolvedMicro &&
         order.id === orderId && req.order_id === orderId && req.cloud_user_id === cloudUserId && order.cloud_user_id === cloudUserId;
-      if (req.status === "APPROVED" && nowMs > Date.parse(req.expires_at)) {
-        this._updateRefundRequest(req, { status: "EXPIRED" });
-        throw new ContractError("CONFLICT", "退款申请已过期，请重新申请");
-      }
       let retryEvidence;
       const isFirstDispatch = req.status === "APPROVED";
       if (isFirstDispatch) {
+        this._requireOpenRefundWindow(req, nowMs);
         // First dispatch: re-verify the immutable hash AND that both approval
         // parties still hold roles — an un-dispatched request must die
         // honestly rather than move money nobody can vouch for anymore.
