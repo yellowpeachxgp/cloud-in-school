@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCampusCloudApp } from '../apps/api/src/app.mjs';
+import { buildRefundEventKey } from "../packages/finance/src/index.mjs";
 import { renderConsoleHtml } from '../apps/console/src/main.mjs';
 
 for (const [micro, displayed] of [[15000, '1.5'], [1, '0.0001'], [10001, '1.0001']]) {
@@ -43,5 +44,46 @@ test("后台账单按微桃展示原价，分别标明待扣、欠费、暂停�
     const row = html.split('data-order-row="bill"')[1].split("</article>")[0];
     assert.ok(row.includes("🍑 " + amount + "<"), payment_state);
     assert.ok(row.includes(label), payment_state);
+  }
+});
+
+test("个人订单和网页首屏按已成功流水显示实退，缺失、错单或待核实时不推断全退", async () => {
+  const app = createCampusCloudApp({ requireAdminAccess: false,
+    financeBridgeOptions: { realDebitsEnabled: false, allowSandboxFallback: true } });
+  const user = app.store.findOrCreateCloudUser({ issuer: app.identity.expectedIssuer, subject: "test-refund-reader" });
+  app.financeBridge.setSandboxBalance(user.id, 0);
+  const session = app.identity.issueDeviceSession(user, "隔离验收", null, 1, Date.now(), "WEB_PORTAL");
+  const signed = app.identity.signWebSessionCookie({
+    cloudUserId: user.id, accessToken: session.access_token, refreshToken: session.refresh_token
+  });
+  const order = { id: "partial", job_id: "job", cloud_user_id: user.id, price_micropeach: 15000, payment_state: "REFUNDED" };
+  app.store.reservationOrders.set(order.id, order);
+  app.store.indexReservationOrder(order.id, order);
+  app.store.indexUserScoped("reservationOrders", order.id, user.id);
+  const key = buildRefundEventKey(order.id);
+  const op = { order_id: order.id, event_key: key, kind: "REFUND", status: "SUCCEEDED",
+    amount_micropeach: 5001, refund_request_id: "request" };
+  const req = { id: "request", order_id: order.id, cloud_user_id: user.id, amount_micropeach: 5001,
+    status: "REFUNDED", reason: "内部审批信息" };
+  app.store.refundRequests.set(req.id, req);
+  for (const [evidence, expected] of [[null, null], [{ ...op, order_id: "other" }, null],
+    [{ ...op, status: "IN_FLIGHT" }, null], [{ ...op, amount_micropeach: 15000 }, null],
+    [op, 5001], [{ ...op, refund_request_id: null, amount_micropeach: 15000 }, 15000]]) {
+    if (evidence) app.store.financeOperations.set(key, evidence);
+    const response = await app.inject({ url: "/api/v1/me/orders", headers: { authorization: "Bearer " + session.access_token } });
+    assert.equal(response.status, 200);
+    const [bill] = response.body.data.orders;
+    assert.equal(bill.refund_amount_micropeach, expected);
+    assert.equal(bill.price_micropeach, 15000);
+    assert.equal(order.refund_amount_micropeach, undefined);
+    assert.doesNotMatch(JSON.stringify(bill), /内部审批信息|refund_request_id|event_key/);
+    const page = await app.inject({ url: "/reservations", headers: { cookie: "dis_web_session=" + encodeURIComponent(signed) } });
+    const admin = renderConsoleHtml({ user: { id: "test-admin", role: "admin" }, activeNav: "orders", allOrders: [bill] });
+    for (const html of [page.rawBody, admin]) {
+      const row = html.split('data-order-row="partial"')[1].split("</article>")[0];
+      assert.ok(row.includes(expected === 5001 ? "已退还 0.5001 🍑（部分退还）" :
+        expected === 15000 ? "已退还 1.5 🍑" : "退还金额待核实"));
+      if (expected !== 15000) assert.doesNotMatch(row, /已退还 1\.5 🍑/);
+    }
   }
 });

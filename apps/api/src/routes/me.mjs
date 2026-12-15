@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { buildRefundEventKey } from "../../../../packages/finance/src/index.mjs";
 import { route } from "./route-table.mjs";
 import { revokeAllUserSessionsInStore } from "../../../../packages/identity/src/index.mjs";
 import { CommunityService } from "../../../../packages/community/src/index.mjs";
@@ -12,6 +13,22 @@ import {
   DEFAULT_SCHOOL_ID,
   redactSensitiveFields
 } from "../../../../packages/contracts/src/index.mjs";
+
+// 只公开已成功退还的金额。申请原因、审批人和财务事件键不随个人账单返回。
+export function orderWithRefundAmount(store, order) {
+  if (order.payment_state !== "REFUNDED") return order;
+  const key = buildRefundEventKey(order.id);
+  const op = store.financeOperations.get(key);
+  const amount = op?.amount_micropeach;
+  const request = op?.refund_request_id && store.refundRequests.get(op.refund_request_id);
+  const verified = op?.status === "SUCCEEDED" && op.kind === "REFUND" &&
+    op.order_id === order.id && op.event_key === key &&
+    Number.isSafeInteger(amount) && amount > 0 &&
+    Number.isSafeInteger(order.price_micropeach) && amount <= order.price_micropeach &&
+    (!op.refund_request_id || (request?.status === "REFUNDED" && request.order_id === order.id &&
+      request.cloud_user_id === order.cloud_user_id && request.amount_micropeach === amount));
+  return { ...order, refund_amount_micropeach: verified ? amount : null };
+}
 
 function allowlistedSyncEncryption(encryption) {
   if (!encryption) return null;
@@ -186,7 +203,8 @@ export function createMeRoutes(ctx) {
   }),
 
   route("GET", "/api/v1/me/orders", "listMyOrders", "bearer", async ({ auth }) => {
-    const orders = store.recordsForUser("reservationOrders", auth.cloudUserId);
+    const orders = store.recordsForUser("reservationOrders", auth.cloudUserId)
+      .map(order => orderWithRefundAmount(store, order));
     return { status: 200, code: "ORDERS_LISTED", data: { orders } };
   }),
 

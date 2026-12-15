@@ -210,7 +210,8 @@ test("C02 学校结果、账单、续期和设备拉取分别展示，立即执�
   ]) {
     const job = { id: "job", plan_id: "plan", state: "CONFIRMED", repeat_days: 3, billing_state: "PAID",
       booking_local_date: "2026-12-15", target_local_time: "10:23:17", attempt_started_at: "2026-12-15T02:23:22Z" };
-    const order = payment ? { id: "order", job_id: job.id, payment_state: payment, price_micropeach: 12345 } : null;
+    const order = payment ? { id: "order", job_id: job.id, payment_state: payment, price_micropeach: 12345,
+        refund_amount_micropeach: payment === "REFUNDED" ? 5001 : null } : null;
     if (payment === "PAID") job.next_job_id = "next";
     const w = workbench({ intercept({ url }) {
       if (url.endsWith("/execute-now")) return Response.json({ data: { job, order, next_job_id: job.next_job_id } });
@@ -225,6 +226,7 @@ test("C02 学校结果、账单、续期和设备拉取分别展示，立即执�
       assert.match(output, /学校已确认预约/);
       assert.ok(output.includes("账单 · " + expected), payment);
       if (payment) assert.ok(output.includes("1.2345 🍑"));
+      if (payment === "REFUNDED") assert.ok(output.includes("已退还 0.5001 🍑（部分退还），原价 1.2345 🍑"));
       assert.match(output, /延迟 5 秒/);
       assert.equal(output.includes("已生成下一次任务"), payment === "PAID");
       assert.doesNotMatch(output, /已从|已同步|1\.5001 🍑/);
@@ -338,7 +340,8 @@ test("C02 旧任务立即执行缺少订单和计划时，分别回查同一任�
       } });
       if (url === "/api/v1/me/orders") return Response.json({ data: { orders: [
         { id: "other", job_id: "elsewhere", payment_state: "PAYMENT_DUE", price_micropeach: price },
-        { id: "order", job_id: job.id, payment_state: payment, price_micropeach: 12345 }
+        { id: "order", job_id: job.id, payment_state: payment, price_micropeach: 12345,
+        refund_amount_micropeach: payment === "REFUNDED" ? 5001 : null }
       ] } });
       if (url === plansUrl && method === "GET") return Response.json({ data: { plans: [
         { id: "other", enabled: true }, { id: job.plan_id, enabled: false }
@@ -346,7 +349,7 @@ test("C02 旧任务立即执行缺少订单和计划时，分别回查同一任�
     } });
     assert.equal(w.actions.length, 1);
     await w.actions[0].events.click();
-    assert.ok(w.feedback().includes("账单 · " + displayed + " 1.2345 🍑"));
+    assert.ok(w.feedback().includes("账单 · " + displayed + (payment === "REFUNDED" ? " 0.5001 🍑" : " 1.2345 🍑")));
     assert.match(w.feedback(), /后续续期已停止/);
     assert.doesNotMatch(w.feedback(), /已生成下一次任务|1\.5001 🍑/);
     if (payment !== "PAYMENT_DUE") assert.doesNotMatch(w.feedback(), /欠费/);

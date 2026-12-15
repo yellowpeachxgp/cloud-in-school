@@ -556,13 +556,22 @@ export function orderPriceMicropeach(order) {
     (Number.isFinite(order.price_peach) ? Math.round(order.price_peach * MICROPEACH_PER_PEACH) : null);
 }
 
+export function refundLabel(order) {
+  const refund = order.refund_amount_micropeach;
+  const price = orderPriceMicropeach(order);
+  if (!Number.isSafeInteger(refund) || refund <= 0 || !Number.isSafeInteger(price) || refund > price) {
+    return "退还金额待核实";
+  }
+  return "已退还 " + reservationAmount(refund) + " 🍑" + (refund < price ? "（部分退还）" : "");
+}
+
 export function xpeachOrderRowCard(order, { isAdmin = false, pendingRefund = false } = {}) {
   const o = order || {};
   const shortId = String(o.id || "").slice(0, 12);
   const peachAmt = reservationAmount(orderPriceMicropeach(o));
   const stBadge = {
     PAID: xpeachBadge(isAdmin ? "已扣费" : "已从 XPeach 扣除", "success"),
-    REFUNDED: xpeachBadge("已退还", "neutral"),
+    REFUNDED: xpeachBadge(refundLabel(o), "neutral"),
     PAYMENT_DUE: xpeachBadge("欠费待补扣", "warning"),
     DEBIT_PENDING: xpeachBadge("待扣费", "warning"),
     HELD_PENDING_REVIEW: xpeachBadge("暂停结算，待核实", "warning"),
@@ -577,7 +586,7 @@ export function xpeachOrderRowCard(order, { isAdmin = false, pendingRefund = fal
         <div class="xp-entity-title-col">
           <div class="xp-badge-flow">
             <span class="xp-row-card-title">图书馆座位自动预约</span>
-            <span class="xp-meta-highlight">🍑 ${escapeHtml(peachAmt)}</span>
+            <span class="xp-meta-highlight">原价 🍑 ${escapeHtml(peachAmt)}</span>
             ${stBadge}
           </div>
           <div class="xp-row-card-meta">

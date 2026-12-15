@@ -14,6 +14,7 @@ import {
   xpeachCompetitionCard,
   reservationAmount,
   orderPriceMicropeach,
+  refundLabel,
   xpeachOrderRowCard,
   xpeachSchoolControlCard,
   xpeachAuditRowCard
@@ -297,7 +298,7 @@ function reservationBill(order, billingState) {
   if (payment === "PAYMENT_DUE") return "欠费待补扣" + price;
   if (payment === "HELD_PENDING_REVIEW") return "暂停结算，待核实";
   if (payment === "PAID") return "已结清" + price;
-  if (payment === "REFUNDED") return "已退还" + price;
+  if (payment === "REFUNDED") return refundLabel(order) + (price ? "，原价" + price : "");
   if (payment === "NOT_REQUIRED") return "无需扣费";
   return "暂无结算回执";
 }
@@ -2909,6 +2910,7 @@ export function renderConsoleHtml(ctx = {}) {
         var MICROPEACH_PER_PEACH = ${MICROPEACH_PER_PEACH};
         ${reservationAmount.toString()}
         ${orderPriceMicropeach.toString()}
+        ${refundLabel.toString()}
         ${reservationWallet.toString()}
         ${reservationBill.toString()}
         ${reservationTime.toString()}
@@ -3177,14 +3179,17 @@ export function renderConsoleHtml(ctx = {}) {
           function matchesOrder(order) {
             return order?.id && order.job_id === jobId && order.payment_state;
           }
+          function hasSettlement(order) {
+            return matchesOrder(order) && (order.payment_state !== "REFUNDED" || order.refund_amount_micropeach != null);
+          }
           function matchesPlan(plan) {
             return planId && plan?.id === planId && typeof plan.enabled === "boolean";
           }
           var [order, plan] = await Promise.all([
-            matchesOrder(data.order) ? data.order : readReservationReceipt("/api/v1/me/orders", "orders", matchesOrder),
+            hasSettlement(data.order) ? data.order : readReservationReceipt("/api/v1/me/orders", "orders", matchesOrder),
             matchesPlan(data.plan) ? data.plan : planId && readReservationReceipt("/api/v1/reservation-plans", "plans", matchesPlan)
           ]);
-          var status = reservationStatus(data.job, plan || {}, order, data.next_job_id);
+          var status = reservationStatus(data.job, plan || {}, order || (matchesOrder(data.order) ? data.order : null), data.next_job_id);
           var seat = data.job.confirmed_seat_name || data.schoolReservation?.seat_alias || data.school_reservation?.seat_alias;
           planMessage(status.school + (status.confirmed && seat ? "（" + seat + "）" : "") +
             "。账单 · " + status.bill + "。续期 · " + status.renewal +
