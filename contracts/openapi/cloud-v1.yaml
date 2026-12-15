@@ -11344,8 +11344,17 @@ components:
     PluginInstallRequest:
       type: object
       additionalProperties: false
-      required: [manifest]
+      description: 上传签名清单登记并安装，或选择已核验目录中的扩展。两种方式均须重新核验签名与产物。附带的编号和版本必须与清单一致。
+      anyOf:
+        - required: [manifest]
+        - required: [plugin_id]
       properties:
+        plugin_id:
+          type: string
+          minLength: 1
+          description: 已登记的扩展编号。未上传清单时必填，未指定版本时采用目录中的最新版本。
+        version:
+          $ref: '#/components/schemas/PluginVersion'
         manifest:
           type: object
           description: 签名后的 snake_case dis-extension/v2 清单遵循 contracts/schemas/plugin-extension-v2.schema.json；安装使用 manifest.signature.value_base64 验签。
