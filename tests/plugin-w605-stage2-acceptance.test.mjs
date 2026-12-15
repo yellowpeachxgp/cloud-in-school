@@ -120,7 +120,18 @@ test("W6-05 AC-34 cloud: official repair-club example completes load -> slot ren
     .find((slot) => slot.plugin_id === pluginId);
   assert.equal(oldVersionStillRendered?.plugin_version, "1.0.0");
 
-  const confirm = await lifecycle(app, headers, pluginId, { action: "ENABLE" });
+  const readInstallation = () => app.inject({
+    method: "GET", url: "/api/v1/plugins/" + pluginId + "/installation?school_id=haut", headers
+  });
+  const pending = await readInstallation();
+  assert.equal(pending.status, 200);
+  assert.equal(pending.headers.etag, upgrade.headers.etag);
+  assert.deepEqual(pending.body.data.pending_permissions, ["storage.scoped"]);
+  const preference = () => app.pluginBroker.getPluginStorage(user.id, pluginId, "queue-preference", { schoolId: "haut" });
+  const cache = () => app.pluginBroker.getPluginStorage(user.id, pluginId, "card-cache", { schoolId: "haut", cache: true });
+  assert.throws(preference, { code: "PLUGIN_PERMISSION_DENIED" });
+  assert.throws(cache, { code: "PLUGIN_PERMISSION_DENIED" });
+  const confirm = await lifecycle(app, { ...headers, "If-Match": pending.headers.etag }, pluginId, { action: "ENABLE" });
   assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
   assert.equal(confirm.body.data.active_version, "1.1.0");
   assert.deepEqual(confirm.body.data.granted_permissions, ["ui.slot.render", "network.request", "storage.scoped"]);
@@ -130,10 +141,16 @@ test("W6-05 AC-34 cloud: official repair-club example completes load -> slot ren
   assert.equal(app.pluginBroker.pluginDataCounts(confirm.body.data.installation_id).storage_entries, 1);
   assert.equal(app.pluginBroker.pluginDataCounts(confirm.body.data.installation_id).cache_entries, 1);
 
-  const rollback = await lifecycle(app, headers, pluginId, { action: "ROLLBACK" });
+  assert.equal(preference().plugin_version, "1.1.0");
+  assert.deepEqual(preference().value, { notify: true });
+  assert.deepEqual(cache().value, { warm: true });
+  const rollback = await lifecycle(app, { ...headers, "If-Match": confirm.headers.etag }, pluginId, { action: "ROLLBACK" });
   assert.equal(rollback.status, 200, JSON.stringify(rollback.body));
   assert.equal(rollback.body.data.active_version, "1.0.0");
   assert.deepEqual(rollback.body.data.granted_permissions, ["ui.slot.render", "network.request"]);
+  assert.equal((await readInstallation()).headers.etag, rollback.headers.etag);
+  assert.throws(preference, { code: "PLUGIN_PERMISSION_DENIED" });
+  assert.throws(cache, { code: "PLUGIN_PERMISSION_DENIED" });
 
   const uninstall = await lifecycle(app, headers, pluginId, { action: "UNINSTALL" });
   assert.equal(uninstall.status, 200, JSON.stringify(uninstall.body));
@@ -174,7 +191,7 @@ test("W6-05 AC-35 cloud: second-publisher example completes lifecycle with plugi
   const upgrade = await installGenerated(app, headers, plugin, "1.1.0");
   assert.equal(upgrade.body.data.status, "PENDING_PERMISSION_REVIEW");
   assert.equal(upgrade.body.data.active_version, "1.0.0");
-  const confirm = await lifecycle(app, headers, pluginId, { action: "ENABLE" });
+  const confirm = await lifecycle(app, { ...headers, "If-Match": upgrade.headers.etag }, pluginId, { action: "ENABLE" });
   assert.equal(confirm.body.data.active_version, "1.1.0");
   const rollback = await lifecycle(app, headers, pluginId, { action: "ROLLBACK" });
   assert.equal(rollback.body.data.active_version, "1.0.0");
@@ -324,8 +341,10 @@ test("W6-05 AC-36 cloud: plugin errors, cross-account access, signature substitu
     const app = newPluginApp();
     const { user, headers } = createPluginUser(app, "w605_rollback_tamper_user");
     assert.equal((await installGenerated(app, headers, official, "1.0.0")).status, 201);
-    assert.equal((await installGenerated(app, headers, official, "1.1.0")).status, 201);
-    assert.equal((await lifecycle(app, headers, official.plugin_id, { action: "ENABLE" })).status, 200);
+    const upgrade = await installGenerated(app, headers, official, "1.1.0");
+    assert.equal(upgrade.status, 201);
+    const confirm = await lifecycle(app, { ...headers, "If-Match": upgrade.headers.etag }, official.plugin_id, { action: "ENABLE" });
+    assert.equal(confirm.status, 200);
     const pkgV1 = app.pluginBroker.packages.get(official.plugin_id + "@1.0.0");
     pkgV1.artifactMap["assets/service-data.json"] = Buffer.from("tampered rollback target", "utf8").toString("base64");
     const rollback = await lifecycle(app, headers, official.plugin_id, { action: "ROLLBACK" });

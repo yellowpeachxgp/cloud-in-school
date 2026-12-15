@@ -1,3 +1,4 @@
+import { bindPluginCenter, renderPluginCenter } from "./plugin-center.mjs";
 import { renderAccountSupport } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -570,6 +571,10 @@ export function renderConsoleHtml(ctx = {}) {
     schools: {
       title: "学校服务管理",
       subtitle: "图书馆服务熔断开关与运维授权审批。"
+    },
+    plugins: {
+      title: "扩展中心",
+      subtitle: "核对发布者、版本、权限和安装状态。"
     },
     content: {
       title: "校园内容云控",
@@ -1580,6 +1585,7 @@ export function renderConsoleHtml(ctx = {}) {
   const activeMainHtml =
     activeNav === "reservations"
       ? renderReservationsView()
+      : activeNav === "plugins" && ctx.canOperatePlugins ? renderPluginCenter(ctx.pluginRows)
       : activeNav === "users" ? renderAccountSupport(ctx.support)
       : activeNav === "jobs"
         ? renderJobsView()
@@ -1668,6 +1674,7 @@ export function renderConsoleHtml(ctx = {}) {
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10L12 5 2 10l10 5 10-5z"/><path d="M6 12v5c0 1.7 2.7 3 6 3s6-1.3 6-3v-5"/></svg>
                     <span>学校服务</span>
                   </a>
+                  ${ctx.canOperatePlugins ? `<a class="nav-item ${activeNav === "plugins" ? "active" : ""}" href="/console/plugins"><span>扩展中心</span></a>` : ""}
                   <a class="nav-item ${activeNav === "content" ? "active" : ""}" href="/console/content">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49M7.76 16.24a6 6 0 0 1 0-8.49M19.07 4.93a10 10 0 0 1 0 14.14M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
                     <span>内容云控</span>
@@ -1848,6 +1855,7 @@ export function renderConsoleHtml(ctx = {}) {
         }
 
         function initDisConsoleStage() {
+        if (document.getElementById("extension-center")) (${bindPluginCenter.toString()})(apiFetch);
         // Copy QQ Group on admin club / competition cards
         document.querySelectorAll("[data-copy-qq]").forEach(function (btn) {
           if (btn.dataset.disBound) return;
