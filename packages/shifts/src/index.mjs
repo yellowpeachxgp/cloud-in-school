@@ -78,16 +78,18 @@ function weekView(ctx, week, exporting) {
     }
     registrations.push(visible);
   }
+  const readable = new Set(registrations.filter(r => r.member_id === actor ||
+    managed.has(r.shift_id)).map(r => r.registration_id));
   const requests = [];
   for (const req of week.requests) {
-    const direct = req.member_id === actor || related(req).some(id => managed.has(id));
-    if (!direct && !manager && req.partner_id !== actor) continue;
+    // 参与方不能兼任本次审核人。正文与审计沿用同一个决定，避免借部长身份取得对方理由。
+    const partner = req.partner_id === actor;
+    const direct = req.member_id === actor || (!partner && related(req).some(id => managed.has(id)));
+    if (!direct && !manager && !partner) continue;
     const { partner_registration_id, ...visible } = req;
     requests.push(direct ? visible : redact(visible));
+    if (direct) readable.add(req.request_id);
   }
-  // 审核依据按登记行裁剪。即使可以看同班名单，也不自动取得同班人的历史和请假内容。
-  const readable = new Set([...registrations, ...requests].filter(r => r.member_id === actor ||
-    managed.has(r.shift_id)).map(r => r.request_id ?? r.registration_id));
   const history = [];
   for (const event of week.history) {
     if (readable.has(event.resource_id)) history.push(event);

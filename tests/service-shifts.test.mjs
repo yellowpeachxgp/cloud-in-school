@@ -591,3 +591,35 @@ test("J23 旧版豁免默认抵扣，周次独立冻结规则，封账更正和�
     assert.equal(report.statistics.find(r => r.member_id === a.member).credited, day === first ? 1 : 0);
   }
 });
+
+test("J23 换班对方兼任部长仍看不到申请理由和审计副本，不能自审", async t => {
+  const f = await fixture(t, true);
+  const { a, lead, backup, owner, get, write, mutate } = f;
+  const { shifts } = await f.publish();
+  const [x, y] = shifts.map(s => s.shift_id);
+  const registration_id = data(await write(a, first, { action: "JOIN", shift_id: x })).resource_id;
+  data(await write(lead, first, { action: "JOIN", shift_id: y }));
+  const privateNote = "不可展示给换班对方的个人说明";
+  const request_id = data(await write(a, first, {
+    action: "SWAP", registration_id, partner_id: lead.member, target_shift_id: y, reason: privateNote
+  })).resource_id;
+  async function checkPartner(status) {
+    const view = await get(lead, first);
+    assert.equal(view.requests[0].status, status);
+    assert.equal(view.requests[0].reason, undefined);
+    assert.ok(!JSON.stringify(view).includes(privateNote));
+  }
+  await checkPartner("OFFERED");
+  data(await write(lead, first, { action: "RESPOND", request_id, accept: true, reason }));
+  await checkPartner("PENDING");
+  const review = { action: "REVIEW", request_id, shift_id: x, approve: true, reason,
+    expected_version: (await get(lead, first)).version };
+  assert.equal((await write(lead, first, review)).status, 403);
+  await mutate(owner, first, { action: "ASSIGN", shift_id: x, leader_id: backup.member });
+  assert.equal((await get(backup, first)).requests[0].reason, privateNote);
+  assert.equal((await get(a, first)).requests[0].reason, privateNote);
+  f.restart();
+  await checkPartner("PENDING");
+  data(await write(a, first, { action: "WITHDRAW_REQUEST", request_id, reason }));
+  await checkPartner("WITHDRAWN");
+});
