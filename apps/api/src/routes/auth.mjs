@@ -190,6 +190,7 @@ export function createAuthRoutes(ctx) {
       status: 302,
       headers: {
         "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
         "set-cookie": "dis_web_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0",
         Location: "/"
       },
