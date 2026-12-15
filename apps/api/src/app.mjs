@@ -393,6 +393,7 @@ export function createCampusCloudApp(options = {}) {
     }
     const user = store.users.get(cloudUserId);
     if (!user || !user.sso_access_token) return;
+    reservationEngine.assertUserReservationsPersisted(cloudUserId);
     const bindings = store.recordsForUser("schoolBindings", cloudUserId).filter((b) => !b.revoked_at);
     const plans = store.recordsForUser("reservationPlans", cloudUserId).filter((p) => p.enabled !== false);
     const jobs = store.recordsForUser("reservationJobs", cloudUserId);
@@ -433,6 +434,7 @@ export function createCampusCloudApp(options = {}) {
   async function buildUserSyncSnapshot(cloudUserId) {
     const user = store.users.get(cloudUserId);
     const wallet = await financeService.getWalletSnapshot(cloudUserId);
+    reservationEngine.assertUserReservationsPersisted(cloudUserId);
     const bindings = store.recordsForUser("schoolBindings", cloudUserId)
       .filter((b) => !b.revoked_at)
       .map((b) => ({

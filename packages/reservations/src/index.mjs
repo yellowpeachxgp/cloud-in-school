@@ -2347,6 +2347,15 @@ export class TripleScheduleEngine {
     }
   }
 
+  assertUserReservationsPersisted(userId) {
+    this.store.assertStorageWritable?.();
+    for (const collection of ["reservationJobs", "reservationPlans"]) {
+      if (this.store.recordsForUser(collection, userId).some(row => row._stopPersistencePending)) {
+        throw new ContractError("STORAGE_PERSISTENCE_FAILED", "预约变更尚未确认保存，请稍后只读核实");
+      }
+    }
+  }
+
   assertReservationEvidencePersisted(job) {
     this.store.assertStorageWritable?.();
     const plan = job.plan_id ? this.store.reservationPlans.get(job.plan_id) : null;

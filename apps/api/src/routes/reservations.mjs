@@ -25,6 +25,7 @@ export function createReservationsRoutes(ctx) {
 
   return [
   route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth, headers, nowMs }) => {
+    reservationEngine.assertUserReservationsPersisted(auth.cloudUserId);
     const plans = store.recordsForUser("reservationPlans", auth.cloudUserId);
     const result = { status: 200, code: "RESERVATION_PLANS_LISTED", data: { plans } };
     // 原键只定位本人已经提交的回执，不消费报价、不创建或重放任务。
@@ -267,6 +268,7 @@ export function createReservationsRoutes(ctx) {
   ),
 
   route("GET", "/api/v1/reservation-jobs", "listReservationJobs", "bearer", async ({ auth }) => {
+    reservationEngine.assertUserReservationsPersisted(auth.cloudUserId);
     const jobs = store.recordsForUser("reservationJobs", auth.cloudUserId).map((j) => {
       store.syncJobDisplayStatus?.(j);
       return j;

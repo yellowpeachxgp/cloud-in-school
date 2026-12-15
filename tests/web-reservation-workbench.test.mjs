@@ -950,12 +950,15 @@ test("C03 #61 学校回查后快照故障，退座证据和任务详情连续拒
       assert.equal(btn.getAttribute("data-verify-seat-job"), job.id);
       assert.doesNotMatch(w.html.split("<script src=")[0], /学校已退座|data-cancel-seat-job=/);
       for (let attempt = 0; attempt < 2; attempt++) {
-        for (const url of [path, path + "/evidence"]) {
+        for (const url of [path, path + "/evidence", plansUrl, "/api/v1/reservation-jobs", "/api/v1/sync/snapshot"]) {
           const result = await inject({ method: "GET", url });
           assert.equal(result.status, 503);
           assert.equal(result.body.code, "STORAGE_PERSISTENCE_FAILED");
           assert.doesNotMatch(JSON.stringify(result.body), /SCHOOL_CANCELLED|已退座/);
         }
+        const push = await inject({ method: "POST", url: "/api/v1/sync/snapshot", body: {} });
+        assert.equal(push.status, 503);
+        assert.equal(push.body.code, "STORAGE_PERSISTENCE_FAILED");
         await btn.events.click();
         assert.match(w.feedback(), /退座结果待核实/);
         assert.equal(btn.disabled, false);
