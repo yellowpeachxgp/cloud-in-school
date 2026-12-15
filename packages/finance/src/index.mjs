@@ -841,22 +841,23 @@ export class FinanceSagaService {
   _requireRefundParties(req, approverRef) {
     if (req.created_by === approverRef || !this._hasFinanceApproverRole(req.created_by) ||
         !this._hasFinanceApproverRole(approverRef)) {
-      req.status = "FAILED";
-      req.result_error = "APPROVER_ROLE_LOST";
-      this.store.flushSnapshotStrictSync?.();
+      this._updateRefundRequest(req, { status: "FAILED", result_error: "APPROVER_ROLE_LOST" });
       throw new ContractError("FORBIDDEN", "退款申请人和复核人必须是两名仍有财务权限的人员，请重新申请");
     }
   }
 
   // 此处只执行同步修改和严格落盘，不能在其间等待网络。发布前失败恢复同一批对象，
   // 避免另一个请求把内存里的成功当作持久回执。发布后不回滚，由存储层隔离并核验。
-  _commitRefund({ order, req, op, eventKey }, change) {
+  _commitRefund({ order, req, op, eventKey, newRequest, expiring = [] }, change) {
     this.store.assertStorageWritable?.();
     if (typeof this.store.flushSnapshotStrictSync !== "function") {
       throw new ContractError("STORAGE_PERSISTENCE_FAILED", "退款记录暂时无法可靠保存，请稍后核实");
     }
-    const previous = [order, req, op].filter(Boolean).map(row => [row, { ...row }]);
+    const previous = [order, req, op, ...expiring].filter(Boolean).map(row => [row, { ...row }]);
     const audit = this.store.auditEvents?.slice();
+    // 只撤销本次插入的索引项，保留同一用户已有的集合及引用。
+    const byUser = newRequest && this.store._idxIdsByUser?.get("refundRequests");
+    const hadIndex = byUser?.has(newRequest.cloud_user_id);
     try {
       const result = change();
       this.store.flushSnapshotStrictSync();
@@ -868,7 +869,13 @@ export class FinanceSagaService {
           for (const key of Object.keys(row)) if (!Object.hasOwn(snapshot, key)) delete row[key];
           Object.assign(row, snapshot);
         }
-        if (!op) this.store.financeOperations.delete(eventKey);
+        if (newRequest) {
+          this.store.refundRequests.delete(newRequest.id);
+          const ids = byUser?.get(newRequest.cloud_user_id);
+          ids?.delete(newRequest.id);
+          if (!hadIndex && ids?.size === 0) byUser.delete(newRequest.cloud_user_id);
+        }
+        if (eventKey && !op) this.store.financeOperations.delete(eventKey);
         if (audit) this.store.auditEvents.splice(0, this.store.auditEvents.length, ...audit);
       }
       const failure = new ContractError(
@@ -879,6 +886,10 @@ export class FinanceSagaService {
       failure.commitPublished = published;
       throw failure;
     }
+  }
+
+  _updateRefundRequest(req, fields) {
+    return this._commitRefund({ req }, () => Object.assign(req, fields));
   }
 
   _settleRefund({ order, req, op, eventKey, nowMs, probe, bridgeRes }) {
@@ -941,31 +952,15 @@ export class FinanceSagaService {
       if (order.payment_state !== "PAID") {
         throw new ContractError("CONFLICT", "Only PAID orders are eligible for refund");
       }
-      // Lazily expire stale requests: an un-approved request past its TTL must
-      // not block future refunds for this order forever. In-flight statuses
-      // (EXECUTING/RESULT_UNKNOWN) are never expired — money may be moving.
-      for (const r of this.store.refundRequests.values()) {
-        if (
-          r.order_id === orderId &&
-          ["PENDING_APPROVAL", "APPROVED"].includes(r.status) &&
-          Date.parse(r.expires_at) <= nowMs
-        ) {
-          r.status = "EXPIRED";
-          r.result_error = "Expired before execution";
+      // 先收集待过期申请。只有新申请校验通过，才与新增记录、索引和审计一起提交。
+      const expiring = [];
+      for (const prior of this.store.refundRequests.values()) {
+        if (prior.order_id !== orderId) continue;
+        if (["PENDING_APPROVAL", "APPROVED"].includes(prior.status) && Date.parse(prior.expires_at) <= nowMs) {
+          expiring.push(prior);
+        } else if (["PENDING_APPROVAL", "APPROVED", "EXECUTING", "RESULT_UNKNOWN"].includes(prior.status)) {
+          throw new ContractError("CONFLICT", "已有未结束的退款申请，请先核对原申请");
         }
-      }
-      // Single-refund-per-order contract: an active request or a completed
-      // refund operation for the same order must be rejected outright.
-      const activeRequest = [...this.store.refundRequests.values()].find(
-        (r) =>
-          r.order_id === orderId &&
-          ["PENDING_APPROVAL", "APPROVED", "EXECUTING", "RESULT_UNKNOWN"].includes(r.status)
-      );
-      if (activeRequest) {
-        throw new ContractError(
-          "CONFLICT",
-          "An active refund request already exists for this order; complete or expire it first"
-        );
       }
       const existingOp = this.store.financeOperations.get(buildRefundEventKey(orderId));
       if (existingOp && ["SUCCEEDED", "IN_FLIGHT", "FAILED_RETRYABLE"].includes(existingOp.status)) {
@@ -1007,21 +1002,24 @@ export class FinanceSagaService {
         executed_at: null,
         result_error: null
       };
-      this.store.refundRequests.set(req.id, req);
-      this.store.indexUserScoped?.("refundRequests", req.id, req.cloud_user_id);
-      this.store.recordAudit({
-        actor_kind: "FINANCE_OPERATOR",
-        actor_ref: actorRef,
-        action: "REFUND_REQUEST_CREATED",
-        resource_kind: "refund_request",
-        resource_ref: req.id,
-        outcome: "PENDING_APPROVAL",
-        detail: { order_id: orderId, amount_micropeach: resolvedMicro, reason: cleanReason }
+      return this._commitRefund({ newRequest: req, expiring }, () => {
+        for (const prior of expiring) {
+          prior.status = "EXPIRED";
+          prior.result_error = "执行前已过期";
+        }
+        this.store.refundRequests.set(req.id, req);
+        this.store.indexUserScoped?.("refundRequests", req.id, req.cloud_user_id);
+        this.store.recordAudit({
+          actor_kind: "FINANCE_OPERATOR",
+          actor_ref: actorRef,
+          action: "REFUND_REQUEST_CREATED",
+          resource_kind: "refund_request",
+          resource_ref: req.id,
+          outcome: "PENDING_APPROVAL",
+          detail: { order_id: orderId, amount_micropeach: resolvedMicro, reason: cleanReason }
+        });
+        return req;
       });
-      if (typeof this.store.flushSnapshotStrictSync === "function") {
-        this.store.flushSnapshotStrictSync();
-      }
-      return req;
     });
   }
 
@@ -1047,28 +1045,28 @@ export class FinanceSagaService {
         throw new ContractError("CONFLICT", `Refund request is ${req.status}, cannot approve`);
       }
       if (nowMs > Date.parse(req.expires_at)) {
-        req.status = "EXPIRED";
-        if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
+        this._updateRefundRequest(req, { status: "EXPIRED" });
         throw new ContractError("CONFLICT", "Refund request expired; create a new one");
       }
       if (!approverRef || approverRef === req.created_by) {
         throw new ContractError("FORBIDDEN", "Refund approval requires a DISTINCT second approver; self-approval is rejected");
       }
       this._requireRefundParties(req, approverRef);
-      req.status = "APPROVED";
-      req.approved_by = approverRef;
-      req.approved_at = new Date(nowMs).toISOString();
-      this.store.recordAudit({
-        actor_kind: "FINANCE_OPERATOR",
-        actor_ref: approverRef,
-        action: "REFUND_REQUEST_APPROVED",
-        resource_kind: "refund_request",
-        resource_ref: req.id,
-        outcome: "APPROVED",
-        detail: { order_id: req.order_id, created_by: req.created_by }
+      return this._commitRefund({ req }, () => {
+        req.status = "APPROVED";
+        req.approved_by = approverRef;
+        req.approved_at = new Date(nowMs).toISOString();
+        this.store.recordAudit({
+          actor_kind: "FINANCE_OPERATOR",
+          actor_ref: approverRef,
+          action: "REFUND_REQUEST_APPROVED",
+          resource_kind: "refund_request",
+          resource_ref: req.id,
+          outcome: "APPROVED",
+          detail: { order_id: req.order_id, created_by: req.created_by }
+        });
+        return req;
       });
-      if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
-      return req;
     });
   }
 
@@ -1116,10 +1114,10 @@ export class FinanceSagaService {
         operation.refund_request_id === requestId && req.id === requestId && req.amount_micropeach === resolvedMicro &&
         order.id === orderId && req.order_id === orderId && req.cloud_user_id === cloudUserId && order.cloud_user_id === cloudUserId;
       if (req.status === "APPROVED" && nowMs > Date.parse(req.expires_at)) {
-        req.status = "EXPIRED";
-        this.store.flushSnapshotStrictSync?.();
+        this._updateRefundRequest(req, { status: "EXPIRED" });
         throw new ContractError("CONFLICT", "退款申请已过期，请重新申请");
       }
+      let retryEvidence;
       const isFirstDispatch = req.status === "APPROVED";
       if (isFirstDispatch) {
         // First dispatch: re-verify the immutable hash AND that both approval
@@ -1132,9 +1130,7 @@ export class FinanceSagaService {
           order
         });
         if (expectedHash !== req.request_hash) {
-          req.status = "FAILED";
-          req.result_error = "REQUEST_STALE";
-          if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
+          this._updateRefundRequest(req, { status: "FAILED", result_error: "REQUEST_STALE" });
           throw new ContractError(
             "CONFLICT",
             "Order state changed since approval; the refund request is stale and a new request is required"
@@ -1142,18 +1138,13 @@ export class FinanceSagaService {
         }
         this._requireRefundParties(req, req.approved_by);
         if (order.payment_state !== "PAID") {
-          req.status = "FAILED";
-          req.result_error = "ORDER_NOT_PAID";
-          if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
+          this._updateRefundRequest(req, { status: "FAILED", result_error: "ORDER_NOT_PAID" });
           throw new ContractError("CONFLICT", "Order is no longer in a refundable state");
         }
       } else {
         // 资金可能已经发出，原审批人撤权不妨碍当前财务人员按原事件键核对。
         if (!op) {
-          req.result_error = "MANUAL_REVIEW: dispatch evidence missing; do not reissue under a new key";
-          if (typeof this.store.flushSnapshotStrictSync === "function") {
-            try { this.store.flushSnapshotStrictSync(); } catch { /* recoverable */ }
-          }
+          this._updateRefundRequest(req, { result_error: "MANUAL_REVIEW: 缺少派发记录，请核对原事件，禁止换键重发" });
           throw new ContractError(
             "CONFLICT",
             "Refund marked dispatched but no operation record exists — route to manual reconciliation instead of re-dispatching"
@@ -1181,20 +1172,20 @@ export class FinanceSagaService {
         if (probe.outcome === "APPLIED") {
           return this._settleRefund({ order, req, op, eventKey, nowMs, probe });
         }
-        op.last_reconcile_evidence = probe;
         // 真实资金只回查。仅隔离账本明确证明未收到且支持原键复用时可继续模拟执行。
         const sandboxRetry = req.status === "RESULT_UNKNOWN" && this.financeBridge.realDebitsEnabled === false &&
           this.financeBridge.supportsProvenKeyReuse === true && probe.outcome === "PROVEN_NOT_APPLIED";
         if (!sandboxRetry) {
-          req.result_error = "MANUAL_REVIEW: 退款未确认到账，请按原事件核对";
-          if (typeof this.store.flushSnapshotStrictSync === "function") {
-            try { this.store.flushSnapshotStrictSync(); } catch { /* recoverable */ }
-          }
+          this._commitRefund({ req, op }, () => {
+            op.last_reconcile_evidence = probe;
+            req.result_error = "MANUAL_REVIEW: 退款未确认到账，请按原事件核对";
+          });
           throw new ContractError(
             "CONFLICT",
             "退款未确认到账，请按原记录核对，不重复发起退款"
           );
         }
+        retryEvidence = probe;
       }
 
       if (op && isFirstDispatch && (
@@ -1215,6 +1206,7 @@ export class FinanceSagaService {
       };
       this._commitRefund({ order, req, op, eventKey }, () => {
         if (!op) this.store.financeOperations.set(eventKey, dispatch);
+        if (retryEvidence) dispatch.last_reconcile_evidence = retryEvidence;
         dispatch.payload_hash = payloadHash;
         dispatch.refund_request_id = req.id;
         dispatch.status = "IN_FLIGHT";
