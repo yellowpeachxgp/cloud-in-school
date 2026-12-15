@@ -7,7 +7,7 @@ import { createCampusCloudApp } from '../apps/api/src/app.mjs';
 import { IsolatedFinanceBridge, buildFinancePayloadHash, buildRefundEventKey } from '../packages/finance/src/index.mjs';
 import { renderConsoleHtml } from '../apps/console/src/main.mjs';
 
-async function approvedRefund(t, financeBridge) {
+function paidOrder(t, financeBridge) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refund-business-'));
   const app = createCampusCloudApp({ requireAdminAccess: false, ...(financeBridge ? { financeBridge } : {}),
     storeOptions: { snapshotPath: path.join(dir, 'state.json'), requireDurableSnapshot: true } });
@@ -21,6 +21,11 @@ async function approvedRefund(t, financeBridge) {
   const order = { id: '10000000-0000-4000-8000-000000000001', cloud_user_id: buyer.id, payment_state: 'PAID', price_micropeach: 10000,
     price_peach: 1, paid_at: new Date().toISOString() };
   app.store.reservationOrders.set(order.id, order);
+  return { app, order, headersA, headersB, adminA };
+}
+
+async function approvedRefund(t, financeBridge) {
+  const { app, order, headersA, headersB, adminA } = paidOrder(t, financeBridge);
   const created = await app.inject({ method: 'POST', url: `/api/v1/admin/orders/${order.id}/refund-requests`,
     headers: headersA, body: { amount_micropeach: 10000, reason: '隔离退款回归' } });
   assert.equal(created.status, 202);
@@ -172,8 +177,9 @@ test('原退款载荷冲突时申请、旧流水归属、审计和磁盘均保�
     })
   };
   store.financeOperations.set(key, op);
-  for (const status of ['APPROVED', 'RESULT_UNKNOWN']) {
+  for (const [status, expired] of [['APPROVED', false], ['APPROVED', true], ['RESULT_UNKNOWN', true]]) {
     req.status = status;
+    if (expired) req.expires_at = new Date(0).toISOString();
     if (status === 'RESULT_UNKNOWN') {
       op.refund_request_id = requestId;
       op.status = 'FAILED_RETRYABLE';
@@ -216,4 +222,75 @@ test('旧流水重新审批后派发前落盘失败，恢复原关联且上游�
   const disk = persistedRefund(store, order.id, requestId);
   assert.deepEqual(disk.request, before.req);
   assert.deepEqual(disk.op, before.op);
+});
+
+test('旧退款对账核实载荷后严格保存，故障恢复只读原事件且仅记录一次成功', async t => {
+  const reads = [], writes = [];
+  const { app, order, headersA } = paidOrder(t, {
+    async adjustBalanceIdempotent({ eventKey }) { writes.push(eventKey); return { ok: true }; },
+    async queryOperationResult(eventKey) {
+      reads.push(eventKey);
+      if (reads.length === 1) op.payload_hash = 'changed';
+      return { outcome: 'APPLIED', event_key: eventKey };
+    }
+  });
+  const { store } = app;
+  const key = buildRefundEventKey(order.id);
+  const op = {
+    kind: 'REFUND', event_key: key, order_id: order.id, amount_micropeach: order.price_micropeach,
+    refund_request_id: null, status: 'IN_FLIGHT', legacy_reconcile_required: true, payload_hash: 'conflict'
+  };
+  const reconcile = () => app.inject({
+    method: 'POST', url: '/api/v1/admin/orders/' + order.id + '/refund-reconcile', headers: headersA
+  });
+  store.financeOperations.set(key, op);
+  assert.equal((await reconcile()).status, 409);
+  assert.deepEqual(reads, []);
+  op.payload_hash = null;
+  assert.equal((await reconcile()).status, 409);
+  assert.deepEqual(reads, [key]);
+  assert.equal(op.status, 'IN_FLIGHT');
+  assert.equal(order.payment_state, 'PAID');
+
+  op.payload_hash = null;
+  store.flushSnapshotStrictSync();
+  const before = structuredClone({ order, op, audit: store.auditEvents });
+  const disk = fs.readFileSync(store.snapshotPath);
+  store._persistFaultInject = 'tmp_fsync';
+  const failed = await reconcile();
+  assert.equal(failed.status, 503);
+  assert.equal(failed.body.code, 'STORAGE_PERSISTENCE_FAILED');
+  assert.equal(store._snapshotFlushTimer, null);
+  assert.ok(disk.equals(fs.readFileSync(store.snapshotPath)));
+  assert.deepEqual({ order, op, audit: store.auditEvents }, before);
+
+  store._persistFaultInject = null;
+  assert.equal((await reconcile()).status, 200);
+  assert.deepEqual(reads, [key, key, key]);
+  assert.deepEqual(writes, []);
+  const data = JSON.parse(fs.readFileSync(store.snapshotPath, 'utf8'));
+  assert.equal(new Map(data.reservationOrders).get(order.id).payment_state, 'REFUNDED');
+  assert.equal(new Map(data.financeOperations).get(key).status, 'SUCCEEDED');
+  assert.equal(data.auditEvents.filter(row => row.action === 'LEGACY_REFUND_RECONCILED').length, 1);
+});
+
+test('上游等待期间流水被替换，迟到成功不能凭脱离存储的对象报到账', async t => {
+  let writes = 0;
+  const { app, order, requestId, execute } = await approvedRefund(t, {
+    async adjustBalanceIdempotent({ eventKey }) {
+      writes++;
+      const op = app.store.financeOperations.get(eventKey);
+      app.store.financeOperations.set(eventKey, { ...op, refund_request_id: 'other-request' });
+      return { ok: true };
+    }
+  });
+  assert.equal((await execute()).status, 409);
+  assert.equal((await execute()).status, 409);
+  assert.equal(writes, 1);
+  const { store } = app;
+  assert.equal(store.financeOperations.get(buildRefundEventKey(order.id)).refund_request_id, 'other-request');
+  assert.equal(store.refundRequests.get(requestId).status, 'EXECUTING');
+  assert.equal(order.payment_state, 'PAID');
+  assert.equal(store.auditEvents.some(row => row.action === 'REFUND_ORDER'), false);
+  assert.equal(persistedRefund(store, order.id, requestId).request.status, 'EXECUTING');
 });

@@ -31,6 +31,16 @@ export function buildFinancePayloadHash({ kind, orderId, eventKey, amountMicrope
     .digest("hex");
 }
 
+// 老快照可能缺少摘要，仍须按原事件、订单和金额核对。有摘要时还须逐字匹配。
+function refundPayload(orderId, amountMicropeach) {
+  const eventKey = buildRefundEventKey(orderId);
+  const payloadHash = buildFinancePayloadHash({ kind: "REFUND", orderId, eventKey, amountMicropeach });
+  const matches = op => op.kind === "REFUND" && op.event_key === eventKey &&
+    op.order_id === orderId && op.amount_micropeach === amountMicropeach &&
+    (op.payload_hash == null || op.payload_hash === payloadHash);
+  return { eventKey, payloadHash, matches };
+}
+
 function computeRetryBackoffMs(attemptCount) {
   const exp = Math.min(Math.max(Number(attemptCount) || 1, 1), 8);
   const base = Math.min(30_000 * 2 ** (exp - 1), 15 * 60_000);
@@ -1083,11 +1093,6 @@ export class FinanceSagaService {
       if (!["APPROVED", "EXECUTING", "RESULT_UNKNOWN", "REFUNDED"].includes(req.status)) {
         throw new ContractError("CONFLICT", "当前退款申请状态不允许执行");
       }
-      if (req.status === "APPROVED" && nowMs > Date.parse(req.expires_at)) {
-        req.status = "EXPIRED";
-        this.store.flushSnapshotStrictSync?.();
-        throw new ContractError("CONFLICT", "退款申请已过期，请重新申请");
-      }
       const order = this.store.reservationOrders.get(req.order_id);
       if (!order) throw new ContractError("NOT_FOUND", "Order not found");
 
@@ -1095,19 +1100,25 @@ export class FinanceSagaService {
       if (order.id !== req.order_id || order.cloud_user_id !== req.cloud_user_id) {
         throw new ContractError("CONFLICT", "退款申请与账单归属不一致，请先核对");
       }
-      const eventKey = buildRefundEventKey(order.id);
+      const orderId = order.id;
+      const cloudUserId = order.cloud_user_id;
       const resolvedMicro = req.amount_micropeach;
       const resolvedPeach = resolvedMicro / MICROPEACH_PER_PEACH;
-      const payloadHash = buildFinancePayloadHash({
-        kind: "REFUND",
-        orderId: order.id,
-        eventKey,
-        amountMicropeach: resolvedMicro
-      });
+      const { eventKey, payloadHash, matches } = refundPayload(orderId, resolvedMicro);
       const op = this.store.financeOperations.get(eventKey);
-      // 在改动申请、流水归属或查询上游之前，先核实原事件载荷。
-      if (op?.payload_hash && op.payload_hash !== payloadHash) {
-        throw new ContractError("CONFLICT", "退款流水与原金额不一致，请先核对");
+      // 过期或失权处理也会修改申请，必须先排除原事件载荷冲突。
+      if (req.id !== requestId || (op && !matches(op))) {
+        throw new ContractError("CONFLICT", "退款流水与原申请不一致，请先核对");
+      }
+      const matchesRequest = operation =>
+        this.store.refundRequests.get(requestId) === req && this.store.reservationOrders.get(orderId) === order &&
+        this.store.financeOperations.get(eventKey) === operation && matches(operation) &&
+        operation.refund_request_id === requestId && req.id === requestId && req.amount_micropeach === resolvedMicro &&
+        order.id === orderId && req.order_id === orderId && req.cloud_user_id === cloudUserId && order.cloud_user_id === cloudUserId;
+      if (req.status === "APPROVED" && nowMs > Date.parse(req.expires_at)) {
+        req.status = "EXPIRED";
+        this.store.flushSnapshotStrictSync?.();
+        throw new ContractError("CONFLICT", "退款申请已过期，请重新申请");
       }
       const isFirstDispatch = req.status === "APPROVED";
       if (isFirstDispatch) {
@@ -1148,15 +1159,7 @@ export class FinanceSagaService {
             "Refund marked dispatched but no operation record exists — route to manual reconciliation instead of re-dispatching"
           );
         }
-        const expectedMicropeach = req.amount_micropeach;
-        const cloudUserId = order.cloud_user_id;
-        const matchesRequest = () => op.kind === "REFUND" && op.event_key === eventKey &&
-          (!op.payload_hash || op.payload_hash === payloadHash) &&
-          op.order_id === order.id && order.id === req.order_id &&
-          op.amount_micropeach === expectedMicropeach && req.amount_micropeach === expectedMicropeach &&
-          op.refund_request_id === requestId && req.id === requestId &&
-          req.cloud_user_id === cloudUserId && order.cloud_user_id === cloudUserId;
-        if (!matchesRequest()) {
+        if (!matchesRequest(op)) {
           throw new ContractError("CONFLICT", "退款流水与申请不一致，请人工核对");
         }
         if (op.status === "SUCCEEDED") {
@@ -1168,13 +1171,11 @@ export class FinanceSagaService {
         }
         const probe =
           typeof this.financeBridge.queryOperationResult === "function"
-            ? await this.financeBridge.queryOperationResult(eventKey, { expectedMicropeach, cloudUserId })
+            ? await this.financeBridge.queryOperationResult(eventKey, { expectedMicropeach: resolvedMicro, cloudUserId })
             : { outcome: "UNKNOWN", reason: "no_readback_probe" };
         // 只读查询尚未改变资金。等待回执期间操作人失权就保留原状态，交由在权人员接手。
         this._requireFinanceOperator(actorRef);
-        if (this.store.refundRequests.get(requestId) !== req ||
-            this.store.reservationOrders.get(order.id) !== order ||
-            this.store.financeOperations.get(eventKey) !== op || !matchesRequest()) {
+        if (!matchesRequest(op)) {
           throw new ContractError("CONFLICT", "核对期间退款记录已变化，请重新查询");
         }
         if (probe.outcome === "APPLIED") {
@@ -1197,9 +1198,7 @@ export class FinanceSagaService {
       }
 
       if (op && isFirstDispatch && (
-        op.status !== "FAILED" || op.reconcile_evidence?.outcome !== "PROVEN_NOT_APPLIED" ||
-        op.kind !== "REFUND" || op.event_key !== eventKey || op.order_id !== order.id ||
-        op.amount_micropeach !== resolvedMicro
+        op.status !== "FAILED" || op.reconcile_evidence?.outcome !== "PROVEN_NOT_APPLIED"
       )) {
         throw new ContractError("CONFLICT", "原退款流水尚未核清，不能发起新的退款");
       }
@@ -1228,6 +1227,13 @@ export class FinanceSagaService {
         req.executed_at ??= dispatch.updated_at;
       });
       const user = this.store.users.get(order.cloud_user_id);
+      // 资金发出后不再依赖操作人权限，但回执只能写回仍然匹配的原申请。
+      const assertDispatch = () => {
+        if (!matchesRequest(dispatch) || dispatch.payload_hash !== payloadHash ||
+            req.status !== "EXECUTING" || dispatch.status !== "IN_FLIGHT") {
+          throw new ContractError("CONFLICT", "资金请求发出后原流水已变化，请按原事件核对");
+        }
+      };
       let bridgeRes;
       try {
         bridgeRes = await this.financeBridge.adjustBalanceIdempotent({
@@ -1244,6 +1250,7 @@ export class FinanceSagaService {
         }
       } catch (err) {
         // 请求可能已到达上游，后续仅按原申请和原事件键核实。
+        assertDispatch();
         this._commitRefund({ order, req, op: dispatch, eventKey }, () => {
           dispatch.status = "FAILED_RETRYABLE";
           dispatch.last_error_code = err?.code || "SSO_UNAVAILABLE";
@@ -1255,6 +1262,7 @@ export class FinanceSagaService {
       }
 
       // 上游已成功，严格保存失败必须向调用方报告，不能转成延迟保存后返回成功。
+      assertDispatch();
       return this._settleRefund({ order, req, op: dispatch, eventKey, nowMs, bridgeRes });
     });
   }
@@ -1295,11 +1303,14 @@ export class FinanceSagaService {
     const eventKey = buildRefundEventKey(orderId);
     const preOp = this.store.financeOperations.get(eventKey);
     if (!preOp) throw new ContractError("NOT_FOUND", "No refund operation exists for this order");
-    if (preOp.kind !== "REFUND" || preOp.order_id !== orderId || preOp.event_key !== eventKey ||
-        (preOp.refund_request_id && this.store.refundRequests.has(preOp.refund_request_id))) {
+    const expectedMicropeach = preOp.amount_micropeach;
+    const { matches } = refundPayload(orderId, expectedMicropeach);
+    const originalRequestId = preOp.refund_request_id;
+    const originalHash = preOp.payload_hash;
+    if (preOrder.id !== orderId || !matches(preOp) || !Number.isSafeInteger(expectedMicropeach) || expectedMicropeach <= 0 ||
+        (originalRequestId && this.store.refundRequests.has(originalRequestId))) {
       throw new ContractError("CONFLICT", "请核对原退款流水，双人审批的退款须从原申请核对");
     }
-    const expectedMicropeach = preOp.amount_micropeach;
     const cloudUserId = preOrder.cloud_user_id;
     const probe = await this.financeBridge.queryOperationResult(eventKey, { expectedMicropeach, cloudUserId });
 
@@ -1309,8 +1320,8 @@ export class FinanceSagaService {
       const order = this.store.reservationOrders.get(orderId);
       const op = this.store.financeOperations.get(eventKey);
       if (!order || !op) throw new ContractError("NOT_FOUND", "Order or operation vanished");
-      if (op !== preOp || order !== preOrder || op.amount_micropeach !== expectedMicropeach ||
-          order.cloud_user_id !== cloudUserId) {
+      if (op !== preOp || order !== preOrder || !matches(op) || op.payload_hash !== originalHash ||
+          op.refund_request_id !== originalRequestId || order.id !== orderId || order.cloud_user_id !== cloudUserId) {
         throw new ContractError("CONFLICT", "核对期间原账单或流水已变化，请重新查询");
       }
       if (op.refund_request_id && this.store.refundRequests.get(op.refund_request_id)) {
