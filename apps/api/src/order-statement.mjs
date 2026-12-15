@@ -75,7 +75,12 @@ export function orderStatement(store, params) {
     if (!settled && debit?.status === "SUCCEEDED") problems.push("扣款与订单状态不符");
     if (state === "REFUNDED" && !order.refund_amount_micropeach) problems.push("退还凭据缺失或矛盾");
     if (state !== "REFUNDED" && refund?.status === "SUCCEEDED") problems.push("退还与订单状态不符");
-    if (refund && refund.status !== "SUCCEEDED") problems.push("退还尚未确认");
+    // 此页面只能申请全额退还，原事件金额必须一致。
+    const notApplied = refund?.status === "FAILED" && refund.kind === "REFUND" &&
+      refund.reconcile_evidence?.outcome === "PROVEN_NOT_APPLIED" && !refund.legacy_reconcile_required &&
+      refund.order_id === order.id && refund.event_key === buildRefundEventKey(order.id) &&
+      refund.amount_micropeach === price && consistent(refund);
+    if (refund && refund.status !== "SUCCEEDED" && !notApplied) problems.push("退还尚未确认");
     if (state === "DEBIT_PENDING") problems.push("扣款待确认");
     else if (state === "PAYMENT_DUE") problems.push("尚有欠款");
     else if (!settled && !(state === "NOT_REQUIRED" && price === 0)) problems.push("订单状态待核实");
