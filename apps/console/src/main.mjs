@@ -1,3 +1,4 @@
+import { renderAccountSupport } from "./account-support.mjs";
 import http from "node:http";
 import {
   DEFAULT_RESERVATION_PRICE_MICROPEACH,
@@ -378,6 +379,10 @@ export function renderConsoleHtml(ctx = {}) {
       title: "运维总览",
       subtitle: "站点运行指标、学校服务状态、接入用户与最近审计事件。"
     },
+    users: {
+      title: "接入用户",
+      subtitle: "查询云账号、学校身份、同步设备及旧帖归属。"
+    },
     jobs: {
       title: "预约任务管理",
       subtitle: "全站图书馆占座任务与三段式调度事件监控。"
@@ -501,7 +506,7 @@ export function renderConsoleHtml(ctx = {}) {
               ${userRoles.slice(0, 4).map((r) => xpeachBadge(r, "peach")).join("")}
             </div>
             <div class="xp-row-card-meta">
-              <span>主体：<code>${escapeHtml(u.subject || "-")}</code></span>
+
               <span>角色：<code>${escapeHtml(u.role || "user")}</code></span>
               <span>ID：<code>${escapeHtml(String(u.id || "-").slice(0, 12))}</code></span>
             </div>
@@ -645,10 +650,10 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box" aria-hidden="true">👥</div>
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">接入用户 (${allUsers.length})</h2>
+              <h2 class="xp-entity-title">最近接入的用户</h2>
               ${xpeachBadge("XPeach OIDC 接入", "primary")}
             </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">已通过 XPeach 统一认证接入本站的全站用户与角色分配。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;"><a href="/console/users">查询全部账号与学校身份</a></p>
           </div>
         </div>
         <div class="xp-row-list">
@@ -1460,6 +1465,7 @@ export function renderConsoleHtml(ctx = {}) {
   const activeMainHtml =
     activeNav === "reservations"
       ? renderReservationsView()
+      : activeNav === "users" ? renderAccountSupport(ctx.support)
       : activeNav === "jobs"
         ? renderJobsView()
         : activeNav === "orders"
@@ -1531,6 +1537,7 @@ export function renderConsoleHtml(ctx = {}) {
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
                     <span>运维总览</span>
                   </a>
+                  <a class="nav-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>接入用户</span></a>
                   <a class="nav-item ${activeNav === "jobs" ? "active" : ""}" href="/console/jobs">
                     <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/></svg>
                     <span>预约任务</span>

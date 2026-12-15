@@ -1,3 +1,4 @@
+import { accountSupport } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import path from "node:path";
@@ -343,6 +344,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         ["/", "reservations"],
         ["/reservations", "reservations"],
         ["/console", "console"],
+        ["/console/users", "users"],
         ["/console/jobs", "jobs"],
         ["/console/orders", "orders"],
         ["/console/audit", "audit"],
@@ -478,6 +480,13 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               userJobs,
               userOrders
             };
+          } else if (activeNav === "users") {
+            // 含查询条件和本人账号信息的页面绝不按导航项共享缓存。
+            consoleCtx = {
+              user: cookieAuth.user, roles: store.getUserRoles(cookieAuth.cloudUserId),
+              activeNav, nowIso: new Date(nowMs).toISOString(),
+              support: accountSupport(store, parsedUrl.searchParams)
+            };
           } else {
             const memoEntry = consoleViewDataMemo.get(activeNav);
             let viewData =
@@ -495,11 +504,10 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   parcels_count: store.parcels.size,
                   audit_events_count: store.auditEvents.length
                 };
-                viewData.allUsers = Array.from(store.users.values()).map((u) => ({
+                viewData.allUsers = Array.from(store.users.values()).slice(-5).reverse().map((u) => ({
                   id: u.id,
                   username: u.username,
                   display_name: u.display_name,
-                  subject: u.subject,
                   role: u.role,
                   status: u.status,
                   roles: store.getUserRoles(u.id)
