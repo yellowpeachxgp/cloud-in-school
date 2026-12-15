@@ -1,4 +1,5 @@
 import http from "node:http";
+import crypto from "node:crypto";
 import {
   MICROPEACH_PER_PEACH
 } from "../../../packages/contracts/src/index.mjs";
@@ -1359,6 +1360,12 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   function renderReservationsView() {
+    // 浏览器只需隔离索引和原幂等键，无需保留账号、学号、座位、请求体或登录凭据。
+    const bindingVersion = Number(activeBinding?.auth_version || 1);
+    const receiptScope = user.id && activeBinding?.id
+      ? crypto.createHash("sha256").update(JSON.stringify([
+          "web-plan-v1", user.id, activeBinding.school_id || "haut", activeBinding.id, bindingVersion
+        ])).digest("hex") : "";
     const sortedJobs = [...userJobs].reverse();
     const sortedOrders = [...userOrders].reverse();
     const plansById = new Map(userPlans.map(plan => [plan.id, plan]));
@@ -1542,8 +1549,9 @@ export function renderConsoleHtml(ctx = {}) {
                 </select>
               </div>
 
-              <p class="text-xs text-muted" id="plan-quote" data-price-micropeach="${pricePeachText === "待核实" ? "" : pricingMicropeach}" data-user-id="${escapeHtml(user.id)}">每次经学校确认的预约按本次报价 ${pricePeachText} 🍑 结算。立即抢座仅限今天开放期间，会尝试提前执行所选计划。同日已有委托时请先核对记录。</p>
+              <p class="text-xs text-muted" id="plan-quote" data-price-micropeach="${pricePeachText === "待核实" ? "" : pricingMicropeach}" data-user-id="${escapeHtml(user.id)}" data-receipt-scope="${receiptScope}" data-binding-version="${bindingVersion}">每次经学校确认的预约按本次报价 ${pricePeachText} 🍑 结算。立即抢座仅限今天开放期间，会尝试提前执行所选计划。同日已有委托时请先核对记录。</p>
               <div id="plan-feedback" role="status" aria-live="polite"></div>
+              <button type="button" class="xp-pill" id="btn-check-plan" hidden>只读核实上次建单</button>
               <button type="button" class="xp-pill" id="btn-refresh-plan" hidden>刷新报价与记录</button>
               <div class="xp-action-group">
                 <button type="button" class="btn btn-primary" style="flex:1;" id="btn-create-plan">创建定时抢座计划</button>
@@ -3041,6 +3049,7 @@ export function renderConsoleHtml(ctx = {}) {
               !ids.student || ids.student !== studentInput.defaultValue.trim() || ids.student !== studentInput.value.trim() ||
               ids.school !== document.getElementById("bind-school").value ||
               !["ACTIVE", "DELEGATED_ACTIVE"].includes(ids.status) ||
+              ids.authVersion !== Number(displayedQuote.dataset.bindingVersion) ||
               revision !== bindingRevision || btnSaveBinding.disabled || btnRevokeBinding.disabled ||
               (original && JSON.stringify(ids) !== JSON.stringify(original))) {
             throw Object.assign(new Error("校园绑定已变化。请刷新核实学号，重新选择区域、座位和预约时间。"),
@@ -3066,14 +3075,91 @@ export function renderConsoleHtml(ctx = {}) {
           showSeatQueryStatus("校园绑定已变化，请刷新后重新选择。");
         }
 
+        var checkPlanButton = document.getElementById("btn-check-plan");
+        var receiptSlot = displayedQuote?.dataset.receiptScope
+          ? "cis:pending-plan:v1:" + displayedQuote.dataset.receiptScope : null;
+
+        function pendingPlanKey() {
+          try {
+            return receiptSlot ? window.localStorage.getItem(receiptSlot) : null;
+          } catch {
+            throw new Error("无法读取本机建单凭证，请恢复浏览器存储后刷新核实。");
+          }
+        }
+
+        function rememberPlanKey(key) {
+          if (!receiptSlot || !/^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) {
+            throw new Error("建单凭证无效，未提交计划。请刷新报价。");
+          }
+          if (pendingPlanKey() !== null) throw new Error("上次建单结果待核实，请刷新记录，勿重复提交。");
+          try {
+            window.localStorage.setItem(receiptSlot, key);
+            if (pendingPlanKey() === key) return;
+          } catch {}
+          throw new Error("无法保存建单凭证，未提交计划。请恢复浏览器存储后刷新。");
+        }
+
+        function clearPlanKey(key) {
+          try {
+            // 旧页面的迟到响应不能删除其他页面刚保存的凭证。
+            if (pendingPlanKey() !== key) return false;
+            window.localStorage.removeItem(receiptSlot);
+            return pendingPlanKey() === null;
+          } catch {
+            return false;
+          }
+        }
+
+        async function reconcilePlan() {
+          if (!receiptSlot || !checkPlanButton || checkPlanButton.disabled) return;
+          var revision = bindingRevision;
+          try {
+            var key = pendingPlanKey();
+            if (key === null) return;
+            reservationBusy = true;
+            setActionButtonsRegionLoading(liveRegionsLoading);
+            checkPlanButton.hidden = false;
+            checkPlanButton.disabled = true;
+            planMessage("正在只读核实上次建单，请勿重复提交。", false, false);
+            if (!/^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) throw new Error();
+            var result = await apiFetch("/api/v1/reservation-plans", {
+              method: "GET", cache: "no-store", headers: { "Idempotency-Key": key }
+            });
+            var receipt = result.meta?.reservation_receipt;
+            var plans = result.data?.plans;
+            var plan = Array.isArray(plans) && plans.find(function (p) { return p.id === receipt?.plan_id; });
+            if (!receipt?.job_id || !receipt.plan_id || !plan || plan.cloud_user_id !== displayedQuote.dataset.userId ||
+                plan.school_binding_id !== btnRevokeBinding?.getAttribute("data-binding-id") ||
+                plan.auth_version !== Number(displayedQuote.dataset.bindingVersion) ||
+                plan.acceptance_source !== "SERVER_QUOTE" || "web-plan-" + plan.accepted_quote_id !== key ||
+                revision !== bindingRevision || document.getElementById("plan-quote") !== displayedQuote ||
+                !clearPlanKey(key)) throw new Error();
+            checkPlanButton.hidden = true;
+            planMessage("已按原凭证核实，上次计划已创建。未重复建单或发起立即执行，请刷新查看任务与账单。", false, true);
+          } catch {
+            reservationBusy = true;
+            setActionButtonsRegionLoading(liveRegionsLoading);
+            checkPlanButton.hidden = false;
+            planMessage("上次建单结果待核实。请稍后只读核实，勿重复提交或清除浏览器存储。", true, true);
+          } finally {
+            checkPlanButton.disabled = false;
+          }
+        }
+
         async function submitReservation(immediate) {
           if (reservationBusy || liveRegionsLoading) return;
           reservationBusy = true;
           setActionButtonsRegionLoading(liveRegionsLoading);
           var submitted = false;
+          var planKey;
           var created = false;
           var requireRefresh = false;
           try {
+            if (pendingPlanKey() !== null) {
+              requireRefresh = true;
+              await reconcilePlan();
+              return;
+            }
             var revision = bindingRevision;
             var selection = readSelection();
             var rules = await loadBookingRules();
@@ -3103,10 +3189,12 @@ export function renderConsoleHtml(ctx = {}) {
               checkQuote(quote);
             }
             // 一次报价对应一次建单意图。相同请求重放复用同一回执，不覆盖已有委托。
+            planKey = "web-plan-" + quote.quote_id;
+            rememberPlanKey(planKey);
             submitted = true;
             var result = await apiFetch("/api/v1/reservation-plans", {
               method: "POST",
-              headers: { "Idempotency-Key": "web-plan-" + quote.quote_id },
+              headers: { "Idempotency-Key": planKey },
               body: JSON.stringify({
                 ...selection,
                 school_binding_id: ids.bindingId, consent_id: ids.consentId,
@@ -3118,9 +3206,18 @@ export function renderConsoleHtml(ctx = {}) {
             });
             var plan = result.data || {};
             var jobId = plan.job_id || plan.job?.id;
-            if (!jobId) throw new Error("缺少建单回执");
+            if (!jobId || !(plan.plan_id || plan.plan?.id)) throw new Error("缺少建单回执");
             created = true;
+            if (!clearPlanKey(planKey)) {
+              requireRefresh = true;
+              planMessage("计划已创建，原凭证仍待核对，未发起立即执行。请刷新记录。", true, true);
+              return;
+            }
             requireRefresh = true;
+            if (revision !== bindingRevision || document.getElementById("plan-quote") !== displayedQuote) {
+              planMessage("计划已创建，绑定或页面已变化，未发起立即执行。请核实原计划。", true, true);
+              return;
+            }
             if (!immediate || result.code === "REQUEST_DUPLICATE") {
               planMessage("计划已创建，学校结果和账单待核实。" +
                 (selection.repeat_days > 1 ? "后续续期以实际任务为准。" : "") +
@@ -3136,13 +3233,19 @@ export function renderConsoleHtml(ctx = {}) {
             await executeJob(jobId);
           } catch (error) {
             var message = error.message || "操作未完成，请刷新核实。";
+            var rejected = error.code === "STORAGE_PERSISTENCE_FAILED" ||
+              (error.code && error.code !== "STORAGE_COMMIT_UNKNOWN" &&
+                error.status >= 400 && error.status < 500 && error.status !== 408);
+            var uncertain = submitted && !created && !rejected;
+            if (submitted && !created && !uncertain) clearPlanKey(planKey);
             if (created) {
               message = "计划已创建，立即执行结果待核实。请刷新记录，勿重复提交。";
             } else if (error.bindingChanged) {
               clearReservationSelection();
               requireRefresh = true;
-            } else if (submitted && (error.code === "STORAGE_COMMIT_UNKNOWN" || !error.status || error.status >= 500)) {
+            } else if (uncertain) {
               requireRefresh = true;
+              checkPlanButton.hidden = false;
               message = "建单结果待核实，请刷新记录，勿重复提交。";
             } else if (error.code === "CONFLICT" && (error.details?.current_price_micropeach != null || /报价|价格/.test(message))) {
               requireRefresh = true;
@@ -3163,6 +3266,10 @@ export function renderConsoleHtml(ctx = {}) {
           }
         }
 
+        if (checkPlanButton) {
+          checkPlanButton.addEventListener("click", reconcilePlan);
+          reconcilePlan();
+        }
         if (dateInput && timeInput) loadBookingRules();
         if (btnRefreshPlan) btnRefreshPlan.addEventListener("click", function () { window.location.reload(); });
         if (btnCreatePlan) btnCreatePlan.addEventListener("click", createReservationPlanFromSelection);

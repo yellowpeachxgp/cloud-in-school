@@ -19,9 +19,24 @@ export function createReservationsRoutes(ctx) {
   const PRICE_QUOTE_TTL_MS = 10 * 60 * 1000;
 
   return [
-  route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth }) => {
+  route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth, headers }) => {
     const plans = store.recordsForUser("reservationPlans", auth.cloudUserId);
-    return { status: 200, code: "RESERVATION_PLANS_LISTED", data: { plans } };
+    const result = { status: 200, code: "RESERVATION_PLANS_LISTED", data: { plans } };
+    // 原键只定位本人已经提交的回执，不消费报价、不创建或重放任务。
+    const key = headers?.["idempotency-key"] || headers?.["Idempotency-Key"];
+    if (typeof key === "string" && /^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) {
+      store.assertStorageWritable?.();
+      const receipt = store.idempotencyRecords.get(`createReservationPlan|${auth.cloudUserId}|${key}`)?.data;
+      const plan = receipt && plans.find(p => p.id === receipt.plan_id);
+      const job = receipt && store.reservationJobs.get(receipt.job_id);
+      if (plan && job && plan.cloud_user_id === auth.cloudUserId && job.cloud_user_id === auth.cloudUserId &&
+          job.plan_id === plan.id && job.school_binding_id === plan.school_binding_id &&
+          job.auth_version === plan.auth_version && plan.acceptance_source === "SERVER_QUOTE" &&
+          key === "web-plan-" + plan.accepted_quote_id) {
+        result.meta = { reservation_receipt: { plan_id: plan.id, job_id: job.id } };
+      }
+    }
+    return result;
   }),
 
   route("GET", "/api/v1/reservation-quote", "getReservationQuote", "bearer", async ({ auth, nowMs }) => {

@@ -19,7 +19,13 @@ const common = { user, activeNav: "reservations", pricingMicropeach: price, user
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // 运行页面完整内联脚本，通过真实按钮和请求封装验证行为。所有外部传输均替换为隔离响应。
-function workbench({ context = common, now = nowMs, intercept, inject, confirm = () => true } = {}) {
+function receiptStorage() {
+  const entries = new Map();
+  return { entries, getItem(key) { return entries.get(key) ?? null; },
+    setItem(key, value) { entries.set(key, value); }, removeItem(key) { entries.delete(key); } };
+}
+
+function workbench({ storage = receiptStorage(), context = common, now = nowMs, intercept, inject, confirm = () => true } = {}) {
   const html = renderConsoleHtml(context);
   const nodes = new Map();
   for (const [, id] of html.matchAll(/\bid="([\w-]+)"/g)) {
@@ -29,7 +35,8 @@ function workbench({ context = common, now = nowMs, intercept, inject, confirm =
   }
   const get = id => nodes.get(id) || null;
   const [, shown, account] = html.match(/id="plan-quote" data-price-micropeach="([^"]*)" data-user-id="([^"]+)"/);
-  get("plan-quote").dataset = { priceMicropeach: shown, userId: account };
+  const [, receiptScope, bindingVersion] = html.match(/data-receipt-scope="([^"]*)" data-binding-version="([^"]*)"/);
+  get("plan-quote").dataset = { priceMicropeach: shown, userId: account, receiptScope, bindingVersion };
   const bindingId = html.match(/id="btn-revoke-binding" data-binding-id="([^"]*)"/)?.[1];
   if (bindingId) get("btn-revoke-binding").getAttribute = key => key === "data-binding-id" ? bindingId : null;
   const student = get("bind-student-no");
@@ -63,7 +70,7 @@ function workbench({ context = common, now = nowMs, intercept, inject, confirm =
     if (!(url in responses)) throw new Error("未配置隔离回执 " + url);
     return Response.json({ ok: true, data: responses[url] });
   }
-  const window = { location: { search: "" }, confirm };
+  const window = { location: { search: "" }, confirm, localStorage: storage };
   const actions = [];
   const stops = [];
   for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:(?:cancel-seat|verify-seat|execute-now|cancel)-job|stop-plan)="[^"]+"[^>]*)>/g)) {
@@ -108,8 +115,9 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
   const complete = await post(`/api/v1/school-bindings/${binding.body.data.id}/complete`, {
     consent_id: consentId, delegated_secret: randomUUID() });
   assert.equal(complete.status, 200);
-  const w = workbench({ context: { ...common, user: member,
-    userBindings: app.store.recordsForUser("schoolBindings", member.id) }, inject });
+  const context = { ...common, user: member, userBindings: app.store.recordsForUser("schoolBindings", member.id) };
+  const storage = receiptStorage();
+  const w = workbench({ context, inject, storage });
   assert.match(w.html, /当前报价 1\.5001 🍑/);
   w.select("2026-12-15", "11:23:17");
   await Promise.all([w.click(), w.click("btn-fire-now"), w.click()]);
@@ -131,6 +139,27 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
   assert.equal(app.store.reservationPlans.size, 1);
   assert.equal(app.store.reservationJobs.size, 1);
   assert.equal(app.store.reservationOrders.size, 0);
+  assert.equal(storage.entries.size, 0);
+  // 模拟客户端未收到建单回执，保留原键后重新载入同一工作台。对账必须命中真实服务端回执。
+  const key = request.headers["Idempotency-Key"];
+  const slot = "cis:pending-plan:v1:" + w.get("plan-quote").dataset.receiptScope;
+  storage.setItem(slot, key);
+  const reread = workbench({ context, inject, storage });
+  await settle();
+  assert.match(reread.feedback(), /上次计划已创建/);
+  assert.equal(storage.entries.size, 0);
+  assert.ok(reread.calls.every(r => r.method === "GET"));
+  assert.equal(reread.calls.find(r => r.url === plansUrl).headers["Idempotency-Key"], key);
+  const absent = await inject({ method: "GET", url: plansUrl, headers: { "Idempotency-Key": key + "x" } });
+  assert.equal(absent.body.meta.reservation_receipt, undefined);
+  const other = app.store.findOrCreateCloudUser({ issuer: "https://test.invalid", subject: "test_other_reader" });
+  const otherSession = app.identity.issueDeviceSession(other, "隔离对账", null, 1, clock);
+  const foreign = await app.inject({ method: "GET", url: plansUrl, nowMs: clock,
+    headers: { authorization: "Bearer " + otherSession.access_token, "idempotency-key": key } });
+  assert.equal(foreign.status, 200);
+  assert.equal(foreign.body.meta.reservation_receipt, undefined);
+  assert.deepEqual(foreign.body.data.plans, []);
+  assert.equal(app.store.reservationJobs.size, 1);
   const target = Date.parse("2026-12-15T11:23:17+08:00");
   await settle();
   clock = target - 1800000;
@@ -668,5 +697,90 @@ test("C03 退座先披露全计划影响，取消确认零写入，人工处理�
     assert.ok(w.stops.every(action => action.disabled));
     assert.match(w.feedback(), mode === "未核实" ? /后续委托是否停止待核实/ : /后续续期已停止/);
     assert.match(w.feedback(), mode === "超时" ? /退座结果待核实/ : mode === "成功" ? /学校已退座/ : /退座需人工处理/);
+  }
+});
+
+test("C01 响应丢失前只保存作用域摘要与原键，刷新或手动核实均不重放写请求", async () => {
+  const storage = receiptStorage();
+  let sent;
+  const first = workbench({ storage, intercept(request) {
+    if (request.url !== plansUrl) return;
+    sent = request;
+    assert.equal([...storage.entries.values()][0], request.headers["Idempotency-Key"]);
+    throw new Error("响应丢失");
+  } });
+  first.select();
+  await first.click("btn-fire-now");
+  assert.match(first.feedback(), /建单结果待核实/);
+  const key = sent.headers["Idempotency-Key"];
+  assert.deepEqual([...storage.entries.values()], [key]);
+  assert.match([...storage.entries.keys()][0], /^cis:pending-plan:v1:[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify([...storage.entries]), /test-user|binding|20990001|2026-12-15|五层|座|consent|bearer/i);
+
+  for (const context of [
+    { ...common, user: { id: "another" } },
+    { ...common, userBindings: [{ ...initialBinding, id: "new" }] },
+    { ...common, userBindings: [{ ...initialBinding, auth_version: 2 }] },
+    { ...common, userBindings: [{ ...initialBinding, school_id: "other" }] }
+  ]) {
+    const different = workbench({ storage, context });
+    await settle();
+    assert.equal(different.calls.some(r => r.url === plansUrl), false);
+    assert.equal(storage.entries.size, 1);
+  }
+  const plan = { id: "one", cloud_user_id: user.id, auth_version: 1, school_binding_id: initialBinding.id,
+    acceptance_source: "SERVER_QUOTE", accepted_quote_id: sent.body.quote_id };
+  let response;
+  const reloaded = workbench({ storage, intercept({ method, url, headers }) {
+    if (url !== plansUrl) return;
+    assert.equal(method, "GET");
+    assert.equal(headers["Idempotency-Key"], key);
+    if (!response) throw new Error("暂时离线");
+    return Response.json(response);
+  } });
+  reloaded.select();
+  await reloaded.click();
+  await settle();
+  assert.match(reloaded.feedback(), /上次建单结果待核实/);
+  assert.equal(reloaded.get("btn-create-plan").disabled, true);
+  const meta = { reservation_receipt: { plan_id: plan.id, job_id: "job" } };
+  for (response of [
+    { data: { plans: [plan] } }, { meta, data: { plans: [] } },
+    ...[{ id: "wrong" }, { cloud_user_id: "another" }, { auth_version: 2 }, { school_binding_id: "other" },
+      { accepted_quote_id: "q_other" }, { acceptance_source: "CLIENT_PINNED_PRICE" }]
+      .map(change => ({ meta, data: { plans: [{ ...plan, ...change }] } }))
+  ]) {
+    await reloaded.click("btn-check-plan");
+    await reloaded.click("btn-fire-now");
+    assert.match(reloaded.feedback(), /待核实/);
+    assert.equal(storage.entries.size, 1);
+  }
+  response = { meta, data: { plans: [plan] } };
+  await reloaded.click("btn-check-plan");
+  assert.match(reloaded.feedback(), /上次计划已创建/);
+  assert.equal(storage.entries.size, 0);
+  assert.equal(reloaded.get("btn-check-plan").hidden, true);
+  assert.ok(reloaded.calls.every(r => r.method === "GET" && r.url !== quoteUrl));
+  assert.ok(reloaded.calls.filter(r => r.url === plansUrl).every(r => r.headers["Idempotency-Key"] === key));
+  assert.equal(first.calls.filter(r => r.method === "POST").length, 1);
+});
+
+test("C01 保存失败禁止建单，明确拒绝清理原键，未知提交和迟到回执保留待查凭证", async () => {
+  for (const mode of ["禁止读取", "禁止保存", "调价", "存储未知", "迟到回执"]) {
+    const storage = receiptStorage();
+    if (mode === "禁止读取") storage.getItem = () => { throw new Error("不可读"); };
+    if (mode === "禁止保存") storage.setItem = () => { throw new Error("不可写"); };
+    const w = workbench({ storage, intercept({ url }) {
+      if (url !== plansUrl) return;
+      if (mode === "调价") return Response.json({ ok: false, code: "CONFLICT", error: { message: "报价已变化" } }, { status: 409 });
+      if (mode === "存储未知") return Response.json({ ok: false, code: "STORAGE_COMMIT_UNKNOWN" }, { status: 503 });
+      if (mode === "迟到回执") storage.setItem([...storage.entries.keys()][0], "web-plan-q_new");
+    } });
+    w.select();
+    await w.click("btn-fire-now");
+    assert.equal(w.calls.filter(r => r.method !== "GET").length, mode.startsWith("禁止") ? 0 : 1);
+    assert.deepEqual([...storage.entries.values()], mode === "存储未知" ? ["web-plan-q_test"] :
+      mode === "迟到回执" ? ["web-plan-q_new"] : []);
+    assert.equal(w.calls.some(r => r.url.endsWith("/execute-now")), false);
   }
 });
