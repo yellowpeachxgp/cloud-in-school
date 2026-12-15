@@ -1,3 +1,4 @@
+import { orderStatement } from "./order-statement.mjs";
 import { accountSupport, supportViewer } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -521,7 +522,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               userOrders
             };
           } else {
-            const memoEntry = consoleViewDataMemo.get(activeNav);
+            const memoEntry = activeNav === "orders" ? null : consoleViewDataMemo.get(activeNav);
             let viewData =
               memoEntry && nowMs - memoEntry.atMs < CONSOLE_VIEW_MEMO_MS ? memoEntry.data : null;
             let recentAudit;
@@ -554,14 +555,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                 });
                 viewData.allEvents = Array.from(store.scheduleEvents.values());
               } else if (activeNav === "orders") {
-                viewData.allOrders = Array.from(store.reservationOrders.values()).map((o) => {
-                  const u = store.users.get(o.cloud_user_id);
-                  return {
-                    ...orderWithRefundAmount(store, o),
-                    username: u?.username || u?.display_name || o.cloud_user_id,
-                    sso_subject: u?.subject || "-"
-                  };
-                });
+                viewData.statement = orderStatement(store, parsedUrl.searchParams);
+                viewData.allOrders = viewData.statement.rows;
                 // Dual-person refund workflow visibility: pending requests +
                 // the legacy reconcile queue must be visible to finance staff.
                 viewData.refundRequests = Array.from(store.refundRequests.values());
@@ -575,7 +570,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   includeDisabled: true
                 });
               }
-              consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
+              if (activeNav !== "orders") consoleViewDataMemo.set(activeNav, { atMs: nowMs, data: viewData });
             }
             consoleCtx = {
               user: cookieAuth.user,
