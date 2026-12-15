@@ -27,6 +27,34 @@ const endpoint = "/api/v1/admin/audit-events";
 const toggle = "/api/v1/admin/schools/haut/kill-switch";
 const clock = iso => new Date(Date.parse(iso) + 8 * 3600000).toISOString().slice(0, 23).replace("T", " ");
 
+test("H05 总览区分无操作、仅较早记录可见和部分读取失败，不能把过滤当作空库", async () => {
+  const { app, login } = consoleFixture();
+  const viewer = login("audit-overview", "member", ["ADMIN", "SECURITY_AUDITOR"]);
+  const overview = async () => (await viewer.open("overview")).main;
+  app.store.auditEvents.length = 0;
+  const empty = await overview();
+  assert.match(empty.text, /暂无操作记录/);
+  assert.doesNotMatch(empty.text, /最近十条内暂无可见记录|部分记录无法解析/);
+
+  app.store.recordAudit({ action: "EARLY_CHANGE", resource_kind: "job", resource_ref: "early" });
+  assert.match((await overview()).text, /EARLY_CHANGE/);
+  for (let i = 0; i < 10; i++) {
+    app.store.recordAudit({ action: "REFUND_ORDER", resource_kind: "reservation_order", resource_ref: "restricted-" + i });
+  }
+  const recent = await overview();
+  assert.match(recent.text, /最近十条内暂无可见记录/);
+  assert.doesNotMatch(recent.text, /暂无操作记录|REFUND_ORDER|restricted-|EARLY_CHANGE/);
+  const history = main(await viewer.read(one(recent, "a", "href", "/console/audit").attrs.href));
+  assert.match(history.text, /EARLY_CHANGE/);
+  assert.doesNotMatch(history.text, /REFUND_ORDER|restricted-/);
+
+  app.store.auditEvents.length = 0;
+  app.store.auditEvents.push({ action: "INCOMPLETE" });
+  const partial = await overview();
+  assert.match(partial.text, /部分记录无法解析/);
+  assert.doesNotMatch(partial.text, /暂无操作记录|最近十条内暂无可见记录/);
+});
+
 test("H05 J03 从可见学校记录进入操作日志，交错还原仍保留同一次操作的前后值、业务时间和审计编号", async () => {
   const { app, admin, login } = consoleFixture();
   const other = login("audit-second");

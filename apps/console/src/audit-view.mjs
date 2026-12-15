@@ -115,13 +115,16 @@ function notices(report) {
 }
 
 export function renderAuditSummary(report) {
+  // 先看完整可见范围，再区分近期窗口为空。读取失败或部分缺失时不能推断没有记录。
+  const empty = !report || report.error || report.incomplete || report.rows.length
+    ? "" : report.total === 0 ? "暂无操作记录" : "最近十条内暂无可见记录";
   return `<section class="xp-card" style="margin-bottom:18px">
     <h2 class="xp-entity-title">最近审计事件</h2>
     <div class="xp-badge-flow"><a class="xp-pill" href="/console/audit">查看全部 →</a>
     <a class="xp-pill" href="${operationUrl}">操作日志</a></div>
     ${notices(report)}
     ${report?.rows.map(row => eventRow(row, link({ event: row.id }), false)).join("") || ""}
-    ${report && !report.error && !report.incomplete && !report.rows.length ? "<p>最近十条内暂无可见记录</p>" : ""}
+    ${empty ? `<p role="status">${empty}</p>` : ""}
   </section>`;
 }
 
