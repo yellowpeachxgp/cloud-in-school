@@ -310,8 +310,9 @@ function reservationBill(order, billingState) {
 function reservationStatus(job, plan, order, nextJobId) {
   const state = job.state;
   const manual = job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
-  const cancelUnknown = state === "CANCEL_RESULT_UNKNOWN" ||
-    ["CANCEL_IN_PROGRESS", "CANCEL_RESULT_UNKNOWN"].includes(job.school_cancellation_state);
+  const cancelUnknown = [state, job.display_status, job.school_cancellation_state, job.school_reservation?.school_cancellation_state].some(
+    value => value === "CANCEL_RESULT_UNKNOWN" || value === "CANCEL_IN_PROGRESS"
+  );
   const cancelled = state === "SCHOOL_CANCELLED" || job.school_cancellation_state === "SCHOOL_CANCELLED";
   const unknown = ["RESULT_UNKNOWN", "DELEGATION_STOPPED_RESULT_UNKNOWN"].includes(state) ||
     ["RESULT_UNKNOWN", "DISPATCH_INTENT"].includes(job.external_execution_state);
@@ -321,8 +322,8 @@ function reservationStatus(job, plan, order, nextJobId) {
     (!job.user_intent_state || job.user_intent_state === "ACTIVE") &&
     ["ARMED", "QUEUED", "PRECHECK_OK", "FINAL_CHECK_OK", "READY_TO_FIRE"].includes(state);
   let school = "结果待核实";
-  if (cancelled) school = "学校已退座";
-  else if (cancelUnknown) school = "退座结果待核实";
+  if (cancelUnknown) school = "退座结果待核实";
+  else if (cancelled) school = "学校已退座";
   else if (unknown) school = "学校结果待核实，请勿重复提交";
   else if (confirmed) school = "学校已确认预约";
   else if (job.user_intent_state === "NEEDS_RECONFIRMATION") school = "待重新确认授权";
@@ -366,8 +367,10 @@ function renderReservationJob(job, plan, order) {
   const seat = job.confirmed_seat_name || job.booked_seat_alias ||
     (Array.isArray(plan.candidate_seats) ? plan.candidate_seats.join(" / ") : "");
   const actions = [];
-  if (!status.manual && (status.confirmed || status.cancelUnknown)) {
-    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}">${status.cancelUnknown ? "再次核对/退座" : "退座释放"}</button>`);
+  if (status.cancelUnknown) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-verify-seat-job="${jobId}">只读核实退座结果</button>`);
+  } else if (!status.manual && status.confirmed) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}">退座释放</button>`);
   }
   if (status.queued) {
     if (date && plan.enabled !== false) {
@@ -468,7 +471,7 @@ export function renderConsoleHtml(ctx = {}) {
   const used = wallet.peach_used_formatted || wallet.peachUsedFormatted;
   const usageHint = balanceSnapshot.balance !== null && used ? `累计已用 🍑 ${used} · ` : "";
 
-  const userBindings = Array.isArray(ctx.userBindings) ? ctx.userBindings : [];
+  const userBindings = Array.isArray(ctx.userBindings) ? [...ctx.userBindings].reverse() : [];
   const activeBinding =
     userBindings.find(
       (b) => !b.revoked_at && (b.status === "DELEGATED_ACTIVE" || b.status === "ACTIVE")
@@ -2791,6 +2794,7 @@ export function renderConsoleHtml(ctx = {}) {
           });
         }
 
+        var bindingRevision = 0;
         var btnSaveBinding = document.getElementById("btn-save-binding");
         if (btnSaveBinding) {
           btnSaveBinding.addEventListener("click", function () {
@@ -2805,6 +2809,7 @@ export function renderConsoleHtml(ctx = {}) {
               showToast("请填写您的统一认证 / 图书馆密码", true);
               return;
             }
+            bindingRevision++;
             btnSaveBinding.disabled = true;
             btnSaveBinding.textContent = "正在连接学校验证…";
             apiFetch("/api/v1/school-bindings/bind-live", {
@@ -2831,6 +2836,7 @@ export function renderConsoleHtml(ctx = {}) {
           btnRevokeBinding.addEventListener("click", function () {
             var bindId = btnRevokeBinding.getAttribute("data-binding-id");
             if (!bindId) return;
+            bindingRevision++;
             btnRevokeBinding.disabled = true;
             apiFetch("/api/v1/school-bindings/" + encodeURIComponent(bindId), {
               method: "DELETE"
@@ -2848,8 +2854,8 @@ export function renderConsoleHtml(ctx = {}) {
 
         function ensureBindingAndConsent() {
           return Promise.all([
-            apiFetch("/api/v1/school-bindings", { method: "GET" }),
-            apiFetch("/api/v1/me/consents", { method: "GET" })
+            apiFetch("/api/v1/school-bindings", { method: "GET", cache: "no-store" }),
+            apiFetch("/api/v1/me/consents", { method: "GET", cache: "no-store" })
           ]).then(function (results) {
             var bList = ((results[0].data && results[0].data.bindings) || []).slice().reverse();
             var cList = ((results[1].data && results[1].data.consents) || []).slice().reverse();
@@ -2868,9 +2874,7 @@ export function renderConsoleHtml(ctx = {}) {
               bList.find(function (b) {
                 return !b.revoked_at && b.status !== "REVOKED";
               });
-            if (!activeBinding) {
-              throw new Error("请先在左侧第一步填写并验证绑定您的校园学号");
-            }
+            if (!activeBinding) return null;
             var bindAuthVer = Number(activeBinding.auth_version || 1);
             var bindSchoolId = activeBinding.school_id || "haut";
             var latestSchoolConsent = cList.find(function (c) {
@@ -2880,29 +2884,28 @@ export function renderConsoleHtml(ctx = {}) {
                 Number(c.auth_version || 1) === bindAuthVer
               );
             });
-            if (latestSchoolConsent) {
-              if (activeBinding.consent_id && activeBinding.consent_id !== latestSchoolConsent.id) {
-                var alignedBinding = bList.find(function (b) {
-                  return (
-                    !b.revoked_at &&
-                    (b.status === "DELEGATED_ACTIVE" || b.status === "ACTIVE") &&
-                    (b.school_id || "haut") === bindSchoolId &&
-                    Number(b.auth_version || 1) === bindAuthVer &&
-                    b.consent_id === latestSchoolConsent.id
-                  );
-                });
-                if (alignedBinding) {
-                  activeBinding = alignedBinding;
-                }
-              }
-              return { bindingId: activeBinding.id, consentId: latestSchoolConsent.id };
+            if (latestSchoolConsent && activeBinding.consent_id && activeBinding.consent_id !== latestSchoolConsent.id) {
+              var alignedBinding = bList.find(function (b) {
+                return (
+                  !b.revoked_at &&
+                  (b.status === "DELEGATED_ACTIVE" || b.status === "ACTIVE") &&
+                  (b.school_id || "haut") === bindSchoolId &&
+                  Number(b.auth_version || 1) === bindAuthVer &&
+                  b.consent_id === latestSchoolConsent.id
+                );
+              });
+              if (alignedBinding) activeBinding = alignedBinding;
             }
-            return apiFetch("/api/v1/me/consents", {
-              method: "POST",
-              body: JSON.stringify({ school_id: activeBinding.school_id || "haut" })
-            }).then(function (cr) {
-              return { bindingId: activeBinding.id, consentId: cr.data.id };
-            });
+            // 核对期间只读。确认仍是原绑定后，才允许沿用原有的授权补齐流程。
+            return {
+              bindingId: activeBinding.id,
+              consentId: latestSchoolConsent?.id,
+              school: bindSchoolId,
+              student: String(activeBinding.student_no || activeBinding.student_no_masked || "").trim(),
+              status: activeBinding.status,
+              createdAt: activeBinding.created_at,
+              authVersion: bindAuthVer
+            };
           });
         }
 
@@ -3025,6 +3028,38 @@ export function renderConsoleHtml(ctx = {}) {
           }
         }
 
+        function checkReservationBinding(ids, revision, original) {
+          var studentInput = document.getElementById("bind-student-no");
+          if (!btnRevokeBinding && !ids) throw new Error("请先验证并绑定校园学号。");
+          if (!ids?.bindingId || ids.bindingId !== btnRevokeBinding?.getAttribute("data-binding-id") ||
+              !ids.student || ids.student !== studentInput.defaultValue.trim() || ids.student !== studentInput.value.trim() ||
+              ids.school !== document.getElementById("bind-school").value ||
+              !["ACTIVE", "DELEGATED_ACTIVE"].includes(ids.status) ||
+              revision !== bindingRevision || btnSaveBinding.disabled || btnRevokeBinding.disabled ||
+              (original && JSON.stringify(ids) !== JSON.stringify(original))) {
+            throw Object.assign(new Error("校园绑定已变化。请刷新核实学号，重新选择区域、座位和预约时间。"),
+              { bindingChanged: true });
+          }
+        }
+
+        function clearReservationSelection() {
+          // 使原绑定下尚未返回的区域与座位查询失效，避免晚到结果重新选中旧座位。
+          ++liveQueryRevision;
+          ++seatQueryRevision;
+          LIVE_REGIONS_MAP = {};
+          seatCatalog = {};
+          displayedSeatArea = "";
+          areaSelect.value = "";
+          dateInput.value = "";
+          timeInput.value = "";
+          [seat1, seat2, seat3].forEach(function (seat) { seat.value = ""; seat.innerHTML = ""; });
+          if (seatGrid) seatGrid.innerHTML = "";
+          if (areaPillsBar) areaPillsBar.innerHTML = "";
+          if (liveBadge) liveBadge.style.display = "none";
+          updateSeatGridHighlights();
+          showSeatQueryStatus("校园绑定已变化，请刷新后重新选择。");
+        }
+
         async function submitReservation(immediate) {
           if (reservationBusy || liveRegionsLoading) return;
           reservationBusy = true;
@@ -3033,8 +3068,12 @@ export function renderConsoleHtml(ctx = {}) {
           var created = false;
           var requireRefresh = false;
           try {
+            var revision = bindingRevision;
             var selection = readSelection();
             var rules = await loadBookingRules();
+            checkSelection(selection, rules, immediate);
+            var originalBinding = await ensureBindingAndConsent();
+            checkReservationBinding(originalBinding, revision);
             checkSelection(selection, rules, immediate);
             var quote = (await apiFetch("/api/v1/reservation-quote", { method: "GET", cache: "no-store" })).data;
             checkQuote(quote);
@@ -3043,8 +3082,20 @@ export function renderConsoleHtml(ctx = {}) {
             checkBalance(wallet?.data, quote);
             checkSelection(selection, rules, immediate);
             var ids = await ensureBindingAndConsent();
+            checkReservationBinding(ids, revision, originalBinding);
             checkSelection(selection, rules, immediate);
             checkQuote(quote);
+            if (!ids.consentId) {
+              var consent = await apiFetch("/api/v1/me/consents", {
+                method: "POST", body: JSON.stringify({ school_id: ids.school })
+              });
+              ids = await ensureBindingAndConsent();
+              if (!consent.data?.id) throw new Error("未取得授权回执，请核实校园绑定。");
+              if (ids && !ids.consentId) ids.consentId = consent.data.id;
+              checkReservationBinding(ids, revision, { ...originalBinding, consentId: consent.data.id });
+              checkSelection(selection, rules, immediate);
+              checkQuote(quote);
+            }
             // 一次报价对应一次建单意图。相同请求重放复用同一回执，不覆盖已有委托。
             submitted = true;
             var result = await apiFetch("/api/v1/reservation-plans", {
@@ -3081,6 +3132,9 @@ export function renderConsoleHtml(ctx = {}) {
             var message = error.message || "操作未完成，请刷新核实。";
             if (created) {
               message = "计划已创建，立即执行结果待核实。请刷新记录，勿重复提交。";
+            } else if (error.bindingChanged) {
+              clearReservationSelection();
+              requireRefresh = true;
             } else if (submitted && (error.code === "STORAGE_COMMIT_UNKNOWN" || !error.status || error.status >= 500)) {
               requireRefresh = true;
               message = "建单结果待核实，请刷新记录，勿重复提交。";
@@ -3219,16 +3273,42 @@ export function renderConsoleHtml(ctx = {}) {
           });
         });
 
-        document.querySelectorAll("[data-cancel-seat-job]").forEach(function (btn) {
+        function bindSeatCancellation(btn, readOnly) {
+          var jobId = btn.getAttribute(readOnly ? "data-verify-seat-job" : "data-cancel-seat-job");
+          if (!jobId || btn.dataset.seatBound) return;
+          btn.dataset.seatBound = "1";
+          var path = "/api/v1/reservation-jobs/" + encodeURIComponent(jobId);
+          function showCancellation(cancelled, manual, message) {
+            var label = manual ? "退座需人工处理" : cancelled ? "学校已退座" : "退座结果待核实";
+            btn.textContent = label;
+            if (!cancelled && !manual) {
+              // 未知结果只能再查云端证据。即使后续读到旧的已预约快照，也不恢复退座写入。
+              readOnly = true;
+              btn.removeAttribute("data-cancel-seat-job");
+              btn.setAttribute("data-verify-seat-job", jobId);
+              btn.textContent = "只读核实退座结果";
+              btn.disabled = false;
+            }
+            planMessage(label + "。" + (message || (cancelled ? "请刷新查看记录。" : "请在学校端核对预约号。")),
+              !cancelled, true);
+          }
           btn.addEventListener("click", async function () {
-            var jobId = btn.getAttribute("data-cancel-seat-job");
-            if (!jobId || btn.disabled) return;
+            if (btn.disabled) return;
             btn.disabled = true;
-            btn.textContent = "正在退座核对…";
+            btn.textContent = "正在核对退座记录…";
             try {
-              var result = await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel-seat", {
-                method: "POST", body: JSON.stringify({})
-              });
+              // 旧页面也可能在其他设备退座后仍显示可退座，先读取此任务当前状态。
+              var evidence = (await apiFetch(path + "/evidence", { method: "GET", cache: "no-store" })).data;
+              if (evidence?.job_id !== jobId) throw new Error("未取得对应的任务证据");
+              var status = reservationStatus(evidence, {}, null);
+              if (readOnly || !status.confirmed || status.manual) {
+                var verified = !status.manual && !status.cancelUnknown && evidence.state === "SCHOOL_CANCELLED" &&
+                  evidence.school_cancellation_state === "SCHOOL_CANCELLED";
+                showCancellation(verified, status.manual, verified ? "云端记录已确认退座。" :
+                  "仅查询了云端记录，请在学校端核对预约号。");
+                return;
+              }
+              var result = await apiFetch(path + "/cancel-seat", { method: "POST", body: JSON.stringify({}) });
               var data = result.data || {};
               if (data.job?.id !== jobId) throw new Error("未取得对应的退座回执");
               var cancellation = data.live_cancel;
@@ -3236,16 +3316,14 @@ export function renderConsoleHtml(ctx = {}) {
                 data.job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
               var cancelled = !manual && cancellation?.cancelled === true &&
                 cancellation.school_cancellation_state === "SCHOOL_CANCELLED" && data.job.state === "SCHOOL_CANCELLED";
-              var message = typeof cancellation?.message === "string" ? cancellation.message.trim() : "";
-              btn.textContent = manual ? "退座需人工处理" : cancelled ? "学校已退座" : "退座结果待核实";
-              planMessage(btn.textContent + "。" + (message || (cancelled ? "请刷新查看记录。" : "请在学校端核对预约号。")),
-                !cancelled, true);
+              showCancellation(cancelled, manual, typeof cancellation?.message === "string" ? cancellation.message.trim() : "");
             } catch {
-              btn.textContent = "退座结果待核实";
-              planMessage("退座结果待核实，请刷新记录并在学校端核对，勿重复提交。", true, true);
+              showCancellation(false, false, "请刷新记录并在学校端核对，勿重复提交。");
             }
           });
-        });
+        }
+        document.querySelectorAll("[data-verify-seat-job]").forEach(function (btn) { bindSeatCancellation(btn, true); });
+        document.querySelectorAll("[data-cancel-seat-job]").forEach(function (btn) { bindSeatCancellation(btn, false); });
         }
 
         window.initDisConsoleStage = initDisConsoleStage;
