@@ -648,3 +648,79 @@ test("H01 旧快照中的全站原因在恢复时清除，普通安装回执不�
   assert.doesNotMatch(JSON.stringify(result.body), /旧版内部说明/);
   assert.equal(restored.store.pluginRuntimeStates.get(id).kill_switch_reason, "ADMIN_KILL_SWITCH");
 });
+
+test("J14 普通用户只读指定学校的本人安装，撤权后须凭最新清单重新确认", async t => {
+  const { app, user, headers, id, install, change, own } = pluginCommitScenario(t);
+  const path = "/api/v1/plugins/" + id + "/installation";
+  const read = (query = "?school_id=haut", auth = headers) =>
+    app.inject({ method: "GET", url: path + query, headers: auth });
+  assert.deepEqual(app.store.getUserRoles(user.id), ["USER"]);
+  assert.equal((await read()).status, 404);
+  assert.equal((await install()).status, 201);
+  const other = createUserSession(app, "other-member");
+  assert.equal((await read(undefined, {})).status, 401);
+  for (const query of ["", "?school_id=", "?school_id=%20", "?school_id=haut&school_id=other"]) {
+    assert.equal((await read(query)).status, 400);
+  }
+  for (const response of [await read("?school_id=other"), await read(undefined, other.headers)]) {
+    assert.equal(response.status, 404);
+    assert.equal(response.headers.etag, undefined);
+    assert.ok(!JSON.stringify(response.body).includes(own().installation_id));
+  }
+  const second = await app.inject({ method: "POST", url: "/api/v1/plugins/install", headers,
+    body: { plugin_id: id, version: "1.0.0", school_id: "other" } });
+  assert.equal(second.status, 201);
+  const staged = await install("1.1.0", ["ui.slot.render", "storage.scoped"]);
+  assert.equal(staged.status, 201);
+  const before = structuredClone(own());
+  const audits = app.store.auditEvents.length;
+  const pending = await read();
+  assert.equal(pending.status, 200);
+  assert.equal(pending.headers["cache-control"], "private, no-store");
+  assert.equal(pending.headers.etag, staged.headers.etag);
+  assert.deepEqual(pending.body.data, before);
+  assert.deepEqual(pending.body.data.pending_permissions, ["storage.scoped"]);
+  assert.equal((await read()).headers.etag, pending.headers.etag);
+  assert.deepEqual(own(), before);
+  assert.equal(app.store.auditEvents.length, audits);
+  const elsewhere = await read("?school_id=other");
+  assert.equal(elsewhere.headers.etag, second.headers.etag);
+  assert.notEqual(elsewhere.headers.etag, pending.headers.etag);
+  const confirm = tag => change({ action: "ENABLE", school_id: "haut" }, { "If-Match": tag });
+  assert.equal((await confirm(elsewhere.headers.etag)).status, 412);
+  const revoked = await change({ action: "REVOKE_PERMISSION", school_id: "haut", permission: "ui.slot.render" });
+  assert.equal(revoked.status, 200);
+  assert.equal((await confirm(pending.headers.etag)).status, 412);
+  const fresh = await read();
+  assert.equal(fresh.headers.etag, revoked.headers.etag);
+  assert.deepEqual(fresh.body.data.pending_permissions, ["ui.slot.render", "storage.scoped"]);
+  assert.deepEqual(fresh.body.data.granted_permissions, []);
+  assert.equal((await confirm(fresh.headers.etag)).status, 200);
+  const active = await read();
+  assert.equal(active.body.data.active_version, "1.1.0");
+  assert.notEqual(active.headers.etag, fresh.headers.etag);
+  assert.equal((await read("?school_id=other")).headers.etag, second.headers.etag);
+  const pause = await change({ action: "DISABLE", school_id: "haut" });
+  assert.equal((await read()).headers.etag, pause.headers.etag);
+  assert.equal((await read()).body.data.status, "DISABLED");
+  assert.equal((await change({ action: "UNINSTALL", school_id: "haut" })).status, 200);
+  assert.equal((await read()).status, 404);
+  assert.equal((await read("?school_id=other")).status, 200);
+});
+
+test("J14 安装状态提交结果未核实时不提供确认标记，恢复后读到已发布状态", async t => {
+  const { app, id, headers, install, change } = pluginCommitScenario(t);
+  assert.equal((await install()).status, 201);
+  const read = () => app.inject({ method: "GET", url: "/api/v1/plugins/" + id + "/installation?school_id=haut", headers });
+  app.store._persistFaultInject = "verify_content";
+  assert.equal((await change({ action: "DISABLE" })).status, 503);
+  app.store._persistFaultInject = "recovery_file_fsync";
+  const unknown = await read();
+  assert.equal(unknown.status, 503);
+  assert.equal(unknown.headers.etag, undefined);
+  app.store._persistFaultInject = null;
+  const recovered = await read();
+  assert.equal(recovered.status, 200);
+  assert.equal(recovered.body.data.status, "DISABLED");
+  assert.match(recovered.headers.etag, /^"[a-f0-9]{64}"$/);
+});

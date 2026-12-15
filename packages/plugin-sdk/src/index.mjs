@@ -637,6 +637,39 @@ export class PluginRegistryAndBroker {
     }
   }
 
+  _pendingPermissionDelta(inst) {
+    if (!inst.pending_version) return [];
+    const target = this.packages.get(pluginPackageKey(inst.plugin_id, inst.pending_version));
+    if (!Array.isArray(target?.manifest?.permissions)) return inst.pending_permissions || [];
+    const granted = new Set(inst.granted_permissions || []);
+    return uniquePermissionList(target.manifest.permissions).filter(permission => !granted.has(permission));
+  }
+
+  getMyPluginInstallation(userId, pluginId, schoolId) {
+    this.store.assertStorageWritable?.();
+    if (typeof schoolId !== "string" || !schoolId.trim()) {
+      throw new ContractError("BAD_REQUEST", "请指定学校编号");
+    }
+    const scope = normalizeSchoolId(schoolId);
+    const inst = this.userInstallations.get(pluginInstallationKey(userId, scope, pluginId));
+    if (!inst || ownerIdOfInstallation(inst) !== userId || inst.school_id !== scope || inst.plugin_id !== pluginId) {
+      throw new ContractError("NOT_FOUND", "未找到本人在该学校的扩展安装");
+    }
+    // 只读本人安装。即使暂停或隔离仍可查看，不触发安装、验签写回或权限确认。
+    const result = {
+      installation_id: inst.installation_id, cloud_user_id: userId, user_id: userId,
+      school_id: scope, plugin_id: pluginId, status: inst.status,
+      active_version: inst.active_version, previous_version: inst.previous_version ?? null,
+      pending_version: inst.pending_version ?? null, pending_permissions: this._pendingPermissionDelta(inst),
+      granted_permissions: [...(inst.granted_permissions || [])],
+      installed_at: inst.installed_at, updated_at: inst.updated_at
+    };
+    for (const field of ["disabled_reason", "pre_quarantine_status", "quarantine_reason", "quarantined_at"]) {
+      if (typeof inst[field] === "string") result[field] = inst[field];
+    }
+    return result;
+  }
+
   installationETag(inst) {
     const permissions = version =>
       this.packages.get(pluginPackageKey(inst.plugin_id, version))?.manifest?.permissions ?? null;
@@ -647,7 +680,7 @@ export class PluginRegistryAndBroker {
     const snapshot = [
       inst.installation_id, ownerIdOfInstallation(inst), inst.school_id, inst.plugin_id,
       inst.status, inst.active_version, inst.previous_version, inst.pending_version, inst.updated_at,
-      inst.granted_permissions, grants, inst.pending_permissions, permissions(inst.active_version),
+      inst.granted_permissions, grants, this._pendingPermissionDelta(inst), permissions(inst.active_version),
       inst.pending_version ? permissions(inst.pending_version) : null
     ];
     return '"' + crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex") + '"';
@@ -1524,6 +1557,8 @@ export class PluginRegistryAndBroker {
         );
       }
       inst.granted_permissions = uniquePermissionList(inst.granted_permissions).filter((item) => item !== permission);
+      // 复核期间撤回的旧授权若仍由目标版本请求，须重新列入本人确认清单。
+      inst.pending_permissions = this._pendingPermissionDelta(inst);
       inst.updated_at = nowIso;
       const saved = this._saveInstallation(installKey, inst);
       this._audit({

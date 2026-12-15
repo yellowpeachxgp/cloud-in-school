@@ -63,6 +63,26 @@ export function createPluginsRoutes(ctx) {
   }),
 
   route(
+    "GET",
+    "/api/v1/plugins/{pluginId}/installation",
+    "getMyPluginInstallation",
+    "bearer",
+    async ({ auth, params, query }) => {
+      const schools = query.getAll("school_id");
+      if (schools.length !== 1 || !schools[0].trim()) {
+        throw new ContractError("BAD_REQUEST", "请指定唯一的学校编号");
+      }
+      const data = pluginBroker.getMyPluginInstallation(auth.cloudUserId, params.pluginId, schools[0]);
+      return {
+        status: 200,
+        code: "PLUGIN_INSTALLATION_OK",
+        headers: { etag: pluginBroker.installationETag(data), "cache-control": "private, no-store" },
+        data
+      };
+    }
+  ),
+
+  route(
     "POST",
     "/api/v1/plugins/{pluginId}/lifecycle",
     "transitionPluginLifecycle",
