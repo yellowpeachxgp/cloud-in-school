@@ -67,30 +67,43 @@ function project(event) {
     id, created_at, action, actor_kind, outcome, resource_kind,
     actor_ref: reference(event.actor_ref, !["ADMIN", "SYSTEM"].includes(actor_kind)),
     resource_ref: reference(event.resource_ref, /credential|user|session|binding|device|contact|parcel/.test(resource_kind)),
-    operation: actor_kind === "ADMIN" || Object.keys(summary?.before ?? {}).length > 0 || Object.keys(summary?.after ?? {}).length > 0,
+    operation: actor_kind === "ADMIN" || actor_kind === "FINANCE_OPERATOR" || Object.keys(summary?.before ?? {}).length > 0 || Object.keys(summary?.after ?? {}).length > 0,
     detail: summary || null
   };
 }
 
 // 控制台和现有管理接口共用同一个权限及字段边界。读取时重新取角色，禁止跨请求复用。
-export function listAdminAuditEvents(store, auth) {
+function readVisibleEvents(store, auth, recent = false) {
   const roles = store.getUserRoles(auth.cloudUserId);
   store.requireRole({ cloudUserId: auth.cloudUserId, roles }, rolesForAudit);
   const finance = roles.includes("PLATFORM_OWNER") || roles.includes("FINANCE_OPERATOR");
   const events = [];
   let incomplete = false;
+  let total = 0;
   const rows = store.auditEvents;
   if (!Array.isArray(rows)) throw new ContractError("READINESS_UNAVAILABLE", "审计记录暂不可用");
-  for (const row of rows) {
+  // 最近十条按原始追加顺序划窗，权限过滤后不拿更早的事件补位。
+  const start = recent ? Math.max(0, rows.length - 10) : 0;
+  for (let i = 0; i < rows.length; i++) {
     try {
-      if (!finance && (financial.test(row?.resource_kind) || financial.test(row?.action) || financial.test(row?.outcome))) continue;
+      const row = rows[i];
+      if (!finance && (financial.test(row?.actor_kind) || financial.test(row?.resource_kind) || financial.test(row?.action) || financial.test(row?.outcome))) continue;
       const safe = project(row);
-      if (safe) events.push(safe);
-      else incomplete = true;
+      if (!safe) {
+        incomplete = true;
+        continue;
+      }
+      total++;
+      if (i >= start) events.push(safe);
     } catch {
       incomplete = true;
     }
   }
+  return { events, incomplete, total: incomplete ? null : total };
+}
+
+export function listAdminAuditEvents(store, auth) {
+  const { events, incomplete } = readVisibleEvents(store, auth);
   return { status: 200, code: "ADMIN_AUDIT_EVENTS_LISTED", data: { events },
     meta: { incomplete }, headers: { "cache-control": "private, no-store" } };
 }
@@ -128,23 +141,22 @@ function dateStart(day) {
   return midnight - 8 * 3600000;
 }
 
-export function auditReport(store, auth, query, recent) {
+export function auditReport(store, auth, query, recent = false) {
   const operations = !recent && query.get("view") === "operations";
   const failure = error => ({ operations, error, rows: [] });
   let result;
   try {
-    result = listAdminAuditEvents(store, auth);
+    result = readVisibleEvents(store, auth, recent);
   } catch (err) {
     if (err?.code === "FORBIDDEN") throw err;
     return failure("审计记录读取失败，请稍后重试。");
   }
-  const events = result.data.events;
-  const incomplete = result.meta.incomplete;
+  const { events, incomplete } = result;
   const newest = events.at(-1)?.id;
   const oldest = events[0]?.id;
   const sort = list => list.reverse().sort((a, b) => b.created_at.localeCompare(a.created_at));
   if (recent) {
-    return { rows: sort(events.filter(event => recent.has(event.id))), total: events.length, incomplete };
+    return { rows: sort(events), total: result.total, incomplete };
   }
   const input = key => query.get(key)?.trim() || "";
   const filters = Object.fromEntries(["from", "to", "object", "action", "actor", "outcome", "q"].map(k => [k, input(k)]));
@@ -180,7 +192,7 @@ export function auditReport(store, auth, query, recent) {
   const rows = matches.slice((page - 1) * pageSize, page * pageSize);
   const event = matches[position];
   return { operations, filters, exact, anchor, first, fresh: anchor !== newest,
-    page, pages, rows, incomplete, total: matches.length, unavailable: Boolean(selected && !event),
+    page, pages, rows, incomplete, total: incomplete ? null : matches.length, unavailable: Boolean(selected && !event),
     selected: event ? { event, business: business(store, event) } : null };
 }
 

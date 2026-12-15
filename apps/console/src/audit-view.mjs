@@ -135,7 +135,7 @@ export function renderAuditView(report) {
   const top = `<nav class="xp-badge-flow" aria-label="审计视角">
       <a class="xp-pill" href="/console/audit"${operations ? "" : ' aria-current="page"'}>审计事件</a>
       <a class="xp-pill" href="${operationUrl}"${operations ? ' aria-current="page"' : ""}>操作日志</a>
-    </nav><p>审计事件列出权限范围内的全部留存记录。操作日志只列管理员动作及有前后值的变更，使用同一事件编号关联。</p>`;
+    </nav><p>审计事件列出权限范围内的全部留存记录。操作日志列出管理员、财务操作员的动作及有前后值的变更，使用同一事件编号关联。</p>`;
   if (report.error) return `<section class="xp-card">${top}${notices(report)}</section>`;
   const input = (name, title, type = "search") =>
     `<label>${title}<input class="input" type="${type}" name="${name}" value="${esc(filters[name])}" maxlength="128"${name === "q" ? ' id="audit-search"' : ""}></label>`;
@@ -143,7 +143,7 @@ export function renderAuditView(report) {
     Object.values(filters).some(Boolean) ? "没有匹配记录" : operations ? "暂无操作日志" : "暂无审计事件";
   return `<section class="xp-card" id="section-audit">
     ${top}
-    <h2>${operations ? "操作日志" : "审计事件"} · ${report.total} 条</h2>
+    <h2>${operations ? "操作日志" : "审计事件"} · ${report.incomplete ? "总数待核实" : `${report.total} 条`}</h2>
     <p>日期和时间均为北京时间。输入关键词可在本页预览，提交后检索全部留存记录。</p>
     <form role="search" action="/console/audit" method="get">
       ${operations ? '<input type="hidden" name="view" value="operations">' : ""}
@@ -165,7 +165,7 @@ export function renderAuditView(report) {
     </div>
     <nav class="xp-badge-flow" aria-label="审计翻页">
       ${page > 1 ? `<a class="xp-pill" href="${link({ ...base, page: page - 1 })}">上一页</a>` : ""}
-      第 ${page} 页，共 ${pages} 页
+      第 ${page} 页${report.incomplete ? "（仅含可核实记录）" : `，共 ${pages} 页`}
       ${page < pages ? `<a class="xp-pill" href="${link({ ...base, page: page + 1 })}">下一页</a>` : ""}
     </nav>
   </section>`;

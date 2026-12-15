@@ -1,4 +1,4 @@
-import { canReadAudit, commitSchoolChange, listAdminAuditEvents } from "../audit-view.mjs";
+import { auditReport, canReadAudit, commitSchoolChange, listAdminAuditEvents } from "../audit-view.mjs";
 import { route } from "./route-table.mjs";
 import { FINANCE_WRITE_ROLES } from "../../../../packages/finance/src/index.mjs";
 import {
@@ -28,6 +28,8 @@ export function createAdminRoutes(ctx) {
       "SECURITY_AUDITOR"
     ]);
     const redisTelemetry = await redisBuffer.getTelemetrySnapshot();
+    const audit = canReadAudit(store.getUserRoles(auth.cloudUserId))
+      ? auditReport(store, auth, null, true) : null;
     return {
       status: 200,
       code: "ADMIN_OVERVIEW_OK",
@@ -39,8 +41,7 @@ export function createAdminRoutes(ctx) {
         jobs_count: store.reservationJobs.size,
         orders_count: store.reservationOrders.size,
         parcels_count: store.parcels.size,
-        ...(canReadAudit(store.getUserRoles(auth.cloudUserId))
-          ? { audit_events_count: listAdminAuditEvents(store, auth).data.events.length } : {}),
+        ...(Number.isInteger(audit?.total) ? { audit_events_count: audit.total } : {}),
         redis_buffer: redisTelemetry
       }
     };

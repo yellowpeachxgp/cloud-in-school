@@ -242,7 +242,7 @@ test("H05 finance-reconcile 账单页查原事件，缺少上游确认时保留�
   assert.equal(all(fresh, "button", "data-refund-order").length, 0);
   app.financeBridge.queryOperationResult = async () => ({ outcome: "PROVEN_NOT_APPLIED" });
   const retry = await interact(app, admin, "orders");
-  await retry.submit(one(retry.main, "button", "data-reconcile-legacy", order.id), /可创建新的双人退还申请/);
+  await retry.submit(one(retry.main, "button", "data-reconcile-legacy", order.id), /仍需核对退还申请条件，符合条件后再提交双人审批/);
   const reopened = await interact(app, admin, "orders");
   const result = await reopened.submit(one(reopened.main, "button", "data-refund-order", order.id), /尚未实际退款/, 202);
   assert.equal(result.refund_request.status, "PENDING_APPROVAL");

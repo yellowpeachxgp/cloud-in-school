@@ -746,10 +746,10 @@ export function renderConsoleHtml(ctx = {}) {
           hint: "实时上报 XPeach 主站账本",
           badge: xpeachBadge(`${pricePeachText} 🍑/次`, "peach")
         }) : ""}
-        ${canViewAudit && !ctx.auditReport?.error ? xpeachBentoTile({
+        ${canViewAudit && Number.isInteger(stats.audit_events_count) ? xpeachBentoTile({
           label: "全站同步快递包裹",
           value: String(stats.parcels_count ?? 0),
-          hint: `安全审计记录：${stats.audit_events_count ?? 0} 条`,
+          hint: `安全审计记录：${stats.audit_events_count} 条`,
           badge: xpeachBadge("KMS 加密", "primary")
         }) : xpeachBentoTile({
           label: "全站同步快递包裹",
@@ -858,7 +858,7 @@ export function renderConsoleHtml(ctx = {}) {
     parts.push(trail("refund_request", req.id));
     parts.push('<span>申请号：<code>' + escapeHtml(String(req.id).slice(-8)) + '</code></span>');
     parts.push('<span>账单：<code>' + escapeHtml(String(req.order_id || "").slice(-8)) + '</code></span>');
-    parts.push('<span>原因：' + escapeHtml(req.reason || "-") + '</span>');
+    if (req.status !== "REFUNDED") parts.push('<span>原因：' + escapeHtml(req.reason || "-") + '</span>');
     parts.push('</div></div></div><div class="xp-row-card-actions">');
     if (req.status === "PENDING_APPROVAL" && !mine) {
       parts.push('<button type="button" class="xp-pill xp-pill--compact" data-approve-refund="' + escapeHtml(req.id) + '">审批（第二人）</button>');
@@ -907,9 +907,9 @@ export function renderConsoleHtml(ctx = {}) {
         <p>筛选后共 ${allOrders.length + statement.orphans.length} 笔，待核实 ${statement.unresolved} 笔。金额单位为微桃，跨月退还计入原订单月。</p>
         <p>报价合计 ${totals.quoted} · 凭据确认已收 ${totals.received} · 待扣 ${totals.pending} · 欠款 ${totals.due} · 凭据确认已退 ${totals.returned}</p>
         <p>金额缺失或无效的记录不计入合计。上方审批队列与下方外部汇总不随此筛选变化。</p>`}` : "";
-    const activeRequests = refundRequests
-      .filter((r) => r.status !== "REFUNDED")
-      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    const requests = [...refundRequests].sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
+    const activeRequests = requests.filter(r => r.status !== "REFUNDED");
+    const completedRequests = canViewAudit ? requests.filter(r => r.status === "REFUNDED") : [];
     const pendingReqOrderIds = new Set(
       refundRequests
         .filter((r) => ["PENDING_APPROVAL", "APPROVED", "EXECUTING", "RESULT_UNKNOWN"].includes(r.status))
@@ -921,7 +921,7 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box xp-icon-box--peach" aria-hidden="true">🧾</div>
           <div class="xp-entity-title-col">
             <h2 class="xp-entity-title">退还申请（双人审批）(${activeRequests.length})</h2>
-            <p class="xp-entity-summary" style="margin-top: 2px;">发起申请后须由另一名财务管理员审批，再执行退还；执行结果真实同步 XPeach 主站。</p>
+            <p class="xp-entity-summary" style="margin-top: 2px;">发起申请后须由另一名财务管理员审批，再执行退还。到账情况请核对钱包记录。</p>
           </div>
         </div>
         <div class="xp-row-list">
@@ -929,6 +929,9 @@ export function renderConsoleHtml(ctx = {}) {
             ? xpeachEmptyState({ icon: "🧾", title: "暂无进行中的退还申请" })
             : activeRequests.map(renderRefundRequestRow).join("")}
         </div>
+        ${completedRequests.length ? `
+          <h3 class="xp-entity-title">已退还申请（只读）</h3>
+          <div class="xp-row-list">${completedRequests.map(renderRefundRequestRow).join("")}</div>` : ""}
         ${legacyRefundOps.length > 0 ? `
           <div class="xp-entity-title-col" style="margin-top: 14px;">
             <h3 class="xp-entity-title" style="font-size: 15px;">历史遗留退还待人工核对 (${legacyRefundOps.length})</h3>
@@ -1926,7 +1929,7 @@ export function renderConsoleHtml(ctx = {}) {
                   rec === "SUCCEEDED"
                     ? "上游确认已退还，账单状态已同步。"
                     : rec === "NEVER_RECEIVED"
-                      ? "上游确认未收到该操作，可创建新的双人退还申请。"
+                      ? "上游确认未收到该操作，仍需核对退还申请条件，符合条件后再提交双人审批。"
                       : "查单无法确认结果，保持人工核对队列。"
                 );
                 setTimeout(function () { window.location.reload(); }, 800);

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { all, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
+import { buildRefundEventKey } from "../packages/finance/src/index.mjs";
+import { all, consoleFixture, one, recordPaidOrder, visiblePage } from "./helpers/console-page.mjs";
 
 function session(app, user) {
   const issued = app.identity.issueDeviceSession(user, "审计隔离验收", null, 1, Date.now(), "WEB_CONSOLE");
@@ -52,7 +53,39 @@ test("H05 总览区分无操作、仅较早记录可见和部分读取失败，�
   app.store.auditEvents.push({ action: "INCOMPLETE" });
   const partial = await overview();
   assert.match(partial.text, /部分记录无法解析/);
-  assert.doesNotMatch(partial.text, /暂无操作记录|最近十条内暂无可见记录/);
+  assert.doesNotMatch(partial.text, /暂无操作记录|最近十条内暂无可见记录|安全审计记录/);
+  const read = session(app, viewer.user);
+  const stats = async () => {
+    const response = await read("/api/v1/admin/overview");
+    assert.equal(response.status, 200);
+    assert.equal(response.body.data.users_count, app.store.users.size);
+    return response.body.data;
+  };
+  assert.ok(!Object.hasOwn(await stats(), "audit_events_count"));
+  for (const path of ["/console/audit", "/console/audit?view=operations"]) {
+    const list = main(await viewer.read(path));
+    assert.match(list.text, /总数待核实.*部分记录无法解析/);
+    assert.doesNotMatch(list.text, /· 0 条|暂无操作日志|暂无审计事件|没有匹配记录/);
+  }
+  app.store.recordAudit({ actor_kind: "ADMIN", action: "KEPT_OPERATION", resource_kind: "job", resource_ref: "kept" });
+  const mixed = await overview();
+  assert.match(mixed.text, /部分记录无法解析.*KEPT_OPERATION/);
+  assert.doesNotMatch(mixed.text, /安全审计记录/);
+  assert.ok(!Object.hasOwn(await stats(), "audit_events_count"));
+
+  const saved = app.store.auditEvents;
+  try {
+    app.store.auditEvents = null;
+    const unavailable = await overview();
+    assert.match(unavailable.text, /累计占座预约任务.*审计记录读取失败/);
+    assert.doesNotMatch(unavailable.text, /安全审计记录|暂无操作记录|KEPT_OPERATION/);
+    assert.ok(!Object.hasOwn(await stats(), "audit_events_count"));
+    assert.match(main(await viewer.read("/console/audit?view=operations")).text, /读取失败/);
+  } finally {
+    app.store.auditEvents = saved.slice(1);
+  }
+  assert.equal((await stats()).audit_events_count, 1);
+  assert.match((await overview()).text, /安全审计记录：1 条/);
 });
 
 test("H05 J03 从可见学校记录进入操作日志，交错还原仍保留同一次操作的前后值、业务时间和审计编号", async () => {
@@ -244,4 +277,92 @@ test("H05 学校开关发布前失败时同步撤回业务变更和本次审计"
   assert.ok((await send(toggle, { kill_switch: true, reason: "ISOLATED_CHECK" })).status >= 400);
   assert.deepEqual(app.store.schoolIntegrations.get("haut"), before);
   assert.deepEqual(app.store.auditEvents, events);
+});
+
+test("H05 J03 隔离申请、第二人审批、到账和历史查单都能从业务回查操作、审计并返回真实锚点", async () => {
+  const { app, admin, login } = consoleFixture();
+  const roles = ["ADMIN", "FINANCE_OPERATOR", "SECURITY_AUDITOR"];
+  const author = login("audit-finance-first", "member", roles);
+  const reviewer = login("audit-finance-second", "member", roles);
+  const request = session(app, author.user);
+  const review = session(app, reviewer.user);
+  const { store } = app;
+  const order = id => {
+    const row = { id, cloud_user_id: admin.user.id, payment_state: "PAID",
+      created_at: "2026-12-01T00:00:00Z", price_micropeach: 15000 };
+    recordPaidOrder(store, row);
+    return row;
+  };
+  const paid = order("audit-bill");
+  const legacy = order("audit-old");
+  const legacyKey = buildRefundEventKey(legacy.id);
+  store.financeOperations.set(legacyKey, { kind: "REFUND", order_id: legacy.id, event_key: legacyKey,
+    amount_micropeach: legacy.price_micropeach, status: "IN_FLIGHT", legacy_reconcile_required: true });
+  const writes = [], probes = [];
+  app.financeBridge.adjustBalanceIdempotent = async ({ eventKey }) => {
+    writes.push(eventKey);
+    return { ok: true, ssoRequestId: "isolated" };
+  };
+  app.financeBridge.queryOperationResult = async key => {
+    probes.push(key);
+    return { outcome: "PROVEN_NOT_APPLIED" };
+  };
+  const marker = "隔离财务备注";
+  const created = await request("/api/v1/admin/orders/" + paid.id + "/refund-requests",
+    { amount_micropeach: paid.price_micropeach, reason: marker });
+  assert.equal(created.status, 202);
+  const id = created.body.data.refund_request.id;
+  const api = "/api/v1/admin/refund-requests/" + id;
+  const page = async url => main(await author.read(url));
+  async function trace(kind, key, action, state) {
+    const anchor = "audit-source-" + kind + "-" + key;
+    const trail = one(await page("/console/orders"), "a", "id", anchor).attrs.href.replaceAll("&amp;", "&");
+    const operations = await page(trail);
+    assert.match(operations.text, /操作日志/);
+    assert.ok(!operations.text.includes(marker));
+    const matches = rows(operations).filter(row => row.text.includes(action));
+    assert.equal(matches.length, 1, action);
+    assert.ok(matches[0].text.includes("FINANCE_OPERATOR") && matches[0].text.includes(kind + ":" + key));
+    const opUrl = follow(matches[0], "查看脱敏详情");
+    const operation = detail(await page(opUrl));
+    const auditUrl = follow(operation, "查看同一审计事件");
+    const audit = detail(await page(auditUrl));
+    const eventId = new URLSearchParams(opUrl.split("?")[1]).get("event");
+    assert.ok(eventId && audit.text.includes(eventId) && operation.text.includes(eventId));
+    assert.equal(new URLSearchParams(follow(audit, "查看同一操作日志").split("?")[1]).get("event"), eventId);
+    for (const item of [operation, audit]) {
+      assert.ok(item.text.includes(action) && item.text.includes("当前业务状态") && item.text.includes(state));
+      assert.ok(!item.text.includes(marker));
+      const back = all(item, "a", "href").filter(a => a.text === "返回原业务记录");
+      assert.equal(back.length, 1);
+      const [path, target] = back[0].attrs.href.split("#");
+      assert.equal(path, "/console/orders");
+      assert.equal(target, anchor);
+      assert.equal(one(await page(path), "a", "id", target).attrs.href.replaceAll("&amp;", "&"), trail);
+    }
+    return opUrl;
+  }
+
+  await trace("refund_request", id, "REFUND_REQUEST_CREATED", "PENDING_APPROVAL");
+  assert.equal((await review(api + "/approve", {})).status, 200);
+  await trace("refund_request", id, "REFUND_REQUEST_APPROVED", "APPROVED");
+  assert.deepEqual(writes, []);
+  assert.equal((await review(api + "/execute", {})).status, 200);
+  const archive = one(await page("/console/orders"), "article", "data-refund-request", id);
+  assert.match(archive.text, /已退还/);
+  assert.ok(!archive.text.includes(marker));
+  assert.equal(all(archive, "button").length, 0);
+  await trace("refund_request", id, "REFUND_REQUEST_CREATED", "REFUNDED");
+  const oldLink = await trace("refund_request", id, "REFUND_REQUEST_APPROVED", "REFUNDED");
+  await trace("reservation_order", paid.id, "REFUND_ORDER", "REFUNDED");
+  const reconciliation = await review("/api/v1/admin/orders/" + legacy.id + "/refund-reconcile", {});
+  assert.equal(reconciliation.status, 200);
+  assert.equal(reconciliation.body.data.reconciled, "NEVER_RECEIVED");
+  await trace("reservation_order", legacy.id, "LEGACY_REFUND_RECONCILED", "PAID");
+  assert.deepEqual(probes, [legacyKey]);
+  assert.deepEqual(writes, [buildRefundEventKey(paid.id)]);
+
+  store.setUserRoles(author.user.id, ["ADMIN", "SECURITY_AUDITOR"]);
+  assert.doesNotMatch((await page(oldLink)).text, /REFUND_REQUEST_APPROVED|返回原业务记录/);
+  assert.ok(!(await request(endpoint)).body.data.events.some(e => e.actor_kind === "FINANCE_OPERATOR"));
 });

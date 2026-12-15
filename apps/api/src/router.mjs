@@ -525,7 +525,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
             const memoEntry = activeNav === "orders" ? null : consoleViewDataMemo.get(activeNav);
             let viewData =
               memoEntry && nowMs - memoEntry.atMs < CONSOLE_VIEW_MEMO_MS ? memoEntry.data : null;
-            let recentAudit;
             if (!viewData || activeNav === "console") {
               viewData = {};
               if (activeNav === "console") {
@@ -538,10 +537,6 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   orders_count: store.reservationOrders.size,
                   parcels_count: store.parcels.size
                 };
-                viewData.auditEvents = store.auditEvents.slice(-10).reverse();
-                // 仅保留最近十条的事件编号供本次查询使用。原始记录不进入按页面共享的缓存。
-                if (canViewAudit) recentAudit = new Set(viewData.auditEvents.map(row => row?.id));
-                delete viewData.auditEvents;
                 viewData.schools = Array.from(store.schoolIntegrations.values());
               } else if (activeNav === "jobs") {
                 viewData.allJobs = Array.from(store.reservationJobs.values()).map((j) => {
@@ -581,7 +576,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               accessToken: cookieAuth.accessToken,
               ...viewData,
               auditReport: canViewAudit && (activeNav === "console" || activeNav === "audit")
-                ? auditReport(store, rawCookieAuth, parsedUrl.searchParams, recentAudit) : null,
+                ? auditReport(store, rawCookieAuth, parsedUrl.searchParams, activeNav === "console") : null,
               canViewFinance,
               // 共享页面缓存不能决定当前访问者的财务权限。
               financeMatrix: canViewFinance && (activeNav === "console" || activeNav === "orders")
