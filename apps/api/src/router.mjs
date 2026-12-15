@@ -1,4 +1,5 @@
 import { jobReport, operationSummary } from "./operations-view.mjs";
+import { orderStatement } from "./order-statement.mjs";
 import { accountSupport, supportViewer } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -512,7 +513,7 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               userOrders
             };
           } else {
-            const fresh = activeNav === "jobs" || activeNav === "console" || activeNav === "audit";
+            const fresh = activeNav === "orders" || activeNav === "jobs" || activeNav === "console" || activeNav === "audit";
             const memoEntry = !fresh && consoleViewDataMemo.get(activeNav);
             let viewData =
               memoEntry && nowMs - memoEntry.atMs < CONSOLE_VIEW_MEMO_MS ? memoEntry.data : null;
@@ -539,14 +540,8 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
                   viewData.jobReportUnavailable = true;
                 }
               } else if (activeNav === "orders") {
-                viewData.allOrders = Array.from(store.reservationOrders.values()).map((o) => {
-                  const u = store.users.get(o.cloud_user_id);
-                  return {
-                    ...orderWithRefundAmount(store, o),
-                    username: u?.username || u?.display_name || o.cloud_user_id,
-                    sso_subject: u?.subject || "-"
-                  };
-                });
+                viewData.statement = orderStatement(store, parsedUrl.searchParams);
+                viewData.allOrders = viewData.statement.rows;
                 // Dual-person refund workflow visibility: pending requests +
                 // the legacy reconcile queue must be visible to finance staff.
                 viewData.refundRequests = Array.from(store.refundRequests.values());

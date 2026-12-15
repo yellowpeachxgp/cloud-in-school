@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import vm from "node:vm";
 import { renderConsoleHtml } from "../apps/console/src/main.mjs";
 import { buildRefundEventKey } from "../packages/finance/src/index.mjs";
-import { all, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
+import { all, recordPaidOrder, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
 
 // 运行本站输出的内联脚本。只给真实正文节点接事件，找不到的控件不补造。
 // 请求由脚本构造并交给同实例路由，禁用定时刷新，另行从首页进入复查。
@@ -191,8 +191,8 @@ test("H05 orders、refund-approvals 账单空态、申请、第二人审批和�
   const empty = (await admin.open("orders")).main;
   assert.match(empty.text, /暂无全站 🍑 消费账单记录/);
   assert.match(empty.text, /暂无进行中的退还申请/);
-  const order = { id: "h05-bill", cloud_user_id: admin.user.id, payment_state: "PAID", price_micropeach: 15300 };
-  app.store.reservationOrders.set(order.id, order);
+  const order = { id: "h05-bill", cloud_user_id: admin.user.id, payment_state: "PAID", created_at: "2026-12-01T00:00:00Z", price_micropeach: 15300 };
+  recordPaidOrder(app.store, order);
   const page = await interact(app, admin, "orders");
   const bill = one(page.main, "article", "data-order-row", order.id);
   assert.match(bill.text, /🍑 1\.53.*已扣费.*h05-bill.*h05-admin/);
@@ -219,9 +219,9 @@ test("H05 orders、refund-approvals 账单空态、申请、第二人审批和�
 
 test("H05 finance-reconcile 账单页查原事件，缺少上游确认时保留人工核对", async () => {
   const { app, admin } = consoleFixture();
-  const order = { id: "h05-old", cloud_user_id: admin.user.id, payment_state: "PAID", price_micropeach: 16500 };
+  const order = { id: "h05-old", cloud_user_id: admin.user.id, payment_state: "PAID", created_at: "2026-12-01T10:00:00Z", price_micropeach: 16500 };
   const eventKey = buildRefundEventKey(order.id);
-  app.store.reservationOrders.set(order.id, order);
+  recordPaidOrder(app.store, order);
   app.store.financeOperations.set(eventKey, { kind: "REFUND", order_id: order.id, event_key: eventKey,
     amount_micropeach: order.price_micropeach, status: "IN_FLIGHT", legacy_reconcile_required: true });
   const probes = [];
@@ -239,6 +239,14 @@ test("H05 finance-reconcile 账单页查原事件，缺少上游确认时保留�
   assert.equal(order.payment_state, "PAID");
   const fresh = (await admin.open("orders")).main;
   assert.match(one(fresh, "article", "data-legacy-refund", order.id).text, /待人工核对/);
+  assert.equal(all(fresh, "button", "data-refund-order").length, 0);
+  app.financeBridge.queryOperationResult = async () => ({ outcome: "PROVEN_NOT_APPLIED" });
+  const retry = await interact(app, admin, "orders");
+  await retry.submit(one(retry.main, "button", "data-reconcile-legacy", order.id), /可创建新的双人退还申请/);
+  const reopened = await interact(app, admin, "orders");
+  const result = await reopened.submit(one(reopened.main, "button", "data-refund-order", order.id), /尚未实际退款/, 202);
+  assert.equal(result.refund_request.status, "PENDING_APPROVAL");
+  assert.equal(order.payment_state, "PAID");
 });
 
 async function publicContent(app) {
