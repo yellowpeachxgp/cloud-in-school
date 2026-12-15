@@ -616,7 +616,8 @@ test("C03 两个停止入口均按原任务回读，阻塞、超时和空回执�
     assert.ok(w.actions.filter(a => a.getAttribute("data-execute-now-job")).every(a => a.disabled));
     const stopped = { ...job, user_intent_state: "STOP_REQUESTED", parent_plan_enabled: false,
       parent_plan_user_intent_state: "STOP_REQUESTED", state: "CANCELLED", external_execution_state: "NOT_DISPATCHED" };
-    for (current of [{ ...stopped, id: "other" }, { ...stopped, plan_id: "other" }, job]) {
+    for (current of [{ ...stopped, id: "other" }, { ...stopped, plan_id: "other" },
+      { ...stopped, _stopPersistencePending: true }, job]) {
       await button.events.click();
       assert.match(w.feedback(), /停止结果待核实/);
       assert.doesNotMatch(w.feedback(), /未发出|续期已停止/);
@@ -832,4 +833,39 @@ test("C01 C03 隔离路由丢失建单与停止响应，原键核实和任务回
   assert.equal(job.state, "CANCELLED");
   assert.equal(stop.calls.filter(r => r.method !== "GET").length, 1);
   assert.equal(app.store.reservationOrders.size, 0);
+});
+
+test("C03 停止记录尚未持久化时首屏只读，不把内存状态当作停止回执", async () => {
+  const job = { id: "stopping", plan_id: "p", state: "CANCELLED", user_intent_state: "STOP_REQUESTED",
+    external_execution_state: "NOT_DISPATCHED", _stopPersistencePending: true };
+  const context = { ...common, userJobs: [job], userPlans: [{ id: "p", enabled: false, _stopPersistencePending: true }] };
+  const w = workbench({ context, intercept({ url }) {
+    if (url.endsWith("/stopping")) return Response.json({ data: { ...job, parent_plan_enabled: false,
+      parent_plan_user_intent_state: "STOP_REQUESTED" } });
+  } });
+  const rows = w.html.split('id="jobs-tbody"')[1].split('id="section-user-orders"')[0];
+  assert.match(rows, /停止结果待核实，记录尚未保存/);
+  assert.doesNotMatch(rows, /续期已停止|已停止委托/);
+  await w.stops[0].events.click();
+  assert.match(w.feedback(), /停止结果待核实/);
+  assert.ok(w.calls.every(r => r.method === "GET"));
+});
+
+test("C03 等待开放窗口时收到停止请求，迟到的规则不得触发立即执行", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const job = { id: "race", plan_id: "plan", state: "ARMED", booking_local_date: "2026-12-15" };
+  const w = workbench({ context: { ...common, userJobs: [job] }, async intercept({ url, method }) {
+    if (url === ruleUrl) await pending;
+    if (method === "DELETE") return Response.json({ data: {} });
+    if (url.endsWith("/race")) return Response.json({ data: { ...job, state: "CANCELLED", parent_plan_enabled: false,
+      user_intent_state: "STOP_REQUESTED", parent_plan_user_intent_state: "STOP_REQUESTED",
+      external_execution_state: "NOT_DISPATCHED" } });
+  } });
+  const execute = w.actions[0].events.click();
+  await w.stops[0].events.click();
+  release();
+  await execute;
+  assert.equal(w.calls.some(r => r.url.endsWith("/execute-now")), false);
+  assert.match(w.feedback(), /已停止委托，预约未发出/);
 });

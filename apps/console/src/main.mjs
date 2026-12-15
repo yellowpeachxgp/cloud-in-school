@@ -308,6 +308,7 @@ function reservationBill(order, billingState) {
 
 function reservationStatus(job, plan, order, nextJobId) {
   const state = job.state;
+  const stopPending = Boolean(job._stopPersistencePending || plan._stopPersistencePending);
   const manual = job.school_cancellation_state === "MANUAL_ACTION_REQUIRED";
   const cancelUnknown = [state, job.display_status, job.school_cancellation_state, job.school_reservation?.school_cancellation_state].some(
     value => value === "CANCEL_RESULT_UNKNOWN" || value === "CANCEL_IN_PROGRESS"
@@ -333,14 +334,16 @@ function reservationStatus(job, plan, order, nextJobId) {
   else if (state === "FAILED") school = "预约失败";
   else if (state === "EXPIRED") school = "已过预约窗口";
   else if (state === "CANCELLED" || state === "REVOKED") school = "已停止委托";
-  if (manual && !cancelled) school += "，退座需人工处理，请到学校端核实";
+  if (stopPending) school = "停止结果待核实，记录尚未保存";
+  else if (manual && !cancelled) school += "，退座需人工处理，请到学校端核实";
   if (job.capability === "MOCK_ONLY") school = "模拟环境 · " + school;
 
   const linkedOrder = order?.id && order.job_id && order.job_id === job.id ? order : null;
   const bill = reservationBill(linkedOrder, job.billing_state);
   let renewal = "暂无续期回执";
   const due = linkedOrder?.payment_state === "PAYMENT_DUE";
-  if (due && plan.enabled === false) renewal = "欠费，后续续期已停止";
+  if (stopPending) renewal = "停止结果待核实";
+  else if (due && plan.enabled === false) renewal = "欠费，后续续期已停止";
   else if (plan.enabled === false || state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED") renewal = "后续续期已停止";
   else if (due) renewal = "欠费会暂停续期，计划状态待核实";
   else if (nextJobId || job.next_job_id) renewal = "已生成下一次任务";
@@ -352,7 +355,8 @@ function reservationStatus(job, plan, order, nextJobId) {
   let execution = reservationTime(job.attempt_started_at);
   if (actual > target) execution += "（延迟 " + (actual - target) / 1000 + " 秒）";
   if (actual < target) execution += "（提前执行）";
-  return { school, bill, renewal, execution, confirmed, queued, cancelUnknown, manual, due };
+  return { school, bill, renewal, execution, confirmed: confirmed && !stopPending, queued: queued && !stopPending,
+    cancelUnknown, manual, due, stopPending };
 }
 
 const devicePullNotice = "设备最后拉取时间暂无回执，请在手机端核实。";
@@ -366,7 +370,9 @@ function renderReservationJob(job, plan, order) {
   const seat = job.confirmed_seat_name || job.booked_seat_alias ||
     (Array.isArray(plan.candidate_seats) ? plan.candidate_seats.join(" / ") : "");
   const actions = [];
-  if (status.cancelUnknown) {
+  if (status.stopPending) {
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}" data-stop-read-only="true">只读核实停止结果</button>`);
+  } else if (status.cancelUnknown) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-verify-seat-job="${jobId}" data-seat-plan="${planId}">只读核实退座结果</button>`);
   } else if (!status.manual && status.confirmed) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-seat-job="${jobId}" data-seat-plan="${planId}">退座并停止后续委托</button>`);
@@ -376,7 +382,7 @@ function renderReservationJob(job, plan, order) {
       actions.push(`<button type="button" class="xp-pill xp-pill--active xp-pill--compact" data-execute-now-job="${jobId}" data-plan-id="${planId}" data-booking-date="${date}">立即抢座</button>`);
     }
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}">停止委托</button>`);
-  } else if (planId && plan.enabled === true) {
+  } else if (!status.stopPending && planId && plan.enabled === true) {
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-stop-plan="${planId}" data-stop-job="${jobId}" data-plan-id="${planId}">停止后续连抢</button>`);
   }
 
@@ -3328,7 +3334,12 @@ export function renderConsoleHtml(ctx = {}) {
               planMessage(error.message, true, false);
               reservationBusy = false;
               setActionButtonsRegionLoading(liveRegionsLoading);
-              btn.disabled = false;
+              btn.disabled = Boolean(btn.dataset.stopRequested);
+              return;
+            }
+            if (btn.dataset.stopRequested) {
+              reservationBusy = false;
+              setActionButtonsRegionLoading(liveRegionsLoading);
               return;
             }
             try {
@@ -3343,7 +3354,10 @@ export function renderConsoleHtml(ctx = {}) {
         function freezePlanActions(planId, jobId) {
           document.querySelectorAll("[data-plan-id]").forEach(function (action) {
             if (planId ? action.getAttribute("data-plan-id") === planId :
-                action.getAttribute("data-execute-now-job") === jobId) action.disabled = true;
+                action.getAttribute("data-execute-now-job") === jobId) {
+              action.dataset.stopRequested = "1";
+              action.disabled = true;
+            }
           });
         }
 
@@ -3351,7 +3365,7 @@ export function renderConsoleHtml(ctx = {}) {
           try {
             var current = (await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId),
               { method: "GET", cache: "no-store" })).data;
-            if (!current || current.id !== jobId || (current.plan_id || "") !== (planId || "") ||
+            if (!current || current._stopPersistencePending || current.id !== jobId || (current.plan_id || "") !== (planId || "") ||
                 (current.cloud_user_id && current.cloud_user_id !== displayedQuote.dataset.userId)) return null;
             return current;
           } catch {
@@ -3379,7 +3393,7 @@ export function renderConsoleHtml(ctx = {}) {
         function bindStop(btn) {
           var jobId = btn.getAttribute("data-cancel-job") || btn.getAttribute("data-stop-job");
           var planId = btn.getAttribute("data-plan-id");
-          var sent = false;
+          var sent = btn.getAttribute("data-stop-read-only") === "true";
           var blocked = [];
           if (!jobId) return;
           btn.addEventListener("click", async function () {
