@@ -72,6 +72,7 @@ async function fixture(t, durable = false) {
   }
   return { owner, lead, backup, a, b, c, get, write, mutate, call, base, root, publish, joinGroup,
     get app() { return app; },
+    otherDevice(person) { return login({ id: person.id }); },
     advance(time) { nowMs = local(time); users.forEach(login); },
     restart() {
       clearTimeout(app.store._snapshotFlushTimer);
@@ -114,7 +115,7 @@ test("J23 同班最后一席、跨端同键、两键重复、候补补位、退�
   const body = { action: "JOIN", shift_id: published.shifts[0].shift_id };
   const once = key();
   const [one, repeat, two] = await Promise.all([write(a, first, body, once),
-    write(a, first, { shift_id: body.shift_id, action: "JOIN" }, once), write(b, first, body)]);
+    write(f.otherDevice(a), first, { shift_id: body.shift_id, action: "JOIN" }, once), write(b, first, body)]);
   assert.equal(data(one).status, "ENROLLED");
   assert.equal(repeat.body.code, "REQUEST_DUPLICATE");
   assert.deepEqual(data(repeat), data(one));
@@ -143,4 +144,208 @@ test("J23 同班最后一席、跨端同键、两键重复、候补补位、退�
   assert.equal((await get(b, second)).statistics[0].expected, 0);
   assert.equal((await get(b, first)).status, "OPEN");
   assert.equal((await write(c, second, { action: "JOIN", shift_id: future.shifts[0].shift_id })).status, 409);
+});
+
+test("J23 换班须双方同意和两班审核，交接撤销旧审批，退出只释放换入的班次", async t => {
+  const f = await fixture(t);
+  const { a, b, c, lead, backup, owner, mutate, write, get } = f;
+  const { shifts } = await f.publish();
+  const [x, y] = shifts.map(s => s.shift_id);
+  await mutate(owner, first, { action: "ASSIGN", shift_id: y, leader_id: backup.member });
+  const source = data(await write(a, first, { action: "JOIN", shift_id: x }));
+  data(await write(b, first, { action: "JOIN", shift_id: y }));
+  data(await write(c, first, { action: "JOIN", shift_id: y }));
+  const swap = data(await write(a, first, { action: "SWAP", registration_id: source.resource_id,
+    target_shift_id: y, partner_id: b.member, reason }));
+  const request_id = swap.resource_id;
+  const respond = { action: "RESPOND", request_id, accept: true, reason };
+  assert.equal((await write(c, first, respond)).status, 403);
+  data(await write(b, first, respond));
+  const check = { action: "REVIEW", request_id, shift_id: x, approve: true, reason,
+    expected_version: (await get(lead, first)).version };
+  assert.equal((await write(backup, first, check)).status, 403);
+  const originalKey = key();
+  assert.equal(data(await write(lead, first, check, originalKey)).status, "PENDING");
+  assert.equal((await get(a, first)).registrations[0].shift_id, x);
+  await mutate(owner, first, { action: "ASSIGN", shift_id: x, leader_id: backup.member });
+  assert.equal((await write(lead, first, check, originalKey)).status, 403);
+  assert.deepEqual((await get(a, first)).requests[0].approved_shifts, []);
+  assert.equal((await mutate(backup, first, { ...check, shift_id: y,
+    expected_version: (await get(backup, first)).version })).status, "PENDING");
+  const final = await mutate(backup, first, { action: "REVIEW", request_id, shift_id: x, approve: true });
+  assert.equal(final.status, "APPROVED");
+  const entered = (await get(a, first)).registrations.find(r => r.status === "ENROLLED");
+  assert.equal(entered.shift_id, y);
+  const old = { action: "WITHDRAW", registration_id: source.resource_id, reason };
+  assert.equal((await write(a, first, old)).status, 409);
+  data(await write(a, first, { ...old, registration_id: entered.registration_id }));
+  assert.equal((await get(c, first)).registrations[0].status, "ENROLLED");
+  assert.equal((await get(b, first)).registrations.find(r => r.status === "ENROLLED").shift_id, x);
+});
+
+test("J23 忙闲只提示本人，驳回请假保留名额，代班须对方接受，离任后不能审批", async t => {
+  const f = await fixture(t);
+  const { a, b, c, lead, backup, owner, mutate, write, get } = f;
+  const { shifts } = await f.publish();
+  const shift_id = shifts[0].shift_id;
+  const availability = { blocks: [{ start_at: "2026-12-14T11:00:00.000Z", end_at: "2026-12-14T11:30:00.000Z" }],
+    ttl_seconds: 7200 };
+  data(await f.call(a, "PUT", f.base + "/availability/me", availability));
+  assert.deepEqual((await get(a, first)).shifts[0].conflicts, ["BUSY"]);
+  assert.deepEqual((await get(c, first)).shifts[0].conflicts, ["NOT_SHARED"]);
+  const registration_id = data(await write(a, first, { action: "JOIN", shift_id })).resource_id;
+  const privateNote = "个人请假说明仅供审批";
+  const leave = { action: "LEAVE", registration_id, reason: privateNote };
+  const request_id = data(await write(a, first, leave)).resource_id;
+  assert.equal((await get(lead, first)).requests[0].reason, privateNote);
+  for (const p of [b, backup, owner]) assert.ok(!JSON.stringify(await get(p, first)).includes(privateNote));
+  assert.equal((await mutate(lead, first, { action: "REVIEW", request_id, shift_id, approve: false })).status, "REJECTED");
+  assert.equal((await get(a, first)).registrations[0].status, "ENROLLED");
+  const substitute = { action: "SUBSTITUTE", partner_id: b.member, registration_id, reason };
+  const offered = data(await write(a, first, substitute)).resource_id;
+  const approve = { action: "REVIEW", request_id: offered, approve: true, shift_id, reason };
+  assert.equal((await write(lead, first, { ...approve, expected_version: (await get(lead, first)).version })).status, 409);
+  data(await write(b, first, { action: "RESPOND", accept: true, request_id: offered, reason }));
+  await mutate(owner, null, { action: "END_TERM", member_id: lead.member });
+  assert.equal((await write(lead, first, { ...approve, expected_version: 1 })).status, 403);
+  await mutate(owner, first, { action: "ASSIGN", shift_id, leader_id: backup.member });
+  await mutate(backup, first, approve);
+  assert.equal((await get(a, first)).registrations[0].status, "REPLACED");
+  assert.equal((await get(b, first)).registrations[0].substitute, true);
+  const row = (await get(b, first)).registrations[0];
+  const later = data(await write(b, first, { ...leave, registration_id: row.registration_id }));
+  data(await write(b, first, { action: "WITHDRAW_REQUEST", request_id: later.resource_id, reason }));
+  assert.equal((await get(b, first)).registrations[0].status, "ENROLLED");
+});
+
+test("J23 本人申报不等于考勤，补录与核对、周结更正、最小导出以当周规则为准", async t => {
+  const f = await fixture(t, true);
+  const { owner, lead, backup, a, b, c, write, mutate, get, call } = f;
+  const rules = { ...(await get(owner)).rules, credit_leave: true, credit_absence: true, capacity: 2, days: [1] };
+  await mutate(owner, null, { action: "CONFIGURE", rules });
+  const slot = (await f.publish()).shifts[0];
+  const join = { action: "JOIN", shift_id: slot.shift_id };
+  const registration_id = data(await write(a, first, join)).resource_id;
+  const bReg = data(await write(b, first, join)).resource_id;
+  data(await write(c, first, join));
+  const req = data(await write(b, first, { action: "LEAVE", registration_id: bReg, reason: "仅供审核的事由" }));
+  await mutate(lead, first, { action: "REVIEW", request_id: req.resource_id, approve: true, shift_id: slot.shift_id });
+  const cReg = (await get(c, first)).registrations[0];
+  assert.equal(cReg.status, "ENROLLED");
+  const claim = { action: "REPORT", registration_id, claim: "PRESENT", reason };
+  assert.equal((await write(a, first, claim)).status, 409);
+  f.advance(first + "T19:10:00");
+  data(await write(a, first, claim));
+  const current = await get(a, first);
+  assert.equal(current.registrations[0].report, "PRESENT");
+  assert.equal(current.registrations[0].mark, "PENDING");
+  const mark = { action: "ATTENDANCE", registration_id, mark: "LATE", reason, expected_version: current.version };
+  for (const actor of [a, backup, owner]) assert.equal((await write(actor, first, mark)).status, 403);
+  data(await write(lead, first, mark));
+  assert.equal((await write(lead, first, mark)).status, 409);
+  await mutate(a, first, { action: "VERIFY", agree: false, registration_id });
+  assert.equal((await get(a, first)).statistics[0].pending, 1);
+  f.advance(first + "T21:05:00");
+  await mutate(lead, first, { action: "ATTENDANCE", registration_id: cReg.registration_id, mark: "LEAVE" });
+  await mutate(owner, first, { action: "CLOSE" });
+  assert.equal((await write(lead, first, { ...mark, expected_version: (await get(lead, first)).version })).status, 409);
+  const fix = { action: "CORRECT", registration_id, mark: "PRESENT", reason: "补核现场记录" };
+  await mutate(owner, first, fix);
+  f.restart();
+  const closed = await get(a, first);
+  const event = closed.history.find(e => e.action === "CORRECT");
+  assert.equal(event.before.mark, "LATE");
+  assert.equal(event.after.mark, "PRESENT");
+  assert.equal(event.reason, fix.reason);
+  assert.equal(closed.statistics[0].present, 1);
+  assert.equal(closed.statistics[0].pending, 0);
+  const url = f.root + "/" + first + "/export";
+  assert.equal((await call(lead, "GET", url)).status, 403);
+  const exported = data(await call(owner, "GET", url));
+  assert.equal(exported.statistics.find(s => s.member_id === b.member).credited, 1);
+  assert.equal(exported.statistics.find(s => s.member_id === c.member).leave, 1);
+  assert.doesNotMatch(JSON.stringify(exported), /reason|云账号|核现场|审核的事由|cloud_user_id|display_name|conflicts/);
+});
+
+test("J23 发布前回滚、发布后未知、原键恢复及重启只产生一条登记", async t => {
+  const f = await fixture(t, true);
+  const { a, b, owner, write, get } = f;
+  const week = await f.publish();
+  const request = { action: "JOIN", shift_id: week.shifts[0].shift_id };
+  const before = key();
+  f.app.store._persistFaultInject = "rename";
+  const rejected = await write(a, first, request, before);
+  assert.equal(rejected.status, 503);
+  assert.equal(rejected.body.code, "STORAGE_PERSISTENCE_FAILED");
+  f.app.store._persistFaultInject = null;
+  assert.equal((await get(owner, first)).registrations.length, 0);
+  assert.equal(data(await write(a, first, request, before)).status, "ENROLLED");
+  const after = key();
+  f.app.store._persistFaultInject = "verify_content";
+  const uncertain = await write(b, first, request, after);
+  assert.equal(uncertain.status, 503);
+  assert.equal(uncertain.body.code, "STORAGE_COMMIT_UNKNOWN");
+  f.app.store._persistFaultInject = "recovery_file_fsync";
+  assert.equal((await write(b, first, request, after)).status, 503);
+  f.app.store._persistFaultInject = null;
+  f.restart();
+  const replay = await write(b, first, request, after);
+  assert.equal(replay.body.code, "REQUEST_DUPLICATE");
+  assert.equal(data(replay).status, "WAITLISTED");
+  assert.equal((await get(owner, first)).registrations.length, 2);
+  assert.equal((await get(b, first)).registrations[0].registration_id, data(replay).resource_id);
+});
+
+test("J23 个人导出只含本人，擦除失败不释放名额，成功后原成员编号和私密理由为零", async t => {
+  const f = await fixture(t, true);
+  const { a, b, owner, get, write, call } = f;
+  const shift_id = (await f.publish()).shifts[0].shift_id;
+  const registration_id = data(await write(a, first, { action: "JOIN", shift_id })).resource_id;
+  data(await write(b, first, { action: "JOIN", shift_id }));
+  const note = "仅用于本周申请的私密理由";
+  data(await write(a, first, { action: "LEAVE", reason: note, registration_id }));
+  const mine = data(await call(a, "POST", "/api/v1/me/data-export")).service_shifts;
+  assert.equal(mine[0].weeks[0].requests[0].reason, note);
+  assert.ok(!JSON.stringify(mine).includes(b.member));
+  const other = data(await call(b, "POST", "/api/v1/me/data-export")).service_shifts;
+  assert.ok(!JSON.stringify(other).includes(note));
+  f.app.store._persistFaultInject = "rename";
+  assert.equal((await call(a, "POST", "/api/v1/me/data-delete")).status, 503);
+  f.app.store._persistFaultInject = null;
+  assert.equal((await get(b, first)).registrations[0].status, "WAITLISTED");
+  const deletion = data(await call(a, "POST", "/api/v1/me/data-delete"), 202);
+  assert.equal(deletion.shifts_purged.removed, 1);
+  f.restart();
+  const raw = JSON.stringify([...f.app.store.shiftOrganizations]);
+  for (const value of [a.member, a.id, note]) assert.ok(!raw.includes(value));
+  assert.equal((await get(b, first)).registrations[0].status, "ENROLLED");
+  assert.equal((await get(owner, first)).requests.length, 0);
+  assert.notEqual((await call(a, "GET", f.root)).status, 200);
+});
+
+test("J23 自定义班次、容量和预约冲突逐项校验，过期任期不能操作", async t => {
+  const f = await fixture(t);
+  const { a, b, owner, lead, get, mutate, write } = f;
+  const rules = { ...(await get(owner)).rules, weekly_limit: 2 };
+  await mutate(owner, null, { action: "CONFIGURE", rules });
+  await mutate(owner, null, { action: "TERM", member_id: a.member, role: "MEMBER", valid_from: first, valid_until: first });
+  const slot = { leader_id: lead.member, start: "19:00", end: "20:30", location: "临时服务点", capacity: 1,
+    day: 1, waitlist_capacity: 1 };
+  const same = { ...slot, start: "20:00", end: "21:00" };
+  const expected_version = (await get(owner)).version;
+  const publish = { action: "PUBLISH", expected_version, shifts: [slot, same], reason };
+  assert.equal((await write(owner, first, publish)).status, 409);
+  assert.equal((await write(owner, first, { ...publish, leader_id: lead.member })).status, 400);
+  const { shifts } = await f.publish(first, { shifts: [slot, { ...same, leader_id: f.backup.member }] });
+  const shift_id = shifts[0].shift_id;
+  data(await write(a, first, { action: "JOIN", shift_id }));
+  data(await write(b, first, { action: "JOIN", shift_id }));
+  assert.equal((await write(a, first, { action: "JOIN", shift_id: shifts[1].shift_id })).status, 409);
+  const edit = { action: "EDIT", shift_id, location: "东门服务点", capacity: 2, waitlist_capacity: 1 };
+  await mutate(owner, first, edit);
+  assert.equal((await get(b, first)).registrations[0].status, "ENROLLED");
+  const ver = (await get(owner, first)).version;
+  assert.equal((await write(owner, first, { ...edit, capacity: 1, expected_version: ver, reason })).status, 409);
+  f.advance("2026-12-15T10:00:00");
+  assert.equal((await f.call(a, "GET", f.root + "/" + first)).status, 403);
 });
