@@ -707,6 +707,72 @@ test("H05 退座徽标、详情、同计划记录和总览只认同单一致的�
   assert.equal(all(visiblePage(await admin.read("/console/jobs?scope=unresolved")), "article", "data-job-row").length, 0);
 });
 
+for (const outcome of ["SCHOOL_CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED", "SCHOOL_CANCELLED"]) {
+  test("H05 " + outcome + " 统一核查计划绑定、学号、原确认落盘和旧版模拟单号", async t => {
+    const fixture = consoleFixture();
+    const { app, admin } = fixture;
+    const { store, schoolProvider } = app;
+    const { job, plan, binding, now } = scheduledFixture(fixture);
+    const network = t.mock.method(globalThis, "fetch", async () => { throw new Error("禁止外联"); });
+    // 走正式适配器的离线分支，取得有确认状态和摘要的模拟回读，不发起结算。
+    schoolProvider.allowSandboxFallback = true;
+    const created = await schoolProvider.executeMockOrAuthorizedCreate({ job, plan, binding, nowInstant: new Date(now) });
+    const simulated = await schoolProvider.verifyBookingAuthoritative({
+      job, plan, binding, expectedExternalBookingId: created.externalBookingId
+    });
+    assert.equal(network.mock.callCount(), 0);
+    assert.equal(simulated.verified, true);
+    assert.equal(simulated.officialStatus, "CONFIRMED");
+    assert.match(simulated.externalBookingId, /^haut_mock_/);
+    assert.match(simulated.evidenceSha256, /^[0-9a-f]{64}$/);
+    assert.equal(job.capability, undefined);
+    const cancelled = outcome === "SCHOOL_CANCELLED";
+    const stopped = outcome !== "SCHOOL_CONFIRMED";
+    assert.equal(app.reservationEngine.casJobState(job.id, 1, cancelled ? "SCHOOL_CANCELLED" : "CONFIRMED", {
+      school_cancellation_state: cancelled ? "SCHOOL_CANCELLED" : "NOT_REQUESTED",
+      user_intent_state: stopped ? "STOP_REQUESTED" : "ACTIVE", external_execution_state: "SCHOOL_CONFIRMED",
+      external_booking_id: "synthetic-number"
+    }), true);
+    assert.equal(job.display_status, outcome);
+    const receipt = confirmedReceipt(job);
+    if (cancelled) Object.assign(receipt, { official_status: "SCHOOL_CANCELLED", school_cancellation_state: "SCHOOL_CANCELLED" });
+    store.schoolReservations.set(job.id, receipt);
+    const positive = visiblePage(await admin.read("/console/jobs"));
+    assert.equal(one(positive, "article", "data-job-id", job.id).attrs["data-job-state"], outcome);
+    const evidence = receipt.confirmed_booking_evidence;
+    const mockReceipt = {
+      ...receipt, external_booking_id: simulated.externalBookingId, evidence_sha256: simulated.evidenceSha256,
+      confirmed_official_status: simulated.officialStatus, confirmed_booking_evidence: {
+        external_booking_id: simulated.externalBookingId, evidence_sha256: simulated.evidenceSha256
+      }
+    };
+    for (const [jobPatch, receiptPatch] of [
+      [{ school_binding_id: "other-binding" }, {}],
+      [{ student_no: "other-reader" }, {}],
+      [{}, { confirmed_booking_evidence: { ...evidence, _stopPersistencePending: true } }],
+      [{}, { confirmed_booking_evidence: { ...evidence, student_no: "other-reader" } }],
+      [{ external_booking_id: simulated.externalBookingId }, mockReceipt]
+    ]) {
+      store.reservationJobs.set(job.id, { ...job, ...jobPatch });
+      store.schoolReservations.set(job.id, { ...receipt, ...receiptPatch });
+      const dashboard = visiblePage(await admin.read("/console", 1));
+      const link = one(dashboard, "a", "href", "/console/jobs?scope=unresolved");
+      assert.match(link.text, /需要核实的预约 · 1/);
+      const pending = visiblePage(await admin.read(link.attrs.href, 1));
+      assert.equal(one(pending, "article", "data-job-row").attrs["data-job-id"], job.id);
+      const page = visiblePage(await admin.read("/console/jobs", 1));
+      const row = one(page, "article", "data-job-id", job.id);
+      assert.equal(row.attrs["data-job-category"], "REVIEW");
+      assert.match(row.text, /待核实.*学校结果.*待核实/);
+      if (jobPatch.external_booking_id) assert.match(row.text, /模拟环境.*待核实/);
+      assert.match(one(page, "article", "data-job-id", "next-day").text, /2030-01-02.*fire-job.*待核实/);
+      assert.doesNotMatch(page.text, /预约已确认|学校已确认预约|学校仍有预约|学校已退座|haut_mock_|synthetic-reader|other-reader/);
+      assert.ok(!page.text.includes(simulated.evidenceSha256));
+    }
+    assert.equal(store.reservationOrders.size, 0);
+  });
+}
+
 test("H05 按用户、日期、计划及状态检索时同步过滤事件、数量、时间和诊断", async () => {
   const { app, admin, login } = consoleFixture();
   const other = login("另一位读者", "member");

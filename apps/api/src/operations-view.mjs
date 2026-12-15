@@ -12,19 +12,36 @@ export function needsReview(state) {
   return reviewStates.has(state);
 }
 
+function matchesStudent(job, record) {
+  if (record.student_no == null) return true;
+  const student = String(record.student_no).trim();
+  return student.length > 0 && student === String(job.student_no ?? "").trim();
+}
+
 function matchesPlan(job, plan) {
+  // 与执行时的归属检查一致，旧任务无学号时沿用原计划，不能拿当前绑定覆盖历史身份。
   return plan && (plan.id == null || plan.id === job.plan_id) &&
     (plan.cloud_user_id == null || plan.cloud_user_id === job.cloud_user_id) &&
-    (plan.school_id == null || plan.school_id === job.school_id);
+    (plan.school_id == null || plan.school_id === job.school_id) &&
+    (plan.school_binding_id == null || plan.school_binding_id === job.school_binding_id) &&
+    (job.student_no == null || matchesStudent(job, plan));
+}
+
+function simulatedBooking(job, plan, receipt) {
+  // 学校适配器的沙箱回读同样有确认状态和摘要，旧任务未必留有能力字段。
+  return [job, plan, receipt, receipt?.confirmed_booking_evidence].some(record =>
+    record?.capability === "MOCK_ONLY" || /^haut_mock_/i.test(String(record?.external_booking_id ?? "").trim())
+  );
 }
 
 function matchesOwner(job, record) {
   return (record.cloud_user_id == null || record.cloud_user_id === job.cloud_user_id) &&
     (record.plan_id == null || record.plan_id === job.plan_id) &&
-    (record.school_binding_id == null || record.school_binding_id === job.school_binding_id);
+    (record.school_binding_id == null || record.school_binding_id === job.school_binding_id) &&
+    (record.binding_id == null || record.binding_id === job.school_binding_id) && matchesStudent(job, record);
 }
 
-function matchesBooking(job, receipt) {
+function matchesBooking(job, parent, receipt) {
   const id = job.external_booking_id;
   const evidence = receipt?.confirmed_booking_evidence;
   return typeof id === "string" && id.trim().length > 0 && id === id.trim() && !/^(null|undefined)$/i.test(id) &&
@@ -34,12 +51,12 @@ function matchesBooking(job, receipt) {
       (evidence.job_id == null || evidence.job_id === job.id) &&
       (evidence.school_id == null || evidence.school_id === job.school_id))) &&
     (receipt.confirmed_official_status == null || receipt.confirmed_official_status === "CONFIRMED") &&
-    job.capability !== "MOCK_ONLY";
+    !simulatedBooking(job, parent, receipt);
 }
 
-function confirmedBooking(job, receipt) {
+function confirmedBooking(job, parent, receipt) {
   // 学校回执以任务号和学校归属定位。旧回执未必另存用户和计划，有这些字段时必须同时匹配。
-  return matchesBooking(job, receipt) && receipt.official_status === "CONFIRMED" &&
+  return matchesBooking(job, parent, receipt) && receipt.official_status === "CONFIRMED" &&
     (job.external_execution_state == null || job.external_execution_state === "SCHOOL_CONFIRMED") &&
     (job.school_cancellation_state == null || job.school_cancellation_state === "NOT_REQUESTED") &&
     (receipt.school_cancellation_state == null || receipt.school_cancellation_state === "NOT_REQUESTED");
@@ -83,7 +100,9 @@ export function operationalState(job, parent, receipt, attempts = []) {
     receipt?.official_status, receipt?.school_cancellation_state];
   const has = state => states.includes(state);
   if (has("MANUAL_ACTION_REQUIRED")) return "MANUAL_ACTION_REQUIRED";
-  if (job._stopPersistencePending || parent?._stopPersistencePending || receipt?._stopPersistencePending) return "RESULT_UNKNOWN";
+  if ([job, parent, receipt, receipt?.confirmed_booking_evidence].some(record => record?._stopPersistencePending)) {
+    return "RESULT_UNKNOWN";
+  }
   const stopped = ["REVOKED", "STOP_REQUESTED"].includes(job.user_intent_state) ||
     states.some(s => typeof s === "string" && s.startsWith("DELEGATION_STOPPED")) || has("CANCELLED") || has("REVOKED");
   if (has("CANCEL_IN_PROGRESS") || has("CANCEL_RESULT_UNKNOWN")) return "CANCEL_RESULT_UNKNOWN";
@@ -95,7 +114,7 @@ export function operationalState(job, parent, receipt, attempts = []) {
     const released = job.state === "SCHOOL_CANCELLED" && job.school_cancellation_state === "SCHOOL_CANCELLED" &&
       (!job.display_status || job.display_status === "SCHOOL_CANCELLED") &&
       (!job.external_execution_state || job.external_execution_state === "SCHOOL_CONFIRMED") &&
-      matchesBooking(job, receipt) && receipt.official_status === "SCHOOL_CANCELLED" &&
+      matchesBooking(job, parent, receipt) && receipt.official_status === "SCHOOL_CANCELLED" &&
       receipt.school_cancellation_state === "SCHOOL_CANCELLED";
     return released ? "SCHOOL_CANCELLED" : "CANCEL_RESULT_UNKNOWN";
   }
@@ -104,7 +123,7 @@ export function operationalState(job, parent, receipt, attempts = []) {
   if (claimsBooking) {
     const confirmed = job.external_execution_state === "SCHOOL_CONFIRMED" ||
       ["CONFIRMED", "SCHOOL_CONFIRMED", "DELEGATION_STOPPED_SCHOOL_CONFIRMED"].includes(job.state);
-    if (!confirmed || has("SCHOOL_REJECTED") || has("FAILED") || !confirmedBooking(job, receipt)) {
+    if (!confirmed || has("SCHOOL_REJECTED") || has("FAILED") || !confirmedBooking(job, parent, receipt)) {
       return stopped ? "DELEGATION_STOPPED_RESULT_UNKNOWN" : "RESULT_UNKNOWN";
     }
     return stopped ? "DELEGATION_STOPPED_SCHOOL_CONFIRMED" : "SCHOOL_CONFIRMED";
@@ -185,8 +204,9 @@ function operationWindow(store, params) {
     if (!byJob.has(job)) {
       const parent = store.reservationPlans.get(job.plan_id);
       const attempts = store.attemptsForJob(job.id).filter(a => matchesAttempt(job, a));
-      const state = operationalState(job, parent, store.schoolReservations.get(job.id), attempts);
-      byJob.set(job, { state, attempts });
+      const receipt = store.schoolReservations.get(job.id);
+      const state = operationalState(job, parent, receipt, attempts);
+      byJob.set(job, { state, attempts, mock: simulatedBooking(job, parent, receipt) });
     }
     return byJob.get(job);
   }
@@ -249,14 +269,17 @@ export function jobReport(store, params) {
       due: time(e.due_at), actual: time(e.actual_at), zoneLabel
     }));
     events.push(...stages);
-    const sourceAttempts = project(row).attempts;
-    const attempts = sourceAttempts.map(a => ({
-      seat: a.candidate_seat_name || a.candidate_seat_id, area: a.candidate_region_name,
-      at: time(a.dispatch_intent_at), finished: time(a.completed_at),
-      result: a.external_execution_state === "SCHOOL_REJECTED" && !explicitRejection(row, a)
-        ? "FAILED" : a.external_execution_state,
-      verified: a.readback_verified
-    }));
+    const { attempts: sourceAttempts, mock } = project(row);
+    const attempts = sourceAttempts.map(a => {
+      let result = a.external_execution_state;
+      if (result === "SCHOOL_REJECTED" && !explicitRejection(row, a)) result = "FAILED";
+      if (result === "SCHOOL_CONFIRMED" && (mock || needsReview(state))) result = "RESULT_UNKNOWN";
+      return {
+        seat: a.candidate_seat_name || a.candidate_seat_id, area: a.candidate_region_name,
+        at: time(a.dispatch_intent_at), finished: time(a.completed_at), result,
+        verified: a.readback_verified && !mock && !needsReview(state)
+      };
+    });
     // 未来的计划时间不能当作已发生的更新。先比较真实时刻，再按学校时区展示。
     const latest = [row.updated_at, row.result_verified_at, row.attempt_started_at, row.created_at,
       ...records.map(e => e.actual_at), ...sourceAttempts.flatMap(a => [a.dispatch_intent_at, a.completed_at])]
@@ -268,7 +291,7 @@ export function jobReport(store, params) {
       generation: row.generation, created: time(row.created_at), updated: time(latest),
       zoneLabel, state, category: jobCategory(state),
       last_error_code: row.last_error_code === "SCHOOL_REJECTED" && state !== "SCHOOL_REJECTED" ? null : row.last_error_code,
-      attempts, stages, mock: row.capability === "MOCK_ONLY",
+      attempts, stages, mock,
       receipt: schoolResult(state),
       siblings: (byPlan.get(row.plan_id) || [])
         .filter(s => s.id !== row.id && s.cloud_user_id === row.cloud_user_id && s.school_id === row.school_id)
