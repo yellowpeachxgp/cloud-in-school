@@ -22,7 +22,9 @@ $value"
 
 if env | grep -q '^CIS_CAMPUS_ROOT='; then
   if command -v id >/dev/null 2>&1; then
-    append_extra_literal "$(id -un 2>/dev/null || true)"
+    # 自动探测的登录名可能与业务词重名，单独检查账号上下文。
+    CIS_SCAN_LOCAL_LOGIN=$(id -un 2>/dev/null || true)
+    export CIS_SCAN_LOCAL_LOGIN
   fi
   append_extra_literal "$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
 fi

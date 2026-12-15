@@ -72,3 +72,4 @@ cis-gate 的 secrets 门禁应在检出待测 SHA 后优先执行可执行包装
     node tools/secret-scan/scan.mjs --root .
 
 如需让动态开发机地址、账号或 campus 根路径检测生效，可在执行前仅在进程环境中传入 CIS_DEVBOX、CIS_CAMPUS_ROOT 或 CIS_SECRET_SCAN_EXTRA_LITERALS，或追加 --extra-literal；不得把真实值写入仓库、allowlist、日志或 PR。
+自动采集的本机登录名可能与产品名和业务字段重名。单独使用 local-login 规则识别整行登录名、用户目录、账号说明、登录命令及用户与主机的组合。显式提供的开发机值和额外字面量仍逐字检查。主机名、目录和通用规则独立生效，不为项目词添加全局豁免。

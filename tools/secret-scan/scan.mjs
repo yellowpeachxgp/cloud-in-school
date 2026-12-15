@@ -432,6 +432,7 @@ export function runtimeSensitiveNeedles(extraLiterals) {
   const needles = [];
   const seen = new Set();
   const add = (value, rule) => addRuntimeNeedle(needles, seen, value, rule);
+  add(process.env.CIS_SCAN_LOCAL_LOGIN, "local-login");
 
   const rawDevbox = (process.env.CIS_DEVBOX || "").trim();
   if (rawDevbox) {
@@ -463,6 +464,23 @@ export function runtimeSensitiveNeedles(extraLiterals) {
   return needles.sort((a, b) => b.value.length - a.value.length);
 }
 
+// 自动发现的本机登录名可能也出现在品牌、计量单位、变量或样式名中。
+// 手工指定的字面量、主机和目录仍逐字匹配，不受这里的上下文判断影响。
+function hasLoginContext(line, login) {
+  if (line.trim() === login) return true;
+  let pos = line.indexOf(login);
+  while (pos !== -1) {
+    const before = line.slice(Math.max(0, pos - 96), pos);
+    const after = line.slice(pos + login.length, pos + login.length + 1);
+    if (after === "@" ||
+        /[\\/](?:home|users)[\\/]$/i.test(before) ||
+        /(?:user(?:name)?|login|owner|account|devbox|账号|帐号|用户(?:名)?|登录名|账户|开发机|运维)[\s"'\x60:=：为是_-]*$/i.test(before) ||
+        /(?:^|\s)(?:ssh|scp|su|sudo|chown|rsync|sftp)\s+(?:[^\s]+\s+)*["']?$/.test(before)) return true;
+    pos = line.indexOf(login, pos + login.length);
+  }
+  return false;
+}
+
 function scanIpLine(context) {
   const { line, runtimeNeedles } = context;
   for (const match of line.matchAll(IPV4_RE)) {
@@ -487,7 +505,7 @@ function scanIpLine(context) {
   }
 
   for (const needle of runtimeNeedles) {
-    if (line.includes(needle.value)) {
+    if (needle.rule === "local-login" ? hasLoginContext(line, needle.value) : line.includes(needle.value)) {
       recordMatch(context, needle.rule, needle.value, false);
     }
   }

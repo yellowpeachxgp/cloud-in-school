@@ -215,6 +215,23 @@ try {
   assert((counts.get("server-physical-path") || 0) === 9, "server physical paths not fully detected; got " + (counts.get("server-physical-path") || 0));
   assert(positive.result.findings.length === 35, "unexpected positive finding count; got " + positive.result.findings.length);
 
+  const login = "orchard";
+  const loginRoot = makeRepo({
+    "业务.txt": "orchardBalance = 2\n--xp-orchard: red\nconst orchard = 3\n",
+    "账号.txt": [
+      login, "用户名：" + login, "ssh " + login + "@example.invalid",
+      "dir=" + ["", "home", login, "work"].join("/"), "user = '" + login + "'",
+      "orchardBalance; login: " + login
+    ].join("\n")
+  });
+  try {
+    const local = runScan(loginRoot, [], { CIS_SCAN_LOCAL_LOGIN: login });
+    assert(local.rc === 1 && ruleCounts(local.result).get("local-login") === 6, "账号上下文识别不正确");
+    const strict = runScan(loginRoot, ["--extra-literal", login], { CIS_SCAN_LOCAL_LOGIN: login });
+    assert(ruleCounts(strict.result).get("extra-literal") === 9, "显式字面量仍应检查全部出现行");
+  } finally {
+    fs.rmSync(loginRoot, { recursive: true, force: true });
+  }
   const negative = runScan(negativeRoot, [], {});
   assert(negative.rc === 0 && negative.result, "negative fixture should exit 0 with JSON result; rc=" + negative.rc + " stderr=" + negative.stderr);
   assert(negative.result.findings.length === 0, "negative fixture should have zero findings, got " + negative.result.findings.length);
