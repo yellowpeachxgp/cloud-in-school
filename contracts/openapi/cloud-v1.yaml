@@ -780,6 +780,12 @@ paths:
                 $ref: '#/components/schemas/ReservationPlanListEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
     post:
       operationId: createReservationPlan
       tags: [reservations]
@@ -897,6 +903,12 @@ paths:
                 $ref: '#/components/schemas/ReservationJobListEnvelope'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-jobs/{jobId}:
     get:
       operationId: getReservationJob
@@ -919,6 +931,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-jobs/{jobId}/cancel:
     post:
       operationId: cancelReservationJob
@@ -965,6 +983,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/pricing/library-booking:
     get:
       operationId: getLibraryBookingPricing
@@ -4648,6 +4672,12 @@ paths:
       responses:
         '200':
           description: Unified sync snapshot
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
     post:
       operationId: pushUserSyncSnapshot
       tags: [identity]
@@ -4657,6 +4687,12 @@ paths:
       responses:
         '200':
           description: Unified sync snapshot after push
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/orders/{orderId}/quick-refund:
     post:
       operationId: quickRefundAdminOrder
@@ -4684,6 +4720,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/RefundRequestEnvelope'
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-jobs/{jobId}/execute-now:
     post:
       operationId: executeReservationJobNow
@@ -4708,6 +4750,12 @@ paths:
       responses:
         '200':
           description: Seat reservation released
+        '503':
+          description: 请求结果尚未确认持久化。请保留原申请和幂等键，稍后先只读核实，勿重发。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/school-bindings/bind-live:
     post:
       operationId: bindLiveSchoolAccount
