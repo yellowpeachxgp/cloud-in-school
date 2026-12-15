@@ -18,6 +18,7 @@ export function createPluginsRoutes(ctx) {
 
   route("POST", "/api/v1/plugins/install", "installSignedPlugin", "bearer", async ({ auth, body }) => {
     const suppliedPublicKeyBase64 = body?.public_key_base64;
+    let registration = null;
     if (suppliedPublicKeyBase64 !== undefined && typeof suppliedPublicKeyBase64 !== "string") {
       throw new ContractError("BAD_REQUEST", "public_key_base64 must be a base64 Ed25519 SPKI string when supplied");
     }
@@ -39,21 +40,26 @@ export function createPluginsRoutes(ctx) {
       // current contract-transitional install shape. The broker compares it
       // with the host-configured publisher trust root (or the non-production
       // pinning rule); it never becomes trust input by itself.
-      pluginBroker.registerPluginPackage({
+      if ((body.plugin_id && body.plugin_id !== manifest.plugin_id) ||
+          (body.version && body.version !== manifest.version)) {
+        throw new ContractError("BAD_REQUEST", "安装对象与签名清单不一致");
+      }
+      registration = {
         manifest,
         artifactMap: body.artifact_map || body.artifact_payloads || {},
         publicKeyBase64: suppliedPublicKeyBase64 ?? null,
         actorUserId: auth.cloudUserId,
         isAdmin: canOverridePublicKey
-      });
+      };
     }
     const pluginId = body?.plugin_id || body?.manifest?.plugin_id;
     const inst = pluginBroker.installPluginForUser(auth.cloudUserId, pluginId, {
+      registration,
       version: body?.version || body?.manifest?.version,
       schoolId: body?.school_id || undefined,
       publicKeyBase64: suppliedPublicKeyBase64 ?? null
     });
-    return { status: 201, code: "PLUGIN_INSTALLED", data: inst };
+    return { status: 201, code: "PLUGIN_INSTALLED", headers: { etag: pluginBroker.installationETag(inst) }, data: inst };
   }),
 
   route(
@@ -61,7 +67,7 @@ export function createPluginsRoutes(ctx) {
     "/api/v1/plugins/{pluginId}/lifecycle",
     "transitionPluginLifecycle",
     "bearer",
-    async ({ auth, params, body }) => {
+    async ({ auth, params, body, headers }) => {
       // Mirror the conditional constraints published in PluginLifecycleRequest:
       // revocation must name its permission, and the global/admin kill-switch
       // form exists only for DISABLE. Validate before any installation lookup so
@@ -100,8 +106,12 @@ export function createPluginsRoutes(ctx) {
           actorUserId: auth.cloudUserId,
           reason: body?.reason || null
         });
-        ctx.store.flushSnapshotStrictSync();
         return { status: 200, code: "PLUGIN_LIFECYCLE_OK", data: killed };
+      }
+      const conditions = Object.entries(headers).filter(([key]) => key.toLowerCase() === "if-match");
+      if (body?.action === "ENABLE" || conditions.length) {
+        pluginBroker.requireInstallationMatch(auth.cloudUserId, params.pluginId, body?.school_id,
+          conditions.length > 1 ? null : conditions[0]?.[1]);
       }
       const res = pluginBroker.transitionUserPlugin(auth.cloudUserId, params.pluginId, {
         action: body?.action,
@@ -111,7 +121,8 @@ export function createPluginsRoutes(ctx) {
         actorIsAdmin: Boolean(ctx.isAdminOrOperatorAuth?.(auth)),
         reason: body?.reason
       });
-      return { status: 200, code: "PLUGIN_LIFECYCLE_OK", data: res };
+      return { status: 200, code: "PLUGIN_LIFECYCLE_OK", data: res,
+        headers: res.installation_id ? { etag: pluginBroker.installationETag(res) } : {} };
     }
   ),
 

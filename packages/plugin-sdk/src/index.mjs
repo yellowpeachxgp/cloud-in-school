@@ -314,6 +314,7 @@ function createMemoryPluginStore() {
     pluginRuntimeStates: new Map(),
     auditEvents: [],
     saveSnapshot() {},
+    flushSnapshotStrictSync() {},
     recordAudit(entry) {
       const audit = {
         id: crypto.randomUUID(),
@@ -574,6 +575,8 @@ export class PluginRegistryAndBroker {
     this.pluginStorageEntries = this.store.pluginStorageEntries;
     this.pluginCacheEntries = this.store.pluginCacheEntries;
     this.pluginRuntimeStates = this.store.pluginRuntimeStates;
+    // 发布前失败只隔离本进程，不能让无关快照把未提交的全站停用写成成功。
+    this.pendingGlobalDisables = new Set();
 
     // Volatile host-owned reference handlers only. They are intentionally not
     // persisted and are never deserialized from plugin artifacts.
@@ -593,7 +596,83 @@ export class PluginRegistryAndBroker {
   }
 
   _persist() {
+    if (this._pluginUndo) return;
     this.store.saveSnapshot?.();
+  }
+
+  // 所有安装写入同步完成。仅记录改动过的键，保留存储层和宿主共享的 Map 引用。
+  _writePluginRow(map, key, value) {
+    if (this._pluginUndo) {
+      const previous = map.get(key);
+      const existed = map.has(key);
+      this._pluginUndo.push(() => existed ? map.set(key, previous) : map.delete(key));
+    }
+    if (value === undefined) map.delete(key);
+    else map.set(key, value);
+  }
+
+  _commitPluginChange(change) {
+    this.store.assertStorageWritable?.();
+    if (this._pluginUndo) throw new ContractError("CONFLICT", "扩展操作正在提交");
+    if (typeof this.store.flushSnapshotStrictSync !== "function") {
+      throw new ContractError("STORAGE_PERSISTENCE_FAILED", "扩展操作无法可靠保存");
+    }
+    const audits = this.store.auditEvents.slice();
+    this._pluginUndo = [];
+    try {
+      const result = change();
+      this.store.flushSnapshotStrictSync();
+      return result;
+    } catch (error) {
+      // 发布后禁止回滚，交由快照摘要与目录同步恢复。验签隔离及其审计独立于用户操作。
+      if (!error.commitPublished && error.code !== "STORAGE_COMMIT_UNKNOWN") {
+        for (const restore of this._pluginUndo.reverse()) restore();
+        const isolation = this.store.auditEvents.filter(row =>
+          row.action === "PLUGIN_PACKAGE_QUARANTINED" && !audits.includes(row));
+        this.store.auditEvents.splice(0, this.store.auditEvents.length, ...audits, ...isolation);
+      }
+      throw error;
+    } finally {
+      this._pluginUndo = null;
+    }
+  }
+
+  installationETag(inst) {
+    const permissions = version =>
+      this.packages.get(pluginPackageKey(inst.plugin_id, version))?.manifest?.permissions ?? null;
+    const grants = (inst.granted_permissions || []).map(permission => {
+      const row = this.pluginPermissionGrants.get(permissionGrantKey(inst.installation_id, permission));
+      return row ? [row.permission, row.granted_at, row.revoked_at] : null;
+    });
+    const snapshot = [
+      inst.installation_id, ownerIdOfInstallation(inst), inst.school_id, inst.plugin_id,
+      inst.status, inst.active_version, inst.previous_version, inst.pending_version, inst.updated_at,
+      inst.granted_permissions, grants, inst.pending_permissions, permissions(inst.active_version),
+      inst.pending_version ? permissions(inst.pending_version) : null
+    ];
+    return '"' + crypto.createHash("sha256").update(JSON.stringify(snapshot)).digest("hex") + '"';
+  }
+
+  requireInstallationMatch(userId, pluginId, schoolId, ifMatch) {
+    if (ifMatch === undefined) {
+      throw new ContractError("BAD_REQUEST", "请刷新安装记录后重新确认权限", undefined, 428);
+    }
+    const inst = this._findInstallation(userId, pluginId, schoolId)?.installation;
+    if (!inst || typeof ifMatch !== "string" || ifMatch !== this.installationETag(inst)) {
+      throw new ContractError("CONFLICT", "安装状态或权限已经变化，请刷新后重新核对", undefined, 412);
+    }
+  }
+
+  _isPluginIsolated(pluginId) {
+    const runtime = this.pluginRuntimeStates.get(pluginId);
+    return this.pendingGlobalDisables.has(pluginId) || runtime?.kill_switch || runtime?.auto_disabled;
+  }
+
+  _assertPluginAvailable(pluginId) {
+    this.store.assertStorageWritable?.();
+    if (this._isPluginIsolated(pluginId)) {
+      throw new ContractError("PLUGIN_PERMISSION_DENIED", "扩展已隔离，暂不可启用");
+    }
   }
 
   _audit(entry) {
@@ -607,7 +686,19 @@ export class PluginRegistryAndBroker {
 
   _migrateLegacyInstallations() {
     let mutated = false;
+    // 旧快照曾把管理员填写的审计原因复制到安装及运行记录中，恢复时收敛为固定标记。
+    for (const state of this.pluginRuntimeStates.values()) {
+      if (state.kill_switch && state.kill_switch_reason !== "ADMIN_KILL_SWITCH") {
+        state.kill_switch_reason = "ADMIN_KILL_SWITCH";
+        mutated = true;
+      }
+    }
     for (const [key, installation] of Array.from(this.userInstallations.entries())) {
+      if (installation?.disabled_reason && this.pluginRuntimeStates.get(installation.plugin_id)?.kill_switch &&
+          installation.disabled_reason !== "ADMIN_KILL_SWITCH") {
+        installation.disabled_reason = "ADMIN_KILL_SWITCH";
+        mutated = true;
+      }
       const parts = String(key).split(":");
       if (parts.length === 2) {
         const userId = parts[0];
@@ -949,31 +1040,28 @@ export class PluginRegistryAndBroker {
     for (const [key, row] of Array.from(this.pluginPermissionGrants.entries())) {
       if (row?.installation_id !== installationId) continue;
       if (!active.has(row.permission) && !row.revoked_at) {
-        row.revoked_at = nowIso;
-        this.pluginPermissionGrants.set(key, row);
+        this._writePluginRow(this.pluginPermissionGrants, key, { ...row, revoked_at: nowIso });
       }
     }
     for (const permission of active) {
       const key = permissionGrantKey(installationId, permission);
       const existing = this.pluginPermissionGrants.get(key);
       if (!existing) {
-        this.pluginPermissionGrants.set(key, {
+        this._writePluginRow(this.pluginPermissionGrants, key, {
           installation_id: installationId,
           permission,
           granted_at: nowIso,
           revoked_at: null
         });
       } else if (existing.revoked_at) {
-        existing.revoked_at = null;
-        existing.granted_at = nowIso;
-        this.pluginPermissionGrants.set(key, existing);
+        this._writePluginRow(this.pluginPermissionGrants, key, { ...existing, revoked_at: null, granted_at: nowIso });
       }
     }
   }
 
   _saveInstallation(key, installation) {
     const shaped = installationResponseShape(installation);
-    this.userInstallations.set(key, shaped);
+    this._writePluginRow(this.userInstallations, key, shaped);
     this._syncPermissionGrantRows(shaped);
     this._persist();
     return shaped;
@@ -988,19 +1076,19 @@ export class PluginRegistryAndBroker {
     };
     for (const [key, row] of Array.from(this.pluginPermissionGrants.entries())) {
       if (row?.installation_id === installationId) {
-        this.pluginPermissionGrants.delete(key);
+        this._writePluginRow(this.pluginPermissionGrants, key);
         counts.permission_grants += 1;
       }
     }
     for (const [key, row] of Array.from(this.pluginStorageEntries.entries())) {
       if (row?.installation_id === installationId) {
-        this.pluginStorageEntries.delete(key);
+        this._writePluginRow(this.pluginStorageEntries, key);
         counts.storage_entries += 1;
       }
     }
     for (const [key, row] of Array.from(this.pluginCacheEntries.entries())) {
       if (row?.installation_id === installationId) {
-        this.pluginCacheEntries.delete(key);
+        this._writePluginRow(this.pluginCacheEntries, key);
         counts.cache_entries += 1;
       }
     }
@@ -1106,13 +1194,13 @@ export class PluginRegistryAndBroker {
         );
       }
       if (Object.keys(commandHandlers || {}).length > 0) {
-        this.commandHandlersByPackage.set(key, new Map(Object.entries(commandHandlers)));
+        this._writePluginRow(this.commandHandlersByPackage, key, new Map(Object.entries(commandHandlers)));
       }
       return existingPackage.manifest;
     }
 
     if (!existingPublisher) {
-      this.pluginPublishers.set(publisherId, {
+      this._writePluginRow(this.pluginPublishers, publisherId, {
         publisher_id: publisherId,
         public_key_base64: publicKeyBase64,
         owner_cloud_user_id: actorUserId || null,
@@ -1124,7 +1212,7 @@ export class PluginRegistryAndBroker {
     const registryNowIso = new Date().toISOString();
     const existingRegistryRoot = this.installedPlugins.get(pluginId);
     const durableManifest = durableManifestCopy(verified);
-    this.installedPlugins.set(pluginId, {
+    this._writePluginRow(this.installedPlugins, pluginId, {
       plugin_id: pluginId,
       format: verified.schema_version,
       version,
@@ -1137,8 +1225,8 @@ export class PluginRegistryAndBroker {
       installed_at: existingRegistryRoot?.installed_at || registryNowIso,
       updated_at: registryNowIso
     });
-    if (!existingKey) this.ownerKeyByPlugin.set(pluginId, publicKeyBase64);
-    if (!existingOwner && actorUserId) this.ownerUserByPlugin.set(pluginId, actorUserId);
+    if (!existingKey) this._writePluginRow(this.ownerKeyByPlugin, pluginId, publicKeyBase64);
+    if (!existingOwner && actorUserId) this._writePluginRow(this.ownerUserByPlugin, pluginId, actorUserId);
 
     const record = {
       plugin_id: pluginId,
@@ -1152,15 +1240,15 @@ export class PluginRegistryAndBroker {
       registered_by_cloud_user_id: actorUserId || null,
       registered_at: new Date().toISOString()
     };
-    this.packages.set(key, record);
+    this._writePluginRow(this.packages, key, record);
     if (Object.keys(commandHandlers || {}).length > 0) {
-      this.commandHandlersByPackage.set(key, new Map(Object.entries(commandHandlers)));
+      this._writePluginRow(this.commandHandlersByPackage, key, new Map(Object.entries(commandHandlers)));
     }
 
-    const list = this.versionsByPlugin.get(pluginId) || [];
+    const list = [...(this.versionsByPlugin.get(pluginId) || [])];
     if (!list.includes(version)) list.push(version);
-    this.versionsByPlugin.set(pluginId, list);
-    this.latestVersionByPlugin.set(pluginId, version);
+    this._writePluginRow(this.versionsByPlugin, pluginId, list);
+    this._writePluginRow(this.latestVersionByPlugin, pluginId, version);
     this._persist();
     this._audit({
       actor_kind: actorUserId ? "USER" : "SYSTEM",
@@ -1192,7 +1280,15 @@ export class PluginRegistryAndBroker {
     return result;
   }
 
-  installPluginForUser(userId, pluginId, { version = null, schoolId = DEFAULT_SCHOOL_ID, publicKeyBase64 = null } = {}) {
+  installPluginForUser(userId, pluginId, { registration = null, ...options } = {}) {
+    return this._commitPluginChange(() => {
+      this._assertPluginAvailable(pluginId);
+      if (registration) this.registerPluginPackage(registration);
+      return this._installPluginForUser(userId, pluginId, options);
+    });
+  }
+
+  _installPluginForUser(userId, pluginId, { version = null, schoolId = DEFAULT_SCHOOL_ID, publicKeyBase64 = null } = {}) {
     const scopedSchoolId = normalizeSchoolId(schoolId);
     const targetVersion = version || this.latestVersionByPlugin.get(pluginId);
     if (!targetVersion) {
@@ -1311,12 +1407,17 @@ export class PluginRegistryAndBroker {
     return this._saveInstallation(installKey, record);
   }
 
-  confirmPendingPluginPermissions(userId, pluginId, { schoolId = null } = {}) {
+  confirmPendingPluginPermissions(userId, pluginId, options = {}) {
+    return this._commitPluginChange(() => this._confirmPendingPluginPermissions(userId, pluginId, options));
+  }
+
+  _confirmPendingPluginPermissions(userId, pluginId, { schoolId = null } = {}) {
     const found = this._findInstallation(userId, pluginId, schoolId);
     if (!found) {
       throw new ContractError("NOT_FOUND", "Plugin '" + pluginId + "' is not installed for user");
     }
     const { key: installKey, installation: inst } = found;
+    this._assertPluginAvailable(pluginId);
     if (inst.status !== "PENDING_PERMISSION_REVIEW" || !inst.pending_version) {
       throw new ContractError("BAD_REQUEST", "Plugin '" + pluginId + "' has no pending permission review");
     }
@@ -1353,7 +1454,11 @@ export class PluginRegistryAndBroker {
     return this._saveInstallation(installKey, confirmed);
   }
 
-  transitionUserPlugin(userId, pluginId, {
+  transitionUserPlugin(userId, pluginId, options = {}) {
+    return this._commitPluginChange(() => this._transitionUserPlugin(userId, pluginId, options));
+  }
+
+  _transitionUserPlugin(userId, pluginId, {
     action,
     targetVersion = null,
     permission = null,
@@ -1365,7 +1470,9 @@ export class PluginRegistryAndBroker {
     if (!found) {
       throw new ContractError("NOT_FOUND", "Plugin '" + pluginId + "' is not installed for user");
     }
-    const { key: installKey, installation: inst } = found;
+    const { key: installKey, installation } = found;
+    const inst = { ...installation };
+    if (action === "ENABLE" || action === "ROLLBACK") this._assertPluginAvailable(pluginId);
     const nowIso = new Date().toISOString();
 
     if (inst.status === PLUGIN_INSTALLATION_QUARANTINED && action !== "UNINSTALL") {
@@ -1379,7 +1486,7 @@ export class PluginRegistryAndBroker {
       // PENDING_PERMISSION_REVIEW is a distinct approval gate. In that state
       // the lifecycle ENABLE action is the explicit user confirmation.
       if (inst.status === "PENDING_PERMISSION_REVIEW") {
-        return this.confirmPendingPluginPermissions(userId, pluginId, { schoolId });
+        return this._confirmPendingPluginPermissions(userId, pluginId, { schoolId });
       }
       // Disabling pauses a pending review. The first ENABLE from DISABLED only
       // resumes the review state with the old version and old grant set; a
@@ -1463,7 +1570,7 @@ export class PluginRegistryAndBroker {
     }
     if (action === "UNINSTALL") {
       const cleanup = this._deleteInstallationData(inst);
-      this.userInstallations.delete(installKey);
+      this._writePluginRow(this.userInstallations, installKey);
       this._persist();
       this._audit({
         actor_kind: actorIsAdmin ? "ADMIN" : "USER",
@@ -1491,38 +1598,51 @@ export class PluginRegistryAndBroker {
   }
 
   adminDisablePlugin(pluginId, { actorUserId = "admin", reason = null } = {}) {
-    const state = this._runtimeState(pluginId);
-    state.kill_switch = true;
-    state.kill_switch_reason = reason || "ADMIN_KILL_SWITCH";
-    let disabledCount = 0;
-    for (const [key, installation] of this.userInstallations.entries()) {
-      if (installation?.plugin_id !== pluginId) continue;
-      if (installation.status !== "DISABLED") {
-        installation.status = "DISABLED";
-        installation.disabled_reason = state.kill_switch_reason;
-        installation.updated_at = new Date().toISOString();
-        this.userInstallations.set(key, installation);
-        disabledCount += 1;
+    this.store.assertStorageWritable?.();
+    const previous = this._runtimeState(pluginId);
+    if (previous.kill_switch) return { ...previous, disabled_installations: 0 };
+    this.pendingGlobalDisables.add(pluginId);
+    try {
+      const result = this._commitPluginChange(() => {
+        const now = new Date().toISOString();
+        const state = { ...previous, kill_switch: true, kill_switch_reason: "ADMIN_KILL_SWITCH", updated_at: now };
+        let disabledCount = 0;
+        for (const [key, installation] of this.userInstallations) {
+          if (installation?.plugin_id !== pluginId || installation.status === "DISABLED" ||
+              installation.status === PLUGIN_INSTALLATION_QUARANTINED) continue;
+          this._writePluginRow(this.userInstallations, key, {
+            ...installation, status: "DISABLED", disabled_reason: "ADMIN_KILL_SWITCH", updated_at: now
+          });
+          disabledCount++;
+        }
+        this._writePluginRow(this.pluginRuntimeStates, pluginId, state);
+        this._audit({
+          actor_kind: "ADMIN", actor_ref: actorUserId, action: "PLUGIN_KILL_SWITCH_DISABLE",
+          resource_kind: "plugin", resource_ref: pluginId,
+          detail: { reason, disabled_installations: disabledCount }
+        });
+        return { ...state, disabled_installations: disabledCount };
+      });
+      this.pendingGlobalDisables.delete(pluginId);
+      return result;
+    } catch (error) {
+      if (error.commitPublished || error.code === "STORAGE_COMMIT_UNKNOWN") {
+        // 已发布的停用由存储层隔离，恢复后沿用同一条审计。
+        this.pendingGlobalDisables.delete(pluginId);
+      } else if (error.code === "STORAGE_PERSISTENCE_FAILED") {
+        error.detail = { ...error.detail, runtime_isolated: true, persistence_pending: true };
       }
+      throw error;
     }
-    this._saveRuntimeState(state);
-    this._audit({
-      actor_kind: "ADMIN",
-      actor_ref: actorUserId,
-      action: "PLUGIN_KILL_SWITCH_DISABLE",
-      resource_kind: "plugin",
-      resource_ref: pluginId,
-      detail: { reason: state.kill_switch_reason, disabled_installations: disabledCount }
-    });
-    return { ...state, disabled_installations: disabledCount };
   }
 
   getResolvedUiSlotDescriptors(userId, slotId = null, { schoolId = null } = {}) {
     const descriptors = [];
+    if (this.store.storageCommitUnknown) return descriptors;
     for (const inst of this.userInstallations.values()) {
       if (ownerIdOfInstallation(inst) !== userId || !isOperationallyEnabled(inst)) continue;
       if (schoolId && normalizeSchoolId(inst.school_id) !== normalizeSchoolId(schoolId)) continue;
-      if (this._runtimeState(inst.plugin_id).kill_switch || this._runtimeState(inst.plugin_id).auto_disabled) continue;
+      if (this._isPluginIsolated(inst.plugin_id)) continue;
       const pkg = this.packages.get(pluginPackageKey(inst.plugin_id, inst.active_version));
       if (!pkg) continue;
       if (!(inst.granted_permissions || []).includes("ui.slot.render")) continue;
@@ -1556,6 +1676,7 @@ export class PluginRegistryAndBroker {
   }
 
   putPluginStorage(userId, pluginId, key, value, { schoolId = null, namespace = "default", cache = false } = {}) {
+    this._assertPluginAvailable(pluginId);
     const found = this._findInstallation(userId, pluginId, schoolId);
     if (!found) throw new ContractError("NOT_FOUND", "Plugin is not installed in this scope");
     const installation = found.installation;
@@ -1582,6 +1703,7 @@ export class PluginRegistryAndBroker {
   }
 
   getPluginStorage(userId, pluginId, key, { schoolId = null, namespace = "default", cache = false } = {}) {
+    this._assertPluginAvailable(pluginId);
     const found = this._findInstallation(userId, pluginId, schoolId);
     if (!found) return null;
     const target = cache ? this.pluginCacheEntries : this.pluginStorageEntries;
@@ -1645,6 +1767,7 @@ export class PluginRegistryAndBroker {
     requestedOrigin = null,
     schoolId = null
   }) {
+    this.store.assertStorageWritable?.();
     const found = this._findInstallation(userId, pluginId, schoolId);
     const inst = found?.installation;
     if (!inst || !isOperationallyEnabled(inst)) {
@@ -1653,8 +1776,7 @@ export class PluginRegistryAndBroker {
         "Plugin '" + pluginId + "' is not installed and enabled for user"
       );
     }
-    const runtimeState = this._runtimeState(pluginId);
-    if (runtimeState.kill_switch || runtimeState.auto_disabled) {
+    if (this._isPluginIsolated(pluginId)) {
       throw new ContractError(
         "PLUGIN_PERMISSION_DENIED",
         "Plugin '" + pluginId + "' is disabled by runtime isolation"

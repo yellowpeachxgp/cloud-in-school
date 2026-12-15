@@ -1,4 +1,6 @@
 import test from "node:test";
+import { SnapshotFs } from "./helpers/snapshot-fs.mjs";
+import { bindPluginCenter, pluginCenterRows, renderPluginCenter } from "../apps/console/src/plugin-center.mjs";
 import assert from "node:assert/strict";
 import { createCampusCloudApp } from "../apps/api/src/app.mjs";
 import { generateEd25519KeyPair } from "../packages/crypto/src/index.mjs";
@@ -155,7 +157,7 @@ test("AC-11/AC-12: upgrade permission deltas require review, stay fail-closed, a
   const confirm = await app.inject({
     method: "POST",
     url: "/api/v1/plugins/org.example.permission-hotfix/lifecycle",
-    headers,
+    headers: { ...headers, "if-match": installV2.headers.etag },
     body: { action: "ENABLE" }
   });
   assert.equal(confirm.status, 200);
@@ -217,7 +219,7 @@ test("S1 edge: disable/enable pauses and resumes review without activating the u
   const resumed = await app.inject({
     method: "POST",
     url: "/api/v1/plugins/org.example.permission-hotfix/lifecycle",
-    headers,
+    headers: { ...headers, "if-match": restagedWhileDisabled.headers.etag },
     body: { action: "ENABLE" }
   });
   assert.equal(resumed.status, 200);
@@ -265,7 +267,7 @@ test("W6-HOTFIX regression: pre-disabled upgrade cannot invoke until the two-ste
   const firstEnable = await app.inject({
     method: "POST",
     url: "/api/v1/plugins/org.example.permission-hotfix/lifecycle",
-    headers,
+    headers: { ...headers, "if-match": upgradeWhileDisabled.headers.etag },
     body: { action: "ENABLE" }
   });
   assert.equal(firstEnable.status, 200);
@@ -282,7 +284,7 @@ test("W6-HOTFIX regression: pre-disabled upgrade cannot invoke until the two-ste
   const secondEnable = await app.inject({
     method: "POST",
     url: "/api/v1/plugins/org.example.permission-hotfix/lifecycle",
-    headers,
+    headers: { ...headers, "if-match": firstEnable.headers.etag },
     body: { action: "ENABLE" }
   });
   assert.equal(secondEnable.status, 200);
@@ -343,7 +345,7 @@ test("W6-HOTFIX regression: pre-disabled reinstall or same-permission upgrade st
   const explicitEnable = await app.inject({
     method: "POST",
     url: "/api/v1/plugins/org.example.permission-hotfix/lifecycle",
-    headers,
+    headers: { ...headers, "if-match": samePermissionUpgrade.headers.etag },
     body: { action: "ENABLE" }
   });
   assert.equal(explicitEnable.status, 200);
@@ -395,10 +397,254 @@ test("W6-HOTFIX regression: pre-disabled rollback stays disabled until explicit 
   const explicitEnable = await app.inject({
     method: "POST",
     url: "/api/v1/plugins/org.example.permission-hotfix/lifecycle",
-    headers,
+    headers: { ...headers, "if-match": rollback.headers.etag },
     body: { action: "ENABLE" }
   });
   assert.equal(explicitEnable.status, 200);
   assert.equal(explicitEnable.body.data.status, "ENABLED");
   assert.equal(explicitEnable.body.data.active_version, "1.0.0");
+});
+
+function pluginCommitScenario(t) {
+  const keyPair = generateEd25519KeyPair();
+  const snapshotFs = new SnapshotFs();
+  const options = trustedPluginAppOptions(keyPair, {
+    redisEnabled: false, referencePluginSources: [],
+    storeOptions: { snapshotFs, snapshotPath: "/cis-plugins/store.json", requireDurableSnapshot: true }
+  });
+  function open() {
+    const app = createCampusCloudApp(options);
+    t.after(() => clearTimeout(app.store._snapshotFlushTimer));
+    return app;
+  }
+  const app = open();
+  const { user, headers } = createUserSession(app, "extension-member");
+  const operator = createUserSession(app, "extension-operator");
+  app.store.setUserRoles(operator.user.id, ["OPERATIONS_ADMIN"]);
+  app.store.flushSnapshotStrictSync();
+  const id = "org.example.permission-hotfix";
+  const url = "/api/v1/plugins/" + id + "/lifecycle";
+  const install = (version = "1.0.0", permissions = ["ui.slot.render"]) =>
+    installSignedFixture(app, headers, signedTestPlugin({ keyPair, version, permissions }), keyPair.publicKeyBase64);
+  const change = (body, extra = {}) => app.inject({ method: "POST", url, headers: { ...headers, ...extra }, body });
+  const stop = reason => app.inject({ method: "POST", url, headers: operator.headers,
+    body: { action: "DISABLE", scope: "global", reason } });
+  const own = (current = app) => current.pluginBroker._findInstallation(user.id, id)?.installation;
+  const center = (current = app) => renderPluginCenter(pluginCenterRows(current.store, current.pluginBroker, user.id));
+  function restart() {
+    clearTimeout(app.store._snapshotFlushTimer);
+    snapshotFs.crash();
+    return open();
+  }
+  return { app, user, headers, id, url, install, change, stop, own, center, restart };
+}
+
+test("H01 旧页面恢复不可确认权限，状态、版本、授权及目标清单改变均拒绝", async t => {
+  const ctx = pluginCommitScenario(t);
+  const { app, install, change, own, center } = ctx;
+  const initial = await install();
+  assert.equal(initial.status, 201);
+  assert.match(initial.headers.etag, /^"[a-f0-9]{64}"$/);
+  const paused = await change({ action: "DISABLE" });
+  const html = center();
+  const match = html.match(/data-command="([^"]+)" data-if-match="([^"]+)">恢复我的安装/);
+  assert.ok(match);
+  const button = { textContent: "恢复我的安装", dataset: {
+    extension: ctx.id, command: match[1].replaceAll("&quot;", '"'), ifMatch: match[2].replaceAll("&quot;", '"')
+  } };
+  assert.equal(button.dataset.ifMatch, paused.headers.etag);
+  const message = {};
+  const panel = { dataset: {}, querySelector: selector => selector === "#extension-result" ? message : {},
+    querySelectorAll: () => [button] };
+  const bind = Function("document", "window", "return (" + bindPluginCenter.toString() + ")")(
+    { getElementById: () => panel }, { confirm: () => true });
+  let stale;
+  bind(async (url, options) => {
+    assert.equal(url, ctx.url);
+    assert.equal(options.headers["If-Match"], paused.headers.etag);
+    stale = await change(JSON.parse(options.body), options.headers);
+    throw Object.assign(new Error(), { status: stale.status });
+  });
+  const resume = tag => change({ action: "ENABLE" }, { "if-match": tag });
+  const staged = await install("1.1.0", ["ui.slot.render", "network.request"]);
+  assert.equal(staged.body.data.status, "DISABLED");
+  assert.equal((await resume(paused.headers.etag)).status, 412);
+  const pending = await resume(staged.headers.etag);
+  assert.equal(pending.body.data.status, "PENDING_PERMISSION_REVIEW");
+  await button.onclick();
+  assert.equal(stale.status, 412);
+  assert.match(message.textContent, /重新核对/);
+  assert.equal((await change({ action: "ENABLE" })).status, 428);
+  for (const tag of [staged.headers.etag, "*", "W/" + pending.headers.etag, pending.headers.etag + ", *"]) {
+    assert.equal((await resume(tag)).status, 412);
+  }
+  assert.match(center(), /目标版本 1\.1\.0 · 目标权限 ui\.slot\.render、network\.request/);
+  const target = app.store.pluginVersions.get(ctx.id + "@1.1.0").manifest;
+  const original = target.permissions;
+  target.permissions = [...original, "storage.scoped"];
+  assert.equal((await resume(pending.headers.etag)).status, 412);
+  target.permissions = original;
+  const grant = app.store.pluginPermissionGrants.get(own().installation_id + ":ui.slot.render");
+  grant.revoked_at = new Date().toISOString();
+  assert.equal((await resume(pending.headers.etag)).status, 412);
+  grant.revoked_at = null;
+  const revoked = await change({ action: "REVOKE_PERMISSION", permission: "ui.slot.render" });
+  assert.equal(revoked.status, 200);
+  assert.equal((await resume(pending.headers.etag)).status, 412);
+  assert.deepEqual(own().granted_permissions, []);
+  assert.equal(own().active_version, "1.0.0");
+  assert.equal(own().status, "PENDING_PERMISSION_REVIEW");
+  assert.equal((await resume(revoked.headers.etag)).status, 200);
+  assert.equal(ctx.own(ctx.restart()).active_version, "1.1.0");
+});
+
+test("H01 全站停用发布前失败保持隔离，重试后仅审计保存原因，重启不泄露", async t => {
+  const { app, install, id, user, headers, stop, center, own, change, restart } = pluginCommitScenario(t);
+  assert.equal((await install()).status, 201);
+  const reason = "仅限内部的合成停用说明";
+  const audits = current => current.store.auditEvents.filter(row => row.action === "PLUGIN_KILL_SWITCH_DISABLE");
+  app.store._persistFaultInject = "tmp_open";
+  for (let n = 0; n < 2; n++) {
+    const failed = await stop(reason);
+    assert.equal(failed.status, 503);
+    assert.equal(failed.body.code, "STORAGE_PERSISTENCE_FAILED");
+    assert.equal(failed.body.error.detail.runtime_isolated, true);
+    assert.equal(failed.body.error.detail.persistence_pending, true);
+    assert.equal(audits(app).length, 0);
+    assert.equal(own().status, "ENABLED");
+    assert.match(center(), /运行期已隔离，全站停用待持久化/);
+    assert.match(center(), /重试保存全站停用/);
+    assert.doesNotMatch(center(), /全站已停用|仅限内部/);
+    assert.equal((await invokePing(app, headers)).status, 403);
+    assert.deepEqual(app.pluginBroker.getResolvedUiSlotDescriptors(user.id), []);
+  }
+  app.store._persistFaultInject = null;
+  app.store.flushSnapshotStrictSync();
+  assert.ok(!app.store.pluginRuntimeStates.get(id)?.kill_switch);
+  assert.equal((await invokePing(app, headers)).status, 403);
+  assert.equal((await install()).status, 403);
+  assert.throws(() => app.pluginBroker.putPluginStorage(user.id, id, "test", {}, { cache: true }),
+    { code: "PLUGIN_PERMISSION_DENIED" });
+  const saved = await stop(reason);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.data.kill_switch_reason, "ADMIN_KILL_SWITCH");
+  assert.equal((await stop("重复停用")).body.data.disabled_installations, 0);
+  assert.equal(audits(app).length, 1);
+  assert.equal(audits(app)[0].detail.reason, reason);
+  const personal = await change({ action: "DISABLE" });
+  assert.equal(personal.status, 200);
+  assert.equal(personal.body.data.disabled_reason, "ADMIN_KILL_SWITCH");
+  assert.doesNotMatch(JSON.stringify([saved.body, personal.body, own(), center()]), /仅限内部/);
+  const restored = restart();
+  assert.match(center(restored), /全站已停用/);
+  assert.doesNotMatch(center(restored), /待持久化|仅限内部/);
+  assert.equal(audits(restored).length, 1);
+  assert.equal(audits(restored)[0].detail.reason, reason);
+  assert.equal(own(restored).disabled_reason, "ADMIN_KILL_SWITCH");
+  assert.equal((await invokePing(restored, headers)).status, 403);
+});
+
+for (const action of ["安装", "暂停", "撤权", "升级"]) {
+  for (const fault of ["tmp_open", "verify_content", null]) {
+    test("H01 个人" + action + "的快照与重启结果一致，" + (fault || "正常提交"), async t => {
+      const { app, id, headers, install, change, own, restart } = pluginCommitScenario(t);
+      if (action !== "安装") assert.equal((await install()).status, 201);
+      const { store } = app;
+      const previous = structuredClone(own());
+      const previousGrants = structuredClone([...store.pluginPermissionGrants]);
+      const previousAudit = store.auditEvents.slice();
+      store._persistFaultInject = fault;
+      const response = await ({
+        安装: () => install(),
+        暂停: () => change({ action: "DISABLE" }),
+        撤权: () => change({ action: "REVOKE_PERMISSION", permission: "ui.slot.render" }),
+        升级: () => install("1.1.0", ["ui.slot.render", "network.request"])
+      })[action]();
+      store._persistFaultInject = null;
+      const published = fault !== "tmp_open";
+      if (fault) {
+        assert.equal(response.status, 503);
+        assert.equal(response.body.code, published ? "STORAGE_COMMIT_UNKNOWN" : "STORAGE_PERSISTENCE_FAILED");
+        assert.equal(response.body.ok, false);
+        if (!published) {
+          assert.deepEqual(own(), previous);
+          assert.deepEqual([...store.pluginPermissionGrants], previousGrants);
+          assert.deepEqual(store.auditEvents, previousAudit);
+          // 无关写入也不能把回滚掉的登记、权限或暂停状态重新发布。
+          store.flushSnapshotStrictSync();
+        } else {
+          assert.equal(store.storageCommitUnknown, true);
+          await assert.rejects(app.pluginBroker.invokePluginCommand({
+            pluginId: id, userId: own().cloud_user_id, commandName: "ping"
+          }), { code: "STORAGE_COMMIT_UNKNOWN" });
+        }
+      } else {
+        assert.equal(response.status, action === "安装" || action === "升级" ? 201 : 200);
+        assert.equal(response.headers.etag, app.pluginBroker.installationETag(own()));
+      }
+      const restored = restart();
+      for (const current of [app, restored]) {
+        const row = own(current);
+        const registry = current.pluginBroker.listAvailablePlugins().find(entry => entry.plugin_id === id);
+        if (!published && action === "安装") {
+          assert.equal(row, undefined);
+          assert.equal(registry, undefined);
+          assert.equal(current.store.pluginPublishers.size, 0);
+          assert.equal(current.store.installedPlugins.has(id), false);
+          assert.equal(current.store.pluginVersions.size, 0);
+          assert.equal(current.store.pluginPermissionGrants.size, 0);
+          assert.equal(current.pluginBroker.ownerKeyByPlugin.has(id), false);
+          assert.equal(current.pluginBroker.ownerUserByPlugin.has(id), false);
+          continue;
+        }
+        const upgraded = action === "升级" && published;
+        const paused = action === "暂停" && published;
+        const revoked = action === "撤权" && published;
+        assert.deepEqual(registry.available_versions, upgraded ? ["1.0.0", "1.1.0"] : ["1.0.0"]);
+        assert.equal(registry.latest_version, upgraded ? "1.1.0" : "1.0.0");
+        assert.equal(row.status, paused ? "DISABLED" : upgraded ? "PENDING_PERMISSION_REVIEW" : "ENABLED");
+        assert.equal(row.active_version, "1.0.0");
+        assert.equal(row.pending_version, upgraded ? "1.1.0" : null);
+        assert.deepEqual(row.granted_permissions, revoked ? [] : ["ui.slot.render"]);
+        const grant = current.store.pluginPermissionGrants.get(row.installation_id + ":ui.slot.render");
+        assert.equal(Boolean(grant.revoked_at), revoked);
+        assert.equal(current.store.auditEvents.filter(event => event.action === "REVOKE_PLUGIN_PERMISSION").length,
+          revoked ? 1 : 0);
+      }
+      const active = published ? action === "安装" || action === "升级" : action !== "安装";
+      assert.equal((await invokePing(restored, headers)).status, active ? 200 : 403);
+    });
+  }
+}
+
+test("H01 全站停用发布后待核实，读回原快照再重试也不会重复审计", async t => {
+  const { app, headers, install, stop, own, restart } = pluginCommitScenario(t);
+  await install();
+  app.store._persistFaultInject = "verify_content";
+  const result = await stop("发布后核验故障");
+  assert.equal(result.status, 503);
+  assert.equal(result.body.code, "STORAGE_COMMIT_UNKNOWN");
+  app.store._persistFaultInject = "recovery_file_fsync";
+  assert.equal((await invokePing(app, headers)).status, 503);
+  app.store._persistFaultInject = null;
+  assert.equal((await invokePing(app, headers)).status, 403);
+  assert.equal((await stop("重复操作")).body.data.disabled_installations, 0);
+  const restored = restart();
+  assert.equal(own(restored).status, "DISABLED");
+  assert.equal(restored.store.auditEvents.filter(e => e.action === "PLUGIN_KILL_SWITCH_DISABLE").length, 1);
+});
+
+test("H01 旧快照中的全站原因在恢复时清除，普通安装回执不携带自由文本", async t => {
+  const { app, id, url, headers, own, install, stop, restart } = pluginCommitScenario(t);
+  await install();
+  await stop("旧版内部说明");
+  app.store.pluginRuntimeStates.get(id).kill_switch_reason = "旧版内部说明";
+  own().disabled_reason = "旧版内部说明";
+  app.store.flushSnapshotStrictSync();
+  const restored = restart();
+  assert.equal(own(restored).disabled_reason, "ADMIN_KILL_SWITCH");
+  const result = await restored.inject({ method: "POST", url, headers, body: { action: "DISABLE" } });
+  assert.equal(result.status, 200);
+  assert.doesNotMatch(JSON.stringify(result.body), /旧版内部说明/);
+  assert.equal(restored.store.pluginRuntimeStates.get(id).kill_switch_reason, "ADMIN_KILL_SWITCH");
 });

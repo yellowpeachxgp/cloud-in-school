@@ -120,7 +120,7 @@ test("W6-05 AC-34 cloud: official repair-club example completes load -> slot ren
     .find((slot) => slot.plugin_id === pluginId);
   assert.equal(oldVersionStillRendered?.plugin_version, "1.0.0");
 
-  const confirm = await lifecycle(app, headers, pluginId, { action: "ENABLE" });
+  const confirm = await lifecycle(app, { ...headers, "If-Match": upgrade.headers.etag }, pluginId, { action: "ENABLE" });
   assert.equal(confirm.status, 200, JSON.stringify(confirm.body));
   assert.equal(confirm.body.data.active_version, "1.1.0");
   assert.deepEqual(confirm.body.data.granted_permissions, ["ui.slot.render", "network.request", "storage.scoped"]);
@@ -174,7 +174,7 @@ test("W6-05 AC-35 cloud: second-publisher example completes lifecycle with plugi
   const upgrade = await installGenerated(app, headers, plugin, "1.1.0");
   assert.equal(upgrade.body.data.status, "PENDING_PERMISSION_REVIEW");
   assert.equal(upgrade.body.data.active_version, "1.0.0");
-  const confirm = await lifecycle(app, headers, pluginId, { action: "ENABLE" });
+  const confirm = await lifecycle(app, { ...headers, "If-Match": upgrade.headers.etag }, pluginId, { action: "ENABLE" });
   assert.equal(confirm.body.data.active_version, "1.1.0");
   const rollback = await lifecycle(app, headers, pluginId, { action: "ROLLBACK" });
   assert.equal(rollback.body.data.active_version, "1.0.0");
@@ -324,8 +324,10 @@ test("W6-05 AC-36 cloud: plugin errors, cross-account access, signature substitu
     const app = newPluginApp();
     const { user, headers } = createPluginUser(app, "w605_rollback_tamper_user");
     assert.equal((await installGenerated(app, headers, official, "1.0.0")).status, 201);
-    assert.equal((await installGenerated(app, headers, official, "1.1.0")).status, 201);
-    assert.equal((await lifecycle(app, headers, official.plugin_id, { action: "ENABLE" })).status, 200);
+    const upgrade = await installGenerated(app, headers, official, "1.1.0");
+    assert.equal(upgrade.status, 201);
+    const confirm = await lifecycle(app, { ...headers, "If-Match": upgrade.headers.etag }, official.plugin_id, { action: "ENABLE" });
+    assert.equal(confirm.status, 200);
     const pkgV1 = app.pluginBroker.packages.get(official.plugin_id + "@1.0.0");
     pkgV1.artifactMap["assets/service-data.json"] = Buffer.from("tampered rollback target", "utf8").toString("base64");
     const rollback = await lifecycle(app, headers, official.plugin_id, { action: "ROLLBACK" });
