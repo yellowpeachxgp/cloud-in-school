@@ -39,7 +39,12 @@ export function visiblePage(html) {
       attrs[key.toLowerCase()] = double ?? single ?? bare ?? "";
     }
     const node = { tag, attrs, nodes: [], text: "", excluded: stack.at(-1).excluded || excluded(tag, attrs) };
-    if (!node.excluded) for (const ancestor of stack) ancestor.nodes.push(node);
+    if (!node.excluded) {
+      for (const ancestor of stack) ancestor.nodes.push(node);
+    } else if (!stack.at(-1).excluded) {
+      // 保留初始隐藏的直接子节点供脚本更新反馈栏，不能作为导航、操作或业务数据。
+      (stack.at(-1).hiddenChildren ??= []).push(node);
+    }
     if (!token.endsWith("/>") && !/^(area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(tag)) {
       stack.push(node);
     }
@@ -69,8 +74,10 @@ export function navLink(page, id) {
 }
 
 export function consoleFixture() {
-  const app = createCampusCloudApp({ requireAdminAccess: true, storeOptions: { adminSsoSubjects: [] } });
-  app.financeBridge.getSiteFinanceMatrix = async () => null;
+  const app = createCampusCloudApp({
+    requireAdminAccess: true, storeOptions: { adminSsoSubjects: [] }, redisEnabled: false,
+    financeBridge: { getSiteFinanceMatrix: async () => null }
+  });
   let nowMs = Date.now();
 
   function login(subject, role = "admin", extraRoles = []) {
