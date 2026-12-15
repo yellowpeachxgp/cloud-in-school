@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { renderConsoleHtml } from "../apps/console/src/main.mjs";
 import { buildRefundEventKey } from "../packages/finance/src/index.mjs";
 import { all, recordPaidOrder, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
@@ -402,6 +405,11 @@ test("H05 真实展示状态按学校结果、停止和待核实分组，人工�
   };
   assert.equal(insert("confirmed", "CONFIRMED", "SCHOOL_CONFIRMED"), "SCHOOL_CONFIRMED");
   assert.equal(insert("rejected", "FAILED", "SCHOOL_REJECTED"), "SCHOOL_REJECTED");
+  const rejection = app.store.createReservationAttempt({
+    job_id: "rejected", cloud_user_id: admin.user.id, school_id: "haut", external_execution_state: "SCHOOL_REJECTED",
+    raw_response_code: "1122", completed_at: new Date().toISOString()
+  });
+  app.store.reservationJobs.get("rejected").latest_attempt_id = rejection.id;
   assert.equal(insert("stopped", "CANCELLED", "NOT_DISPATCHED", "STOP_REQUESTED"), "DELEGATION_STOPPED");
   assert.equal(insert("stopped-booked", "DELEGATION_STOPPED_SCHOOL_CONFIRMED", "SCHOOL_CONFIRMED", "REVOKED"),
     "DELEGATION_STOPPED_SCHOOL_CONFIRMED");
@@ -431,13 +439,13 @@ test("H05 真实展示状态按学校结果、停止和待核实分组，人工�
   assert.match(one(main, "article", "data-job-id", "rejected").text, /学校已拒绝/);
 });
 
-test("H05 真实失败任务按派发事实区分未派发、执行失败和学校明确拒绝", async () => {
+test("H05 仅由状态迁移写入的拒绝字段不算学校回执", async () => {
   const { app, admin } = consoleFixture();
   const { store, reservationEngine } = app;
   const cases = [
     ["unsent", "NOT_DISPATCHED", "NOT_DISPATCHED", "未派发", "未派发到学校"],
     ["failed", undefined, "FAILED", "执行失败", "执行失败，暂无匹配回执"],
-    ["rejected", "SCHOOL_REJECTED", "SCHOOL_REJECTED", "学校已拒绝", "学校已拒绝"]
+    ["rejected", "SCHOOL_REJECTED", "FAILED", "执行失败", "执行失败，暂无匹配回执"]
   ];
   for (const [id, external] of cases) {
     const plan = { id: "plan-" + id, school_id: "haut", cloud_user_id: admin.user.id };
@@ -462,11 +470,127 @@ test("H05 真实失败任务按派发事实区分未派发、执行失败和学�
     assert.ok(row.text.includes(label) && row.text.includes("学校结果 · " + detail));
     assert.equal(follow.attrs["data-job-category"], "ACTIVE");
     assert.ok(follow.text.includes("等待执行") && follow.text.includes(label));
-    if (state !== "SCHOOL_REJECTED") assert.doesNotMatch(row.text + follow.text, /学校已拒绝/);
+    assert.doesNotMatch(row.text + follow.text, /学校已拒绝/);
   }
   dispatch(one(main, "button", "data-job-state-filter", "FAILED"), "click");
   const visible = all(main, "article", "data-job-row").filter(row => !row.style.display);
   assert.deepEqual(visible.map(row => row.attrs["data-job-id"]).sort(), ["failed", "rejected", "unsent"]);
+});
+
+// 只放入执行前必须存在的记录。失败状态、派发记录和展示状态由预约引擎与适配器写入。
+function scheduledFixture({ app, admin }) {
+  const { store } = app;
+  const now = Date.parse("2030-01-02T09:00:00+08:00");
+  const account = { school_id: "haut", cloud_user_id: admin.user.id, auth_version: admin.user.auth_version ?? 1 };
+  const binding = { ...account, id: "binding", student_no: "synthetic-reader", status: "DELEGATED_ACTIVE", consent_id: "consent" };
+  store.schoolBindings.set(binding.id, binding);
+  store.consents.set("consent", { ...account, id: "consent", school_binding_id: binding.id });
+  const owner = { ...account, school_binding_id: binding.id, student_no: binding.student_no, consent_id: "consent" };
+  const plan = { ...owner, id: "fire-plan", enabled: true, generation: 1, remaining_days: 1 };
+  store.reservationPlans.set(plan.id, plan);
+  const job = {
+    ...owner, id: "fire-job", plan_id: plan.id, state: "FINAL_CHECK_OK", state_version: 1, generation: 1,
+    booking_local_date: "2030-01-02", fire_at: new Date(now).toISOString(), expires_at: new Date(now + 1800000).toISOString(),
+    attempt_count: 0, user_intent_state: "ACTIVE", school_cancellation_state: "NOT_REQUESTED"
+  };
+  store.reservationJobs.set(job.id, job);
+  store.reservationJobs.set("next-day", { ...job, id: "next-day", state: "ARMED", booking_local_date: "2030-01-03" });
+  const event = { id: "fire-event", ...account, job_id: job.id, plan_id: plan.id, generation: 1,
+    status: "ARMED", kind: "FIRE", due_at: job.fire_at };
+  store.scheduleEvents.set(event.id, event);
+  store.indexScheduleEvent(event.id, event);
+  return { now, job, plan, binding, event };
+}
+
+async function checkFailureProjection({ app, admin }, state, label, detail) {
+  const home = visiblePage(await admin.read("/console"));
+  assert.match(home.text, /需要核实的预约 · 0/);
+  const { main } = await interact(app, admin, "jobs");
+  const row = one(main, "article", "data-job-id", "fire-job");
+  const follow = one(main, "article", "data-job-id", "next-day");
+  assert.equal(row.attrs["data-job-state"], state);
+  assert.equal(row.attrs["data-job-category"], "FAILED");
+  assert.ok(row.text.includes(label) && row.text.includes("学校结果 · " + detail));
+  assert.ok(follow.text.includes("fire-job") && follow.text.includes(label));
+  if (state !== "SCHOOL_REJECTED") assert.doesNotMatch(main.text, /学校已拒绝|SCHOOL_REJECTED/);
+  assert.doesNotMatch(main.text, /synthetic-reader|合成响应原文/);
+  dispatch(one(main, "button", "data-job-state-filter", "FAILED"), "click");
+  assert.equal(row.style.display, "");
+  assert.equal(follow.style.display, "none");
+  dispatch(one(main, "button", "data-job-state-filter", "REVIEW"), "click");
+  assert.equal(row.style.display, "none");
+}
+
+test("H05 缺凭据走真实 FIRE 和适配器，零派发即使写成拒绝仍显示未派发", async t => {
+  const fixture = consoleFixture();
+  const { app } = fixture;
+  const { job, now, event } = scheduledFixture(fixture);
+  app.schoolProvider.allowSandboxFallback = false;
+  const submit = t.mock.method(app.schoolProvider, "executeMockOrAuthorizedCreate");
+  const network = t.mock.method(globalThis, "fetch", async () => { throw new Error("禁止外联"); });
+  await app.reservationEngine.runScheduleEvent(job.id, "FIRE", now);
+  assert.equal(submit.mock.callCount(), 1);
+  assert.equal((await submit.mock.calls[0].result).writeDispatched, false);
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(app.store.attemptsForJob(job.id).length, 0);
+  assert.equal(event.status, "FAILED");
+  assert.equal(job.last_error_code, "SCHOOL_CREDENTIAL_REQUIRED");
+  assert.equal(job.attempt_count, 1);
+  await checkFailureProjection(fixture, "NOT_DISPATCHED", "未派发", "未派发到学校");
+});
+
+test("H05 普通失败任务保存并重新打开快照后不变成学校拒绝", async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cis-h05-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const snapshotPath = path.join(dir, "state.json");
+  const before = consoleFixture({ snapshotPath });
+  const { job } = scheduledFixture(before);
+  assert.equal(before.app.reservationEngine.casJobState(job.id, 1, "FAILED", { last_error_code: "INTERNAL_ERROR" }), true);
+  assert.equal(job.external_execution_state, undefined);
+  await checkFailureProjection(before, "FAILED", "执行失败", "执行失败，暂无匹配回执");
+  before.app.store.flushSnapshotStrictSync();
+  const restored = consoleFixture({ snapshotPath });
+  const recovered = restored.app.store.reservationJobs.get(job.id);
+  assert.notEqual(recovered, job);
+  assert.equal(recovered.state, "FAILED");
+  assert.equal(recovered.external_execution_state, "SCHOOL_REJECTED");
+  assert.equal(restored.app.store.attemptsForJob(job.id).length, 0);
+  await checkFailureProjection(restored, "FAILED", "执行失败", "执行失败，暂无匹配回执");
+  restored.app.store.flushSnapshotStrictSync();
+});
+
+test("H05 只有同一派发的明确学校拒绝才显示拒绝，其他任务的响应无效", async t => {
+  const fixture = consoleFixture();
+  const { app } = fixture;
+  const { job, now } = scheduledFixture(fixture);
+  const provider = app.schoolProvider;
+  const network = t.mock.method(globalThis, "fetch", async () => { throw new Error("禁止外联"); });
+  const response = t.mock.method(provider, "wslibGetJson", async () => ({ code: 404, msg: "该座位已被预约，合成响应原文" }));
+  // 隔离登录与选座，只传合成候选。由正式适配器识别学校响应并调用引擎的写入前后回调。
+  t.mock.method(provider, "executeMockOrAuthorizedCreate", async args => {
+    const result = await provider.submitCandidateSeatAndVerify({
+      cand: { id: "seat-one", seat_name: "合成候选" }, targetDate: job.booking_local_date,
+      startFull: "2030-01-02 09:00:00", endFull: "2030-01-02 18:00:00",
+      assertLiveWriteAuthorized: args.assertStillAuthorized,
+      onBeforeExternalWrite: args.onBeforeExternalWrite, onAfterExternalWrite: args.onAfterExternalWrite
+    });
+    assert.equal(result.action, "SEAT_OCCUPIED_BY_OTHERS");
+    return { outcome: "FAILED", writeDispatched: true, errorCode: "SCHOOL_REJECTED" };
+  });
+  await app.reservationEngine.runScheduleEvent(job.id, "FIRE", now);
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(response.mock.callCount(), 1);
+  const attempt = app.store.reservationAttempts.get(job.latest_attempt_id);
+  assert.equal(attempt.raw_response_code, "404");
+  assert.equal(attempt.external_execution_state, "SCHOOL_REJECTED");
+  assert.equal(job.last_error_code, "SCHOOL_REJECTED");
+  await checkFailureProjection(fixture, "SCHOOL_REJECTED", "学校已拒绝", "学校已拒绝");
+  const raw = attempt.raw_response_code;
+  attempt.raw_response_code = "401";
+  await checkFailureProjection(fixture, "FAILED", "执行失败", "执行失败，暂无匹配回执");
+  attempt.raw_response_code = raw;
+  attempt.cloud_user_id = "different-user";
+  await checkFailureProjection(fixture, "FAILED", "执行失败", "执行失败，暂无匹配回执");
 });
 
 for (const stopped of [false, true]) {

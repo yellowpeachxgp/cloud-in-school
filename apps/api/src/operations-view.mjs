@@ -1,3 +1,8 @@
+import {
+  isWslibAlreadyBookedMessage, isWslibNotYetOpenMessage,
+  isWslibSeatLockedMessage, isWslibSeatOccupiedByOthersMessage
+} from "../../../packages/school-spi/src/index.mjs";
+
 // 管理页面只投影排查所需字段，不透传学号、学校单号、原始响应、授权与凭据。
 const reviewStates = new Set(["RESULT_UNKNOWN", "CANCEL_RESULT_UNKNOWN", "DELEGATION_STOPPED_RESULT_UNKNOWN",
   "NEEDS_RECONFIRMATION", "MANUAL_ACTION_REQUIRED"]);
@@ -40,7 +45,39 @@ function confirmedBooking(job, receipt) {
     (receipt.school_cancellation_state == null || receipt.school_cancellation_state === "NOT_REQUESTED");
 }
 
-export function operationalState(job, parent, receipt) {
+function matchesAttempt(job, attempt) {
+  return attempt.job_id === job.id && attempt.plan_id === job.plan_id &&
+    attempt.cloud_user_id === job.cloud_user_id && attempt.school_id === job.school_id &&
+    (!attempt.binding_id || attempt.binding_id === job.school_binding_id) &&
+    (!attempt.student_no || String(attempt.student_no).trim() === String(job.student_no || "").trim()) &&
+    (!attempt.target_local_date || attempt.target_local_date === job.booking_local_date);
+}
+
+// 旧快照会把普通失败补成拒绝，执行计数在进入适配器之前就已增加。只认同次写入留下的明确响应。
+function explicitRejection(job, attempt) {
+  if (!attempt || job.capability === "MOCK_ONLY" || attempt.candidate_seat_id === "mock_seat" ||
+      attempt.external_execution_state !== "SCHOOL_REJECTED" || attempt.readback_verified ||
+      !Number.isFinite(Date.parse(attempt.dispatch_intent_at)) || !Number.isFinite(Date.parse(attempt.completed_at))) return false;
+  const code = String(attempt.raw_response_code ?? "").trim();
+  if (code === "SCHOOL_REJECTED") return true;
+  if (!/^\d+$/.test(code) || code === "200" || code === "401") return false;
+  const message = attempt.raw_response_msg;
+  return isWslibSeatLockedMessage(message, code) || isWslibSeatOccupiedByOthersMessage(message, code) ||
+    isWslibNotYetOpenMessage(message) || isWslibAlreadyBookedMessage(message);
+}
+
+function failureState(job, attempts) {
+  if (job.external_execution_state === "NOT_DISPATCHED") return "NOT_DISPATCHED";
+  if (job.last_error_code === "SCHOOL_CREDENTIAL_REQUIRED") {
+    return attempts.every(a => a.external_execution_state === "NOT_DISPATCHED") ? "NOT_DISPATCHED" : "FAILED";
+  }
+  const last = job.latest_attempt_id
+    ? attempts.find(a => a.id === job.latest_attempt_id)
+    : attempts.at(-1);
+  return last && matchesAttempt(job, last) && explicitRejection(job, last) ? "SCHOOL_REJECTED" : "FAILED";
+}
+
+export function operationalState(job, parent, receipt, attempts = []) {
   if (parent && !matchesPlan(job, parent)) return "RESULT_UNKNOWN";
   const states = [job.state, job.display_status, job.external_execution_state, job.school_cancellation_state,
     receipt?.official_status, receipt?.school_cancellation_state];
@@ -73,10 +110,9 @@ export function operationalState(job, parent, receipt) {
     return stopped ? "DELEGATION_STOPPED_SCHOOL_CONFIRMED" : "SCHOOL_CONFIRMED";
   }
   if (stopped) return "DELEGATION_STOPPED";
-  // 存储层会把普通 FAILED 也映射为 SCHOOL_REJECTED，派生展示字段不能证明学校拒绝。
-  if (job.external_execution_state === "SCHOOL_REJECTED" ||
-      (job.state === "SCHOOL_REJECTED" && job.external_execution_state == null)) return "SCHOOL_REJECTED";
-  if (has("FAILED")) return job.external_execution_state === "NOT_DISPATCHED" ? "NOT_DISPATCHED" : "FAILED";
+  if (has("FAILED") || job.external_execution_state === "SCHOOL_REJECTED" || job.state === "SCHOOL_REJECTED") {
+    return failureState(job, attempts);
+  }
   if (has("MISSED_WINDOW") || has("EXPIRED")) return "EXPIRED";
   if (has("SKIPPED_FINANCE")) return "SKIPPED_FINANCE";
   if (has("SKIPPED_AUTH")) return "SKIPPED_AUTH";
@@ -143,6 +179,17 @@ function operationWindow(store, params) {
   const school = (params.get("school") || params.get("school_id") || "").trim();
   const date = (params.get("date") || "").trim();
   const unresolved = params.get("scope") === "unresolved";
+  // 仅在这次请求内复用。下钻时同计划的其他日期也读取各自的回执与派发记录。
+  const byJob = new Map();
+  function project(job) {
+    if (!byJob.has(job)) {
+      const parent = store.reservationPlans.get(job.plan_id);
+      const attempts = store.attemptsForJob(job.id).filter(a => matchesAttempt(job, a));
+      const state = operationalState(job, parent, store.schoolReservations.get(job.id), attempts);
+      byJob.set(job, { state, attempts });
+    }
+    return byJob.get(job);
+  }
   const clocks = new Map();
   const entries = [];
   for (const job of store.reservationJobs.values()) {
@@ -156,11 +203,11 @@ function operationWindow(store, params) {
     const time = clocks.get(zone);
     const day = job.booking_local_date || time(job.fire_at || job.due_at).slice(0, 10);
     if (date && day !== date) continue;
-    const state = operationalState(job, parent, store.schoolReservations.get(job.id));
+    const { state } = project(job);
     if (unresolved && !needsReview(state)) continue;
     entries.push({ job, plan, state, day, time, zone });
   }
-  return { entries, school, date, unresolved };
+  return { entries, school, date, unresolved, project };
 }
 
 export function operationSummary(store, params, nowMs) {
@@ -178,7 +225,7 @@ function belongsToJob(row, job) {
 }
 
 export function jobReport(store, params) {
-  const { entries, school, date, unresolved } = operationWindow(store, params);
+  const { entries, school, date, unresolved, project } = operationWindow(store, params);
   const jobs = [];
   const events = [];
   const byJob = new Map();
@@ -202,12 +249,13 @@ export function jobReport(store, params) {
       due: time(e.due_at), actual: time(e.actual_at), zoneLabel
     }));
     events.push(...stages);
-    const sourceAttempts = store.attemptsForJob(row.id).filter(a =>
-      a.plan_id === row.plan_id && a.cloud_user_id === row.cloud_user_id && a.school_id === row.school_id
-    );
+    const sourceAttempts = project(row).attempts;
     const attempts = sourceAttempts.map(a => ({
       seat: a.candidate_seat_name || a.candidate_seat_id, area: a.candidate_region_name,
-      at: time(a.dispatch_intent_at), finished: time(a.completed_at), result: a.external_execution_state, verified: a.readback_verified
+      at: time(a.dispatch_intent_at), finished: time(a.completed_at),
+      result: a.external_execution_state === "SCHOOL_REJECTED" && !explicitRejection(row, a)
+        ? "FAILED" : a.external_execution_state,
+      verified: a.readback_verified
     }));
     // 未来的计划时间不能当作已发生的更新。先比较真实时刻，再按学校时区展示。
     const latest = [row.updated_at, row.result_verified_at, row.attempt_started_at, row.created_at,
@@ -218,14 +266,15 @@ export function jobReport(store, params) {
       username: user?.username || user?.display_name, plan_label: plan?.area_name || plan?.area_code,
       repeat_days: row.repeat_days, booking_local_date: day, target_local_time: row.target_local_time || time(row.fire_at).slice(11),
       generation: row.generation, created: time(row.created_at), updated: time(latest),
-      zoneLabel, last_error_code: row.last_error_code, state, category: jobCategory(state),
+      zoneLabel, state, category: jobCategory(state),
+      last_error_code: row.last_error_code === "SCHOOL_REJECTED" && state !== "SCHOOL_REJECTED" ? null : row.last_error_code,
       attempts, stages, mock: row.capability === "MOCK_ONLY",
       receipt: schoolResult(state),
       siblings: (byPlan.get(row.plan_id) || [])
         .filter(s => s.id !== row.id && s.cloud_user_id === row.cloud_user_id && s.school_id === row.school_id)
         .map(s => ({
           date: s.booking_local_date, id: s.id,
-          state: operationalState(s, store.reservationPlans.get(s.plan_id), store.schoolReservations.get(s.id))
+          state: project(s).state
         }))
     });
   }
