@@ -7870,6 +7870,9 @@ components:
               type: string
             api_version:
               type: string
+            expired_unused_quote_id:
+              type: string
+              description: 仅当本人报价已过期、未消费且没有对应计划和幂等回执时返回。不能据此自动提交。
             reservation_receipt:
               type: object
               required: [plan_id, job_id]
