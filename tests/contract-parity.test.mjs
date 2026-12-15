@@ -544,8 +544,6 @@ test("Web Portal & Execute-Now: UI_ASSET_VERSION matches CONSOLE_UI_VERSION, man
     body: { consent_id: c0.body.data.id, delegated_secret: "mock_secret_0" },
     nowMs
   });
-  const originalPrice = app.store.pricingMicropeach;
-  app.store.pricingMicropeach = 15_001;
   const p0 = await app.inject({
     method: "POST",
     url: "/api/v1/reservation-plans",
@@ -561,7 +559,6 @@ test("Web Portal & Execute-Now: UI_ASSET_VERSION matches CONSOLE_UI_VERSION, man
     nowMs
   });
   assert.equal(p0.status, 201);
-  app.store.pricingMicropeach = originalPrice;
   let externalWriteCalls = 0;
   const origExecute = app.schoolProvider.executeMockOrAuthorizedCreate.bind(app.schoolProvider);
   app.schoolProvider.executeMockOrAuthorizedCreate = async (...args) => {
@@ -577,11 +574,6 @@ test("Web Portal & Execute-Now: UI_ASSET_VERSION matches CONSOLE_UI_VERSION, man
   });
   assert.equal(exec0.status, 200);
   assert.equal(exec0.body.data.job.state, "SKIPPED_FINANCE");
-  const skipped = app.store.recordsForUser("notifications", exec0.body.data.job.cloud_user_id)
-    .find(n => n.category === "RESERVATION_SKIPPED_FINANCE");
-  for (const message of [exec0.body.data.job.last_error_message, exec0.body.data.job.last_diagnostic_message, skipped?.body]) {
-    assert.match(message, /本计划每次确认预约需 1\.5001 🍑/);
-  }
   assert.equal(externalWriteCalls, 0, "0-peach execute-now must stop at PRECHECK without dispatching external booking");
 
   // 2) Funded user calling execute-now BEFORE fire_at (10:15 vs 18:00) succeeds immediately

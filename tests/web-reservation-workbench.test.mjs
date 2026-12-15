@@ -94,20 +94,19 @@ function workbench({ storage = receiptStorage(), context = common, now = nowMs, 
   return { html, get, click, select, calls, actions, stops, feedback: () => get("plan-feedback").textContent };
 }
 
-test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放复用回执，学校确认后仅一笔应付", async t => {
-  let clock = nowMs;
-  t.mock.method(Date, "now", () => clock);
+async function reservationFixture(t, readClock = () => nowMs) {
+  t.mock.method(Date, "now", readClock);
   t.mock.method(globalThis, "fetch", async () => { throw new Error("隔离测试禁止外部网络"); });
   const app = createCampusCloudApp({ requireAdminAccess: false,
-    schoolProviderOptions: { mockBackend: new DeterministicMockSchoolBackend(), clockNow: () => clock },
+    schoolProviderOptions: { mockBackend: new DeterministicMockSchoolBackend(), clockNow: readClock },
     financeBridgeOptions: { realDebitsEnabled: false, allowSandboxFallback: true } });
   app.schoolProvider.prewarmJobTargetSeats = async () => null;
   app.store.pricingMicropeach = price;
   const member = app.store.findOrCreateCloudUser({ issuer: "https://test.invalid", subject: "test_web_reservation" });
   app.financeBridge.setSandboxBalance(member.id, price);
-  const session = app.identity.issueDeviceSession(member, "隔离设备", null, 1, clock);
+  const session = app.identity.issueDeviceSession(member, "隔离设备", null, 1, readClock());
   const headers = { authorization: `Bearer ${session.access_token}` };
-  const inject = request => app.inject({ ...request, headers: { ...request.headers, ...headers }, nowMs: clock });
+  const inject = request => app.inject({ ...request, headers: { ...request.headers, ...headers }, nowMs: readClock() });
   const post = (url, body) => inject({ method: "POST", url, body });
   const consent = await post("/api/v1/me/consents", { school_id: "haut" });
   const consentId = consent.body.data.id;
@@ -116,6 +115,12 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
     consent_id: consentId, delegated_secret: randomUUID() });
   assert.equal(complete.status, 200);
   const context = { ...common, user: member, userBindings: app.store.recordsForUser("schoolBindings", member.id) };
+  return { app, member, inject, context };
+}
+
+test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放复用回执，学校确认后仅一笔应付", async t => {
+  let clock = nowMs;
+  const { app, member, inject, context } = await reservationFixture(t, () => clock);
   const storage = receiptStorage();
   const w = workbench({ context, inject, storage });
   assert.match(w.html, /当前报价 1\.5001 🍑/);
@@ -140,26 +145,6 @@ test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放�
   assert.equal(app.store.reservationJobs.size, 1);
   assert.equal(app.store.reservationOrders.size, 0);
   assert.equal(storage.entries.size, 0);
-  // 模拟客户端未收到建单回执，保留原键后重新载入同一工作台。对账必须命中真实服务端回执。
-  const key = request.headers["Idempotency-Key"];
-  const slot = "cis:pending-plan:v1:" + w.get("plan-quote").dataset.receiptScope;
-  storage.setItem(slot, key);
-  const reread = workbench({ context, inject, storage });
-  await settle();
-  assert.match(reread.feedback(), /上次计划已创建/);
-  assert.equal(storage.entries.size, 0);
-  assert.ok(reread.calls.every(r => r.method === "GET"));
-  assert.equal(reread.calls.find(r => r.url === plansUrl).headers["Idempotency-Key"], key);
-  const absent = await inject({ method: "GET", url: plansUrl, headers: { "Idempotency-Key": key + "x" } });
-  assert.equal(absent.body.meta.reservation_receipt, undefined);
-  const other = app.store.findOrCreateCloudUser({ issuer: "https://test.invalid", subject: "test_other_reader" });
-  const otherSession = app.identity.issueDeviceSession(other, "隔离对账", null, 1, clock);
-  const foreign = await app.inject({ method: "GET", url: plansUrl, nowMs: clock,
-    headers: { authorization: "Bearer " + otherSession.access_token, "idempotency-key": key } });
-  assert.equal(foreign.status, 200);
-  assert.equal(foreign.body.meta.reservation_receipt, undefined);
-  assert.deepEqual(foreign.body.data.plans, []);
-  assert.equal(app.store.reservationJobs.size, 1);
   const target = Date.parse("2026-12-15T11:23:17+08:00");
   await settle();
   clock = target - 1800000;
@@ -783,4 +768,68 @@ test("C01 保存失败禁止建单，明确拒绝清理原键，未知提交和�
       mode === "迟到回执" ? ["web-plan-q_new"] : []);
     assert.equal(w.calls.some(r => r.url.endsWith("/execute-now")), false);
   }
+});
+
+test("C01 调价后余额不足按已接受报价预检，通知与立即执行回执金额一致", async t => {
+  const { app, member, context, inject } = await reservationFixture(t);
+  const w = workbench({ context, inject });
+  w.select("2026-12-15", "11:23:17");
+  await w.click();
+  assert.match(w.feedback(), /计划已创建/);
+  const [job] = app.store.recordsForUser("reservationJobs", member.id);
+  app.store.pricingMicropeach = 5000;
+  app.financeBridge.setSandboxBalance(member.id, price - 1);
+  const execution = await inject({ method: "POST", url: "/api/v1/reservation-jobs/" + job.id + "/execute-now", body: {} });
+  assert.equal(execution.status, 200);
+  const current = execution.body.data.job;
+  assert.equal(current.state, "SKIPPED_FINANCE");
+  const skipped = app.store.recordsForUser("notifications", member.id)
+    .find(n => n.category === "RESERVATION_SKIPPED_FINANCE");
+  for (const message of [current.last_error_message, current.last_diagnostic_message, skipped?.body]) {
+    assert.match(message, /本计划每次确认预约需 1\.5001 🍑/);
+  }
+  assert.equal(app.store.reservationOrders.size, 0);
+});
+
+test("C01 C03 隔离路由丢失建单与停止响应，原键核实和任务回读均不重写", async t => {
+  const { app, context, inject } = await reservationFixture(t);
+  const storage = receiptStorage();
+  const dropped = async request => {
+    const result = await inject(request);
+    if (request.method !== "GET") throw new Error("写入后丢失响应");
+    return result;
+  };
+  const w = workbench({ context, inject: dropped, storage });
+  w.select("2026-12-15", "11:23:17");
+  await w.click("btn-fire-now");
+  assert.match(w.feedback(), /建单结果待核实/);
+  const request = w.calls.find(r => r.url === plansUrl);
+  const key = request.headers["Idempotency-Key"];
+  assert.deepEqual([...storage.entries.values()], [key]);
+  assert.equal(app.store.reservationJobs.size, 1);
+  const reread = workbench({ context, inject, storage });
+  await settle();
+  assert.match(reread.feedback(), /上次计划已创建/);
+  assert.equal(storage.entries.size, 0);
+  assert.ok(reread.calls.every(r => r.method === "GET"));
+  assert.equal(reread.calls.find(r => r.url === plansUrl).headers["Idempotency-Key"], key);
+  const absent = await inject({ method: "GET", url: plansUrl, headers: { "Idempotency-Key": key + "x" } });
+  assert.equal(absent.body.meta.reservation_receipt, undefined);
+  const other = app.store.findOrCreateCloudUser({ issuer: "https://test.invalid", subject: "test_other_reader" });
+  const otherSession = app.identity.issueDeviceSession(other, "隔离对账", null, 1, nowMs);
+  const foreign = await app.inject({ method: "GET", url: plansUrl, nowMs,
+    headers: { authorization: "Bearer " + otherSession.access_token, "idempotency-key": key } });
+  assert.equal(foreign.status, 200);
+  assert.equal(foreign.body.meta.reservation_receipt, undefined);
+  assert.deepEqual(foreign.body.data.plans, []);
+  assert.equal(app.store.reservationJobs.size, 1);
+  const [job] = app.store.reservationJobs.values();
+  const plan = app.store.reservationPlans.get(job.plan_id);
+  const stop = workbench({ context: { ...context, userJobs: [job], userPlans: [plan] }, inject: dropped, storage });
+  await stop.stops[0].events.click();
+  assert.match(stop.feedback(), /后续续期已停止.*预约未发出/);
+  assert.equal(plan.enabled, false);
+  assert.equal(job.state, "CANCELLED");
+  assert.equal(stop.calls.filter(r => r.method !== "GET").length, 1);
+  assert.equal(app.store.reservationOrders.size, 0);
 });
