@@ -51,7 +51,10 @@ test('真实资金桥收到上游 409 时不能把订单伪装为已退款，重
   bridge.queryOperationResult = async () => { reads++; return { outcome: 'UNKNOWN' }; };
   const { app, order, requestId, execute } = await approvedRefund(t, bridge);
   const first = await execute();
-  assert.equal(first.body.ok, false, JSON.stringify(first.body));
+  assert.equal(first.status, 202);
+  assert.equal(first.body.ok, false);
+  assert.equal(first.body.code, 'PAYMENT_RECONCILING');
+  assert.equal(first.body.error.code, 'PAYMENT_RECONCILING');
   assert.equal(order.payment_state, 'PAID');
   assert.equal(app.store.refundRequests.get(requestId).status, 'RESULT_UNKNOWN');
   assert.equal(posts, 1);
