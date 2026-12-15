@@ -4797,6 +4797,13 @@ paths:
       operationId: getCampusContent
       tags: [schools]
       summary: Public cloud-controlled catalog of campus bulletin, partner clubs, competitions, and channels
+      parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - name: campus_name
+          in: query
+          description: 包含所选校区和不限校区的有效内容，含起始时刻，不含截止时刻。
+          schema:
+            type: string
       responses:
         '200':
           description: Campus community and competition catalog
@@ -4807,18 +4814,39 @@ paths:
       security:
         - bearerAuth: []
       summary: Retrieve full campus content catalog including disabled entries for admin console
+      parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
       responses:
         '200':
           description: Admin campus content catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
     put:
       operationId: updateAdminCampusContent
       tags: [admin]
       security:
         - bearerAuth: []
       summary: Update campus bulletin, channels, clubs, or competitions in bulk
+      parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogMatch'
       responses:
         '200':
           description: Updated campus content catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/admin/campus-content/channels:
     post:
       operationId: upsertAdminCampusChannel
@@ -4826,9 +4854,23 @@ paths:
       security:
         - bearerAuth: []
       summary: Create or update a cloud-controlled campus channel item
+      parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogCreateMatch'
       responses:
         '200':
           description: Upserted channel catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/admin/campus-content/channels/{channelId}:
     delete:
       operationId: deleteAdminCampusChannel
@@ -4837,6 +4879,8 @@ paths:
         - bearerAuth: []
       summary: Delete a campus channel item by ID
       parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogMatch'
         - name: channelId
           in: path
           required: true
@@ -4846,6 +4890,17 @@ paths:
       responses:
         '200':
           description: Updated channel catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/admin/campus-content/clubs:
     post:
       operationId: upsertAdminCampusClub
@@ -4853,9 +4908,23 @@ paths:
       security:
         - bearerAuth: []
       summary: Create or update a cloud-controlled partner student club item
+      parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogCreateMatch'
       responses:
         '200':
           description: Upserted club catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/admin/campus-content/clubs/{clubId}:
     delete:
       operationId: deleteAdminCampusClub
@@ -4864,6 +4933,8 @@ paths:
         - bearerAuth: []
       summary: Delete a student club item by ID
       parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogMatch'
         - name: clubId
           in: path
           required: true
@@ -4873,6 +4944,17 @@ paths:
       responses:
         '200':
           description: Updated club catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/admin/campus-content/competitions:
     post:
       operationId: upsertAdminCampusCompetition
@@ -4880,9 +4962,23 @@ paths:
       security:
         - bearerAuth: []
       summary: Create or update a cloud-controlled university competition item
+      parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogCreateMatch'
       responses:
         '200':
           description: Upserted competition catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/admin/campus-content/competitions/{competitionId}:
     delete:
       operationId: deleteAdminCampusCompetition
@@ -4891,6 +4987,8 @@ paths:
         - bearerAuth: []
       summary: Delete a university competition item by ID
       parameters:
+        - $ref: '#/components/parameters/CatalogSchool'
+        - $ref: '#/components/parameters/CatalogMatch'
         - name: competitionId
           in: path
           required: true
@@ -4900,6 +4998,17 @@ paths:
       responses:
         '200':
           description: Updated competition catalog
+          headers:
+            ETag:
+              description: 当前学校管理目录版本，后续编辑须保留原值。
+              schema:
+                type: string
+        '412':
+          description: 目录已变更，请保留草稿并重新核对。
+        '428':
+          description: 请先取得原目录版本。
+        '503':
+          description: 保存结果未确认，请重新读取。
   /api/v1/me/orders/{orderId}/settle:
     post:
       operationId: settleMyOrder
@@ -6065,6 +6174,26 @@ components:
       name: dis_web_session
       description: 有效的 Cloud 网页会话。变更请求沿用现有跨站和 Origin 防护。
   parameters:
+    CatalogSchool:
+      name: school_id
+      in: query
+      description: 选择学校，写入时须与正文学校一致。
+      schema:
+        type: string
+    CatalogMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: 最近读取的同校管理目录 ETag。
+      schema:
+        type: string
+    CatalogCreateMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: 更新已有条目必须提交原目录 ETag，仅兼容新增时省略。
+      schema:
+        type: string
     MomentsPostIdPath:
       name: postId
       in: path
