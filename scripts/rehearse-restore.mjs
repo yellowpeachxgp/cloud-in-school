@@ -50,7 +50,9 @@ export function rehearseRestore(source, scratch) {
   };
   ensureStable();
   const bytes = readFile(source);
-  const raw = JSON.parse(bytes);
+  // 旧版快照尚无排班字段。仅给对照基线补空数组，首轮仍用原始字节加载，
+  // 显式空值或错误类型不能视为缺失，两次刷盘后的副本都必须写出排班数组。
+  const raw = { shiftOrganizations: [], ...JSON.parse(bytes) };
   const root = fs.mkdtempSync(path.join(scratch, "cis-restore-"));
   try {
     const target = path.join(root, "snapshot.json");

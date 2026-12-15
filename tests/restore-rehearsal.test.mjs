@@ -70,6 +70,58 @@ test("服务社恢复演练核对正式报名快照，群数相同也能发现�
   }
 });
 
+test("升级前快照缺少排班字段时首轮按原件加载，两次刷盘均写出空排班且原件不变", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cis-shifts-upgrade-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "snapshot.json");
+  const store = new CloudDatabaseStore({ snapshotPath: source, requireDurableSnapshot: true });
+  store.findOrCreateCloudUser({ issuer: "https://example.org", subject: "restore-before-shifts" });
+  store.flushSnapshotStrictSync();
+  const legacy = JSON.parse(fs.readFileSync(source));
+  delete legacy.shiftOrganizations;
+  fs.writeFileSync(source, JSON.stringify(legacy));
+  const before = fs.readFileSync(source);
+  const strict = CloudDatabaseStore.prototype.flushSnapshotStrictSync;
+  const inputs = [];
+  t.mock.method(CloudDatabaseStore.prototype, "flushSnapshotStrictSync", function () {
+    assert.notEqual(this.snapshotPath, source);
+    const incoming = JSON.parse(fs.readFileSync(this.snapshotPath));
+    inputs.push(Object.hasOwn(incoming, "shiftOrganizations"));
+    strict.call(this);
+    assert.deepEqual(JSON.parse(fs.readFileSync(this.snapshotPath)).shiftOrganizations, []);
+  });
+  const report = rehearseRestore(source, root);
+  assert.deepEqual(inputs, [false, true]);
+  assert.equal(report.counts.shiftOrganizations, 0);
+  assert.equal(report.counts.users, 1);
+  assert.ok(fs.readFileSync(source).equals(before));
+  assert.deepEqual(fs.readdirSync(root), ["snapshot.json"]);
+});
+
+test("兼容旧排班快照时仍拒绝显式无效字段和其他领域缺失", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cis-shifts-invalid-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "snapshot.json");
+  new CloudDatabaseStore({ snapshotPath: source, requireDurableSnapshot: true }).flushSnapshotStrictSync();
+  const legacy = JSON.parse(fs.readFileSync(source));
+  delete legacy.shiftOrganizations;
+  const missingUsers = { ...legacy };
+  delete missingUsers.users;
+  for (const invalid of [{ ...legacy, shiftOrganizations: null }, { ...legacy, shiftOrganizations: {} }, missingUsers]) {
+    const bytes = Buffer.from(JSON.stringify(invalid));
+    fs.writeFileSync(source, bytes);
+    if (invalid === missingUsers) {
+      assert.throws(() => rehearseRestore(source, root), /记录标识集合不一致/);
+    } else {
+      // 正式加载器先校验排班结构，底层拒绝原因随隔离错误返回。
+      assert.throws(() => rehearseRestore(source, root), error =>
+        error.code === "STORAGE_COMMIT_UNKNOWN" && /服务社排班快照/.test(error.detail?.reason));
+    }
+    assert.ok(fs.readFileSync(source).equals(bytes));
+    assert.deepEqual(fs.readdirSync(root), ["snapshot.json"]);
+  }
+});
+
 test("排班为空时副本写者丢失整个排班字段也不能签收", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cis-shifts-empty-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -86,6 +138,12 @@ test("排班为空时副本写者丢失整个排班字段也不能签收", t => 
   });
   assert.throws(() => rehearseRestore(source, root), /领域内容不一致/);
   assert.ok(fs.readFileSync(source).equals(before));
+  const legacy = JSON.parse(before);
+  delete legacy.shiftOrganizations;
+  const original = Buffer.from(JSON.stringify(legacy));
+  fs.writeFileSync(source, original);
+  assert.throws(() => rehearseRestore(source, root), /领域内容不一致/);
+  assert.ok(fs.readFileSync(source).equals(original));
   assert.deepEqual(fs.readdirSync(root), ["snapshot.json"]);
 });
 
