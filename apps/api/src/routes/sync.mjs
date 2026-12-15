@@ -20,8 +20,8 @@ export function createSyncRoutes(ctx) {
   } = ctx;
 
   return [
-  route("GET", "/api/v1/sync/snapshot", "getUserSyncSnapshot", "bearer", async ({ auth }) => {
-    const snapshot = await buildUserSyncSnapshot(auth.cloudUserId);
+  route("GET", "/api/v1/sync/snapshot", "getUserSyncSnapshot", "bearer", async ({ auth, nowMs }) => {
+    const snapshot = await buildUserSyncSnapshot(auth.cloudUserId, nowMs);
     return {
       status: 200,
       code: "SYNC_SNAPSHOT_OK",
@@ -638,7 +638,7 @@ export function createSyncRoutes(ctx) {
       await syncUserToSso(auth.cloudUserId);
     }
 
-    const snapshot = await buildUserSyncSnapshot(auth.cloudUserId);
+    const snapshot = await buildUserSyncSnapshot(auth.cloudUserId, nowMs);
     const serverNeedsReconfirmPlans = (snapshot.reservation_plans || []).filter(
       (p) => p.user_intent_state === "NEEDS_RECONFIRMATION"
     );

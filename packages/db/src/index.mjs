@@ -1,3 +1,4 @@
+import { publicCampusContent, writeCampusContent } from "./campus-content.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -20,23 +21,6 @@ const SSO_OWNER_ROLES = Object.freeze([
 ]);
 const SSO_ADMIN_ROLES = Object.freeze(SSO_OWNER_ROLES.filter((r) => r !== "PLATFORM_OWNER"));
 const EMPTY_ROLE_SET = Object.freeze([]);
-
-const CLUB_CATEGORY_LABELS = {
-  TECH_INNOVATION: "科技创新",
-  ACADEMIC_CULTURE: "学术文化",
-  ART_PERFORMANCE: "文艺展演",
-  SPORTS_FITNESS: "体育竞技",
-  VOLUNTEER_ORG: "志愿与组织"
-};
-
-const COMPETITION_CATEGORY_LABELS = {
-  ALGO_PROGRAMMING: "算法与程序设计",
-  ELECTRONICS_ROBO: "电子与机器人硬件",
-  MATH_MODELING: "数学建模与数据分析",
-  INNOVATION_ENTREPRENEURSHIP: "创新创业",
-  CYBER_SECURITY_AI: "网安与人工智能",
-  DIGITAL_MEDIA_ART: "数媒创意与外语综合"
-};
 
 export function createDefaultHautCompetitions(nowIso = new Date().toISOString()) {
   return [
@@ -2889,7 +2873,7 @@ export class CloudDatabaseStore {
     this.campusContent.set("haut", createDefaultHautCampusContent());
   }
 
-  getCampusContent(schoolId = "haut", { includeDisabled = false } = {}) {
+  getCampusContent(schoolId = "haut", { includeDisabled = false, nowMs = Date.now(), campusName = "" } = {}) {
     const key = String(schoolId || "haut").trim().toLowerCase();
     if (!/^[a-z0-9_-]{2,32}$/.test(key)) {
       throw new ContractError("BAD_REQUEST", `Invalid school_id: ${key}`);
@@ -2899,27 +2883,15 @@ export class CloudDatabaseStore {
         throw new ContractError("NOT_FOUND", `Campus content not found for school_id: ${key}`);
       }
       this.campusContent.set(key, {
-        ...createDefaultHautCampusContent(),
-        school_id: key
+        school_id: key, version: 3, updated_at: new Date(nowMs).toISOString(), updated_by: "system",
+        bulletin: { enabled: false }, clubs: [], channels: [], competitions: [], official_channels: {}
       });
     }
     const raw = this.campusContent.get(key);
-    if (!Array.isArray(raw.competitions) || raw.competitions.length === 0) {
-      raw.competitions = createDefaultHautCompetitions();
+    // 仅迁移缺少竞赛字段的旧目录，明确的空数组代表已撤回全部内容。
+    if (!Array.isArray(raw.competitions)) {
+      raw.competitions = key === "haut" ? createDefaultHautCompetitions(raw.updated_at) : [];
       raw.version = Math.max(Number(raw.version || 2), 3);
-    }
-    if (Array.isArray(raw.clubs)) {
-      for (const cl of raw.clubs) {
-        if (
-          cl.id === "club_partner_computer_service" &&
-          (!cl.activity_venue || /8号(教学)?楼/.test(String(cl.activity_venue)))
-        ) {
-          cl.activity_venue = "莲花街校区 学生宿舍F01 W111";
-          cl.campus_name = "莲花街校区";
-          cl.building_name = "学生宿舍F01";
-          cl.room_number = "W111";
-        }
-      }
     }
     const officialChannels = raw.official_channels && typeof raw.official_channels === "object"
       ? raw.official_channels
@@ -2934,35 +2906,19 @@ export class CloudDatabaseStore {
       if (pinDiff !== 0) return pinDiff;
       return (Number(a.sort_order) || 100) - (Number(b.sort_order) || 100);
     };
-    const channels = (Array.isArray(raw.channels) ? raw.channels : [])
-      .filter((ch) => includeDisabled || ch.enabled !== false)
-      .slice()
-      .sort(sortFn);
-    const clubs = (Array.isArray(raw.clubs) ? raw.clubs : [])
-      .filter((cl) => includeDisabled || cl.enabled !== false)
-      .slice()
-      .sort(sortFn);
-    const competitions = (Array.isArray(raw.competitions) ? raw.competitions : [])
-      .filter((cp) => includeDisabled || cp.enabled !== false)
-      .slice()
-      .sort(sortFn);
-    return {
-      school_id: raw.school_id || key,
-      version: Number(raw.version || 3),
-      updated_at: raw.updated_at || new Date().toISOString(),
+    const sorted = rows => Array.isArray(rows) ? [...rows].sort(sortFn) : [];
+    const catalog = {
+      school_id: key,
+      version: Math.max(3, Number(raw.version || 3)),
+      updated_at: raw.updated_at || new Date(nowMs).toISOString(),
       updated_by: raw.updated_by || "system",
-      bulletin: raw.bulletin || {
-        enabled: false,
-        title: "",
-        content: "",
-        tag: "云端同步",
-        action_url: ""
-      },
+      bulletin: raw.bulletin || { enabled: false },
       official_channels: officialChannels,
-      channels,
-      clubs,
-      competitions
+      channels: sorted(raw.channels),
+      clubs: sorted(raw.clubs),
+      competitions: sorted(raw.competitions)
     };
+    return includeDisabled ? catalog : publicCampusContent(catalog, nowMs, campusName);
   }
 
   sanitizeSafeHttpsUrl(rawUrl, fallback = "") {
@@ -2977,310 +2933,32 @@ export class CloudDatabaseStore {
     }
   }
 
-  updateCampusContent(schoolId = "haut", payload = {}, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    const nowIso = new Date().toISOString();
-    if (payload.bulletin && typeof payload.bulletin === "object") {
-      current.bulletin = {
-        enabled: payload.bulletin.enabled !== false,
-        title: String(payload.bulletin.title ?? current.bulletin?.title ?? "").trim(),
-        content: String(payload.bulletin.content ?? current.bulletin?.content ?? "").trim(),
-        tag: String(payload.bulletin.tag ?? current.bulletin?.tag ?? "云端实时同步").trim() || "云端实时同步",
-        action_url: this.sanitizeSafeHttpsUrl(payload.bulletin.action_url ?? current.bulletin?.action_url ?? "")
-      };
-    }
-    if (Array.isArray(payload.channels)) {
-      current.channels = payload.channels.map((ch, idx) => ({
-        id: String(ch.id || `ch_${Date.now()}_${idx}`).trim(),
-        title: String(ch.title || "").trim(),
-        subtitle: String(ch.subtitle || "").trim(),
-        tag_label: String(ch.tag_label || ch.tagLabel || "频道").trim(),
-        invite_url: this.sanitizeSafeHttpsUrl(ch.invite_url || ch.defaultInviteUrl || "", "https://pd.qq.com/s/hautcampus"),
-        channel_number_hint: String(ch.channel_number_hint || ch.channelNumberHint || "点击加入").trim(),
-        enabled: ch.enabled !== false,
-        pinned: Boolean(ch.pinned),
-        sort_order: Number(ch.sort_order ?? ch.sortOrder ?? (idx + 1) * 10) || 100,
-        updated_at: nowIso
-      })).filter((ch) => ch.title);
-    }
-    if (Array.isArray(payload.clubs)) {
-      current.clubs = payload.clubs.map((cl, idx) => {
-        const cat = String(cl.category || "VOLUNTEER_ORG").trim().toUpperCase();
-        return {
-          id: String(cl.id || `club_${Date.now()}_${idx}`).trim(),
-          name: String(cl.name || "").trim(),
-          category: CLUB_CATEGORY_LABELS[cat] ? cat : "VOLUNTEER_ORG",
-          category_label: CLUB_CATEGORY_LABELS[cat] || String(cl.category_label || "志愿与组织"),
-          affiliated_unit: String(cl.affiliated_unit || cl.affiliatedUnit || "校团委").trim(),
-          activity_venue: String(cl.activity_venue || cl.activityVenue || "大学生活动中心").trim(),
-          summary: String(cl.summary || "").trim(),
-          qq_group_number: String(cl.qq_group_number || cl.qqGroupNumber || "").trim(),
-          highlights: Array.isArray(cl.highlights)
-            ? cl.highlights.map((x) => String(x).trim()).filter(Boolean)
-            : String(cl.highlights || "")
-                .split(/[,，、|/]/)
-                .map((x) => x.trim())
-                .filter(Boolean),
-          enabled: cl.enabled !== false,
-          pinned: Boolean(cl.pinned),
-          sort_order: Number(cl.sort_order ?? cl.sortOrder ?? (idx + 1) * 10) || 100,
-          updated_at: nowIso
-        };
-      }).filter((cl) => cl.name);
-    }
-    current.version = Number(current.version || 1) + 1;
-    current.updated_at = nowIso;
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "UPDATE_CAMPUS_CONTENT",
-      resource_kind: "campus_content",
-      resource_ref: key,
-      outcome: "SUCCESS",
-      detail: { version: current.version, channels_count: current.channels.length, clubs_count: current.clubs.length }
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  updateCampusContent(schoolId = "haut", payload = {}, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { payload, actorRef, nowMs });
   }
 
-  upsertCampusChannel(schoolId = "haut", channelInput = {}, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    const nowIso = new Date().toISOString();
-    const id = String(channelInput.id || `ch_${Date.now()}`).trim();
-    const existingIdx = current.channels.findIndex((c) => c.id === id);
-    const prev = existingIdx >= 0 ? current.channels[existingIdx] : {};
-    const nextItem = {
-      id,
-      title: String(channelInput.title ?? prev.title ?? "").trim(),
-      subtitle: String(channelInput.subtitle ?? prev.subtitle ?? "").trim(),
-      tag_label: String(channelInput.tag_label ?? channelInput.tagLabel ?? prev.tag_label ?? "频道").trim() || "频道",
-      invite_url: this.sanitizeSafeHttpsUrl(
-        channelInput.invite_url ?? channelInput.defaultInviteUrl ?? prev.invite_url ?? "",
-        "https://pd.qq.com/s/hautcampus"
-      ),
-      channel_number_hint:
-        String(channelInput.channel_number_hint ?? channelInput.channelNumberHint ?? prev.channel_number_hint ?? "点击加入").trim() ||
-        "点击加入",
-      enabled: channelInput.enabled !== undefined ? Boolean(channelInput.enabled) : prev.enabled !== false,
-      pinned: channelInput.pinned !== undefined ? Boolean(channelInput.pinned) : Boolean(prev.pinned),
-      sort_order: Number(channelInput.sort_order ?? channelInput.sortOrder ?? prev.sort_order ?? (current.channels.length + 1) * 10) || 100,
-      updated_at: nowIso
-    };
-    if (!nextItem.title) {
-      throw new ContractError("BAD_REQUEST", "频道名称不能为空");
-    }
-    if (existingIdx >= 0) {
-      current.channels[existingIdx] = nextItem;
-    } else {
-      current.channels.push(nextItem);
-    }
-    current.version = Number(current.version || 1) + 1;
-    current.updated_at = nowIso;
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "UPSERT_CAMPUS_CHANNEL",
-      resource_kind: "campus_channel",
-      resource_ref: id,
-      outcome: "SUCCESS",
-      detail: { title: nextItem.title, enabled: nextItem.enabled, pinned: nextItem.pinned }
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  upsertCampusChannel(schoolId = "haut", payload = {}, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { collection: "channels", payload, actorRef, nowMs });
   }
 
-  deleteCampusChannel(schoolId = "haut", channelId, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    current.channels = current.channels.filter((c) => c.id !== channelId);
-    current.version = Number(current.version || 1) + 1;
-    current.updated_at = new Date().toISOString();
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "DELETE_CAMPUS_CHANNEL",
-      resource_kind: "campus_channel",
-      resource_ref: String(channelId || ""),
-      outcome: "SUCCESS"
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  deleteCampusChannel(schoolId = "haut", deleteId, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { collection: "channels", deleteId, actorRef, nowMs });
   }
 
-  upsertCampusClub(schoolId = "haut", clubInput = {}, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    const nowIso = new Date().toISOString();
-    const id = String(clubInput.id || `club_${Date.now()}`).trim();
-    const existingIdx = current.clubs.findIndex((c) => c.id === id);
-    const prev = existingIdx >= 0 ? current.clubs[existingIdx] : {};
-    const rawCat = String(clubInput.category ?? prev.category ?? "VOLUNTEER_ORG").trim().toUpperCase();
-    const category = CLUB_CATEGORY_LABELS[rawCat] ? rawCat : "VOLUNTEER_ORG";
-    const highlightsRaw = clubInput.highlights !== undefined ? clubInput.highlights : prev.highlights || [];
-    const highlights = Array.isArray(highlightsRaw)
-      ? highlightsRaw.map((x) => String(x).trim()).filter(Boolean)
-      : String(highlightsRaw || "")
-          .split(/[,，、|/]/)
-          .map((x) => x.trim())
-          .filter(Boolean);
-    const nextItem = {
-      id,
-      name: String(clubInput.name ?? prev.name ?? "").trim(),
-      category,
-      category_label: CLUB_CATEGORY_LABELS[category] || "志愿与组织",
-      affiliated_unit: String(clubInput.affiliated_unit ?? clubInput.affiliatedUnit ?? prev.affiliated_unit ?? "校团委").trim() || "校团委",
-      activity_venue: String(clubInput.activity_venue ?? clubInput.activityVenue ?? prev.activity_venue ?? "大学生活动中心").trim() || "大学生活动中心",
-      summary: String(clubInput.summary ?? prev.summary ?? "").trim(),
-      qq_group_number: String(clubInput.qq_group_number ?? clubInput.qqGroupNumber ?? prev.qq_group_number ?? "").trim(),
-      highlights,
-      enabled: clubInput.enabled !== undefined ? Boolean(clubInput.enabled) : prev.enabled !== false,
-      pinned: clubInput.pinned !== undefined ? Boolean(clubInput.pinned) : Boolean(prev.pinned),
-      sort_order: Number(clubInput.sort_order ?? clubInput.sortOrder ?? prev.sort_order ?? (current.clubs.length + 1) * 10) || 100,
-      updated_at: nowIso
-    };
-    if (!nextItem.name) {
-      throw new ContractError("BAD_REQUEST", "社团名称不能为空");
-    }
-    if (existingIdx >= 0) {
-      current.clubs[existingIdx] = nextItem;
-    } else {
-      current.clubs.push(nextItem);
-    }
-    current.version = Number(current.version || 1) + 1;
-    current.updated_at = nowIso;
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "UPSERT_CAMPUS_CLUB",
-      resource_kind: "campus_club",
-      resource_ref: id,
-      outcome: "SUCCESS",
-      detail: { name: nextItem.name, qq_group_number: nextItem.qq_group_number, enabled: nextItem.enabled, pinned: nextItem.pinned }
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  upsertCampusClub(schoolId = "haut", payload = {}, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { collection: "clubs", payload, actorRef, nowMs });
   }
 
-  deleteCampusClub(schoolId = "haut", clubId, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    current.clubs = current.clubs.filter((c) => c.id !== clubId);
-    current.version = Number(current.version || 1) + 1;
-    current.updated_at = new Date().toISOString();
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "DELETE_CAMPUS_CLUB",
-      resource_kind: "campus_club",
-      resource_ref: String(clubId || ""),
-      outcome: "SUCCESS"
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  deleteCampusClub(schoolId = "haut", deleteId, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { collection: "clubs", deleteId, actorRef, nowMs });
   }
 
-  upsertCampusCompetition(schoolId = "haut", compInput = {}, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    const nowIso = new Date().toISOString();
-    const id = String(compInput.id || `comp_${Date.now()}`).trim();
-    const existingIdx = current.competitions.findIndex((c) => c.id === id);
-    const prev = existingIdx >= 0 ? current.competitions[existingIdx] : {};
-    const rawCat = String(compInput.category ?? prev.category ?? "INNOVATION_ENTREPRENEURSHIP").trim().toUpperCase();
-    const category = COMPETITION_CATEGORY_LABELS[rawCat] ? rawCat : "INNOVATION_ENTREPRENEURSHIP";
-    const tracksRaw = compInput.recommended_major_tracks ?? compInput.recommendedMajorTracks ?? prev.recommended_major_tracks ?? ["ALL_MAJORS"];
-    const recommended_major_tracks = Array.isArray(tracksRaw)
-      ? tracksRaw.map((x) => String(x).trim().toUpperCase()).filter(Boolean)
-      : String(tracksRaw || "ALL_MAJORS")
-          .split(/[,，、|/]/)
-          .map((x) => x.trim().toUpperCase())
-          .filter(Boolean);
-    const tagsRaw = compInput.interest_tags ?? compInput.interestTags ?? prev.interest_tags ?? [];
-    const interest_tags = Array.isArray(tagsRaw)
-      ? tagsRaw.map((x) => String(x).trim()).filter(Boolean)
-      : String(tagsRaw || "")
-          .split(/[,，、|/]/)
-          .map((x) => x.trim())
-          .filter(Boolean);
-
-    const title = String(compInput.title ?? compInput.name ?? prev.title ?? "").trim();
-    if (!title) {
-      throw new ContractError("BAD_REQUEST", "竞赛名称不能为空");
-    }
-    const nextItem = {
-      id,
-      title,
-      short_title: String(compInput.short_title ?? compInput.shortTitle ?? prev.short_title ?? title).trim() || title,
-      tier_badge: String(compInput.tier_badge ?? compInput.tierBadge ?? prev.tier_badge ?? "教育部白名单 A 类赛事").trim() || "教育部白名单 A 类赛事",
-      category,
-      category_label: COMPETITION_CATEGORY_LABELS[category] || "创新创业与双创孵化",
-      recommended_major_tracks: recommended_major_tracks.length > 0 ? recommended_major_tracks : ["ALL_MAJORS"],
-      interest_tags,
-      organizer: String(compInput.organizer ?? prev.organizer ?? "教育部/全国竞赛组委会").trim(),
-      haut_host_college: String(compInput.haut_host_college ?? compInput.hautHostCollege ?? prev.haut_host_college ?? "创新创业学院").trim(),
-      registration_window: String(compInput.registration_window ?? compInput.registrationWindow ?? prev.registration_window ?? "关注赛事官网通知").trim(),
-      team_mode: String(compInput.team_mode ?? compInput.teamMode ?? prev.team_mode ?? "1–5人组队").trim(),
-      difficulty_label: String(compInput.difficulty_label ?? compInput.difficultyLabel ?? prev.difficulty_label ?? "大一友好").trim(),
-      beginner_friendly: compInput.beginner_friendly !== undefined ? Boolean(compInput.beginner_friendly) : prev.beginner_friendly !== false,
-      summary: String(compInput.summary ?? prev.summary ?? "").trim(),
-      skill_roadmap: String(compInput.skill_roadmap ?? compInput.skillRoadmap ?? prev.skill_roadmap ?? "").trim(),
-      official_website_url: this.sanitizeSafeHttpsUrl(
-        compInput.official_website_url ?? compInput.officialWebsiteUrl ?? prev.official_website_url ?? "",
-        "https://cy.ncss.cn"
-      ),
-      partner_club_id: String(compInput.partner_club_id ?? compInput.partnerClubId ?? prev.partner_club_id ?? "").trim(),
-      partner_club_name: String(compInput.partner_club_name ?? compInput.partnerClubName ?? prev.partner_club_name ?? "").trim(),
-      partner_club_qq: String(compInput.partner_club_qq ?? compInput.partnerClubQq ?? prev.partner_club_qq ?? "").trim(),
-      enabled: compInput.enabled !== undefined ? Boolean(compInput.enabled) : prev.enabled !== false,
-      pinned: compInput.pinned !== undefined ? Boolean(compInput.pinned) : Boolean(prev.pinned),
-      sort_order: Number(compInput.sort_order ?? compInput.sortOrder ?? prev.sort_order ?? (current.competitions.length + 1) * 10) || 100,
-      updated_at: nowIso
-    };
-    if (existingIdx >= 0) {
-      current.competitions[existingIdx] = nextItem;
-    } else {
-      current.competitions.push(nextItem);
-    }
-    current.version = Number(current.version || 2) + 1;
-    current.updated_at = nowIso;
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "UPSERT_CAMPUS_COMPETITION",
-      resource_kind: "campus_competition",
-      resource_ref: id,
-      outcome: "SUCCESS",
-      detail: { title: nextItem.title, official_website_url: nextItem.official_website_url }
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  upsertCampusCompetition(schoolId = "haut", payload = {}, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { collection: "competitions", payload, actorRef, nowMs });
   }
 
-  deleteCampusCompetition(schoolId = "haut", compId, actorRef = "admin") {
-    const key = String(schoolId || "haut").toLowerCase();
-    const current = this.getCampusContent(key, { includeDisabled: true });
-    current.competitions = current.competitions.filter((c) => c.id !== compId);
-    current.version = Number(current.version || 2) + 1;
-    current.updated_at = new Date().toISOString();
-    current.updated_by = actorRef;
-    this.campusContent.set(key, current);
-    this.recordAudit({
-      actor_kind: "ADMIN",
-      actor_ref: actorRef,
-      action: "DELETE_CAMPUS_COMPETITION",
-      resource_kind: "campus_competition",
-      resource_ref: String(compId || ""),
-      outcome: "SUCCESS"
-    });
-    return this.getCampusContent(key, { includeDisabled: true });
+  deleteCampusCompetition(schoolId = "haut", deleteId, actorRef = "admin", nowMs = Date.now()) {
+    return writeCampusContent(this, schoolId, { collection: "competitions", deleteId, actorRef, nowMs });
   }
 
   runMigrations() {
