@@ -6056,7 +6056,7 @@ paths:
   /api/v1/groups/{groupId}/shifts:
     get:
       operationId: getGroupShifts
-      x-dis-status: planned
+      x-dis-status: active
       x-dis-api-version: v1
       x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
       x-dis-permissions: [group.shifts.read]
@@ -6090,7 +6090,7 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
     post:
       operationId: manageGroupShifts
-      x-dis-status: planned
+      x-dis-status: active
       x-dis-api-version: v1
       x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
       x-dis-permissions: [group.shifts.manage]
@@ -6133,7 +6133,7 @@ paths:
   /api/v1/groups/{groupId}/shifts/{weekStart}:
     get:
       operationId: getGroupShiftWeek
-      x-dis-status: planned
+      x-dis-status: active
       x-dis-api-version: v1
       x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
       x-dis-permissions: [group.shifts.read]
@@ -6174,7 +6174,7 @@ paths:
           $ref: '#/components/responses/ServiceUnavailable'
     post:
       operationId: updateGroupShiftWeek
-      x-dis-status: planned
+      x-dis-status: active
       x-dis-api-version: v1
       x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
       x-dis-permissions: [group.shifts.write]
@@ -6224,7 +6224,7 @@ paths:
   /api/v1/groups/{groupId}/shifts/{weekStart}/export:
     get:
       operationId: exportGroupShiftWeek
-      x-dis-status: planned
+      x-dis-status: active
       x-dis-api-version: v1
       x-dis-compatibility: CT-J23 新增群内服务社排班，沿用群成员任期和学校作用域，旧客户端无需写入。
       x-dis-permissions: [group.shifts.export]
