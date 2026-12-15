@@ -1,3 +1,4 @@
+import { renderAccountSupport } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
 import {
@@ -443,7 +444,7 @@ export function renderConsoleHtml(ctx = {}) {
   const pricingMicropeach = ctx.pricingMicropeach;
   const pricePeachText = reservationAmount(pricingMicropeach);
   const user = ctx.user || null;
-  if (ctx.financeDenied || (ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
+  if (ctx.financeDenied || (user && ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
     return renderUnauthenticatedLandingHtml({ mode: "console", financeDenied: true });
   }
   if (!user) {
@@ -454,13 +455,17 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   const roles = Array.isArray(ctx.roles) ? ctx.roles : [];
+  const canViewSupport = ctx.canViewSupport === true &&
+    (roles.includes("SUPPORT") || roles.includes("SUPPORT_OPERATOR"));
+  if (ctx.activeNav === "users" && (!canViewSupport || !ctx.support)) {
+    return renderUnauthenticatedLandingHtml({ mode: "console", nonAdminBlocked: true });
+  }
   const username = user.username || user.display_name || "XPeach 用户";
   const userInitial = String(username).trim().slice(0, 1).toUpperCase() || "U";
   const isAdmin =
     roles.includes("ADMIN") ||
     roles.includes("OPERATOR") ||
     roles.includes("FINANCE") ||
-    roles.includes("SUPPORT") ||
     roles.includes("PLATFORM_OWNER") ||
     user.role === "admin" ||
     user.role === "owner";
@@ -513,7 +518,6 @@ export function renderConsoleHtml(ctx = {}) {
   const refundRequests = Array.isArray(ctx.refundRequests) ? ctx.refundRequests : [];
   const legacyRefundOps = Array.isArray(ctx.legacyRefundOps) ? ctx.legacyRefundOps : [];
   const viewerUserId = ctx.user?.id || ctx.user?.subject || null;
-  const allUsers = Array.isArray(ctx.allUsers) ? ctx.allUsers : [];
   const schools = Array.isArray(ctx.schools) ? ctx.schools : [];
   const auditEvents = (Array.isArray(ctx.auditEvents) ? ctx.auditEvents : []).filter(event =>
     canViewFinance || (!["reservation_order", "refund_request", "finance_operation"].includes(event.resource_kind) &&
@@ -546,7 +550,11 @@ export function renderConsoleHtml(ctx = {}) {
     },
     console: {
       title: "运维总览",
-      subtitle: "站点运行指标、学校服务状态、接入用户与最近审计事件。"
+      subtitle: "站点运行指标、学校服务状态与最近审计事件。"
+    },
+    users: {
+      title: "账号支持",
+      subtitle: "查看本人学校身份、同步进度和旧帖归属。"
     },
     jobs: {
       title: "预约任务管理",
@@ -644,34 +652,6 @@ export function renderConsoleHtml(ctx = {}) {
               <span>计划时间（北京时间）：<code>${escapeHtml(dueText)}</code></span>
               <span>事件记录（北京时间）：${escapeHtml(actualText)}</span>
               ${e.diagnostic_code ? `<span>诊断：<code>${escapeHtml(e.diagnostic_code)}</code></span>` : ""}
-            </div>
-          </div>
-        </div>
-      </article>`;
-  }
-
-  function renderAdminUserRow(usr) {
-    const u = usr || {};
-    const displayName = cleanDisplayText(u.display_name || u.username, "未命名用户");
-    const userRoles = Array.isArray(u.roles) ? u.roles.filter(Boolean) : [];
-    const statusText = cleanDisplayText(u.status, "ACTIVE").toUpperCase();
-    const statusTone =
-      statusText === "ACTIVE" ? "success" : statusText === "DISABLED" || statusText === "SUSPENDED" ? "danger" : "neutral";
-    return `
-      <article class="xp-row-card" data-user-row>
-        <div class="xp-row-card-main">
-          <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">👤</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow">
-              <span class="xp-row-card-title">${escapeHtml(displayName)}</span>
-              ${xpeachBadge(`@${cleanDisplayText(u.username, "-")}`, "primary")}
-              ${xpeachBadge(statusText, statusTone)}
-              ${userRoles.slice(0, 4).map((r) => xpeachBadge(r, "peach")).join("")}
-            </div>
-            <div class="xp-row-card-meta">
-              <span>主体：<code>${escapeHtml(u.subject || "-")}</code></span>
-              <span>角色：<code>${escapeHtml(u.role || "user")}</code></span>
-              <span>ID：<code>${escapeHtml(String(u.id || "-").slice(0, 12))}</code></span>
             </div>
           </div>
         </div>
@@ -808,29 +788,10 @@ export function renderConsoleHtml(ctx = {}) {
 
       ${renderSchoolsSection()}
 
-      <section class="xp-card" style="margin-bottom: 18px;">
-        <div class="xp-entity-header" style="margin-bottom: 14px;">
-          <div class="xp-icon-box" aria-hidden="true">👥</div>
-          <div class="xp-entity-title-col">
-            <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">接入用户 (${allUsers.length})</h2>
-              ${xpeachBadge("XPeach OIDC 接入", "primary")}
-            </div>
-            <p class="xp-entity-summary" style="margin-top: 2px;">已通过 XPeach 统一认证接入本站的全站用户与角色分配。</p>
-          </div>
-        </div>
-        <div class="xp-row-list">
-          ${
-            allUsers.length === 0
-              ? xpeachEmptyState({
-                  icon: "👥",
-                  title: "暂无接入用户",
-                  subtitle: "用户通过 XPeach SSO 登录后自动接入。"
-                })
-              : allUsers.map((u) => renderAdminUserRow(u)).join("")
-          }
-        </div>
-      </section>
+      ${canViewSupport ? `<section class="xp-card">
+        <h2 class="xp-entity-title">账号支持</h2>
+        <a href="/console/users">查看本人授权范围内的记录</a>
+      </section>` : ""}
 
       <section class="xp-card" style="margin-bottom: 18px;">
         <div class="xp-entity-header" style="margin-bottom: 14px;">
@@ -1620,6 +1581,7 @@ export function renderConsoleHtml(ctx = {}) {
   const activeMainHtml =
     activeNav === "reservations"
       ? renderReservationsView()
+      : activeNav === "users" ? renderAccountSupport(ctx.support)
       : activeNav === "jobs"
         ? renderJobsView()
         : activeNav === "orders"
@@ -1682,6 +1644,7 @@ export function renderConsoleHtml(ctx = {}) {
             </a>
           </div>
 
+          ${canViewSupport ? `<a class="nav-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>账号支持</span></a>` : ""}
           ${
             isAdmin
               ? `<div class="nav-section">
@@ -1788,6 +1751,7 @@ export function renderConsoleHtml(ctx = {}) {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
         <span>抢座</span>
       </a>
+      ${canViewSupport ? `<a class="mobile-dock-item ${activeNav === "users" ? "active" : ""}" href="/console/users"><span>支持</span></a>` : ""}
       ${
         isAdmin
           ? `<a class="mobile-dock-item ${activeNav === "console" ? "active" : ""}" href="/console">
