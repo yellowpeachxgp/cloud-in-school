@@ -255,6 +255,8 @@ export function apply(ctx, week, key, body) {
     org.version++;
     return { resource_id: key, status: week.status, version: week.version };
   }
+  // 用已提交的版本比较。过期处理与本次业务操作成批发布，只推进一次周版本。
+  if (week) reconcile({ ...ctx, actor: undefined, reason: undefined }, week, { advanceVersion: false });
   const [resource_id, status] = key ? updateWeek(ctx, week, body) : manage(ctx, body);
   target.version++;
   return { resource_id, status, version: target.version };

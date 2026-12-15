@@ -60,6 +60,7 @@ function auditState(value) {
 }
 
 export function audit(ctx, target, action, resource, before, after, reason = ctx.reason) {
+  if (ctx.readOnly) return;
   target.history.push({ action, resource_id: resource, at: new Date(ctx.now).toISOString(),
     ...(ctx.actor ? { actor_id: ctx.actor } : {}), ...(reason ? { reason } : {}),
     before: auditState(before), after: auditState(after) });
@@ -137,7 +138,7 @@ export function resetApprovals(ctx, week, slot) {
 }
 
 // 退群、交接和任期结束使用相同的释放规则。只调整未封账周，不删除历史考勤。
-export function reconcile(ctx, week) {
+export function reconcile(ctx, week, { advanceVersion = true } = {}) {
   if (week.status !== "OPEN") return;
   const start = week.history.length;
   for (const slot of week.shifts) {
@@ -166,7 +167,7 @@ export function reconcile(ctx, week) {
       updateRequest(ctx, week, req, { status: "VOID" }, "VOID", "申请涉及的班次已开始或成员已离任");
     }
   }
-  if (start !== week.history.length) week.version++;
+  if (advanceVersion && start !== week.history.length) week.version++;
 }
 
 export function participants(ctx, week) {

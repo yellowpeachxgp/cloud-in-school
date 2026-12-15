@@ -118,9 +118,10 @@ export class ShiftService {
     const ctx = context(this.store, org, member, nowMs, body?.reason);
     if (!ctx.manager && !eligible(ctx, member.id)) denied();
     const week = org.weeks.find(w => w.week_start === key);
-    if (week) reconcile({ ...ctx, actor: undefined }, week);
     if (method === "GET") {
       if (body != null) bad("读取排班不需要请求体");
+      // 只投影当前可操作状态，不生成审计，也不把未提交的版本返回给客户端。
+      if (week) reconcile({ ...ctx, readOnly: true }, week);
       return success(key ? weekView(ctx, week ?? missing(), exporting) : overview(ctx));
     }
     validateCommand(body, key);
