@@ -45,7 +45,8 @@ async function interact(app, viewer, id) {
     fetch(url, { method, headers, body }) {
       const request = app.inject({ method, url, headers, body: JSON.parse(body) });
       requests.push(request);
-      return request.then(res => ({ status: res.status, ok: res.status >= 200 && res.status < 300, json: async () => res.body }));
+      return request.then(res => ({ status: res.status, ok: res.status >= 200 && res.status < 300,
+        headers: { get: name => res.headers[name.toLowerCase()] }, json: async () => res.body }));
     }
   });
   vm.runInContext(script, context);
@@ -315,6 +316,20 @@ for (const [kind, key, field, property, label] of [
     assert.ok(all(fresh, "article").some(item => item.text.includes(text) && item.text.includes("已隐藏")));
   });
 }
+
+test("H05 content 整页脚本在两类草稿之间传递提交回执的版本", async () => {
+  const { app, admin } = consoleFixture();
+  const page = await interact(app, admin, "content");
+  search(page.main, "cc-club-name", "未提交社团");
+  search(page.main, "cc-ch-title", "优先提交频道");
+  const first = await page.submit(one(page.main, "button", "id", "btn-save-channel"), /草稿已保留/);
+  assert.equal(one(page.main, "input", "id", "cc-club-name").value, "未提交社团");
+  const second = await page.submit(one(page.main, "button", "id", "btn-save-club"), /社团已保存/);
+  assert.equal(second.version, first.version + 1);
+  const published = await publicContent(app);
+  assert.ok(published.channels.some(row => row.title === "优先提交频道"));
+  assert.ok(published.clubs.some(row => row.name === "未提交社团"));
+});
 
 test("H05 移动快捷导航的已有后台链接及总览转审计入口", async () => {
   const { admin } = consoleFixture();

@@ -38,20 +38,32 @@ async function editor(admin, request) {
     node.addEventListener = (type, action) => { node.events[type] = action; };
   }
   const calls = [];
+  const timers = [];
+  let reloads = 0;
   const document = {
     getElementById: id => main.nodes.find(node => node.attrs.id === id),
     querySelectorAll: selector => main.nodes.filter(node => selector.slice(1, -1) in node.attrs)
   };
   const bind = vm.runInNewContext("(" + bindCampusContent.toString() + ")", {
-    document, window: { confirm: () => true }, setTimeout() {}
+    document, window: { confirm: () => true, location: { reload() { reloads++; } } },
+    setTimeout(callback) { timers.push(callback); }
   });
-  bind(async (url, options) => {
+  bind(async (url, options, readSuccess) => {
     const result = await request(url, { method: options.method, body: JSON.parse(options.body), tag: options.headers["If-Match"] });
     calls.push(result.status);
     if (!result.body.ok) throw Object.assign(new Error(result.body.error.message), { status: result.status });
-    return result.body;
+    return readSuccess(result.body, { get: name => result.headers[name.toLowerCase()] });
   }, () => {});
   return { calls, field: document.getElementById,
+    input(id, value) {
+      const field = document.getElementById(id);
+      field.value = value;
+      field.events.input();
+    },
+    flushTimers() {
+      for (const callback of timers.splice(0)) callback();
+      return reloads;
+    },
     click: (key, value) => one(main, "button", key, value).events.click(),
     message: () => document.getElementById("cc-result").textContent };
 }
@@ -261,6 +273,55 @@ for (const [, table, , title] of kinds.slice(1)) {
     assert.equal((await post({ ...added, [title]: "版本确认后修改" }, legacy.headers.etag)).status, 200);
   });
 }
+
+test("H05 并行草稿与提交期间的新输入保留，同一条新增回填编号，最后一份保存后才刷新", async () => {
+  const { app, admin } = consoleFixture();
+  const request = client(app, session(app, admin.user));
+  const page = await editor(admin, request);
+  page.input("cc-club-name", "待保存社团");
+  page.input("cc-ch-title", "频道第一版");
+  const first = page.click("id", "btn-save-channel");
+  page.input("cc-ch-title", "频道第二版");
+  await first;
+  assert.deepEqual(page.calls, [200]);
+  assert.equal(page.flushTimers(), 0);
+  assert.equal(page.field("cc-ch-title").value, "频道第二版");
+  const channelId = page.field("cc-ch-id").value;
+  assert.ok(channelId);
+  await page.click("id", "btn-save-channel");
+  assert.deepEqual(page.calls, [200, 200]);
+  assert.equal(page.field("cc-club-name").value, "待保存社团");
+  const last = page.click("id", "btn-save-club");
+  assert.equal(page.flushTimers(), 0);
+  await last;
+  assert.deepEqual(page.calls, [200, 200, 200]);
+  assert.equal(page.flushTimers(), 1);
+  const published = (await request(publicPath)).body.data;
+  assert.equal(published.channels.find(row => row.id === channelId).title, "频道第二版");
+  assert.ok(!published.channels.some(row => row.title === "频道第一版"));
+  assert.equal(published.clubs.filter(row => row.name === "待保存社团").length, 1);
+});
+
+test("H05 另一个页面插入提交后，第二份草稿触发版本冲突且不会被旧定时器刷新", async () => {
+  const { app, admin } = consoleFixture();
+  const request = client(app, session(app, admin.user));
+  const page = await editor(admin, request);
+  page.input("cc-club-name", "并行社团");
+  page.input("cc-ch-title", "保留频道草稿");
+  await page.click("id", "btn-save-club");
+  const other = await editor(admin, request);
+  other.input("cc-ch-title", "另一页频道");
+  await other.click("id", "btn-save-channel");
+  assert.deepEqual(other.calls, [200]);
+  await page.click("id", "btn-save-channel");
+  assert.deepEqual(page.calls, [200, 412]);
+  assert.match(page.message(), /版本已变化.*已保留/);
+  assert.equal(page.flushTimers(), 0);
+  assert.equal(page.field("cc-ch-title").value, "保留频道草稿");
+  const published = (await request(publicPath)).body.data;
+  assert.ok(published.channels.some(row => row.title === "另一页频道"));
+  assert.ok(!published.channels.some(row => row.title === "保留频道草稿"));
+});
 
 test("H05 内容提交断网后保留草稿，迟到重试不能重复新增", async () => {
   const { app, admin } = consoleFixture();

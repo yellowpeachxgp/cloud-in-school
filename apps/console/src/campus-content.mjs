@@ -80,8 +80,8 @@ export function renderCampusContent(ctx) {
       data-etag="${escapeHtml(ctx.contentETag)}">
     <header class="xp-entity-header">
       <div class="xp-entity-title-col">
-        <h2 class="xp-entity-title">校园内容 · ${escapeHtml(catalog.school_id)} · 版本 ${catalog.version}</h2>
-        <p class="xp-entity-summary">更新时间（北京时间） ${escapeHtml(localTime(catalog.updated_at).replace("T", " "))}</p>
+        <h2 class="xp-entity-title" id="cc-version">校园内容 · ${escapeHtml(catalog.school_id)} · 版本 ${catalog.version}</h2>
+        <p class="xp-entity-summary" id="cc-updated">更新时间（北京时间） ${escapeHtml(localTime(catalog.updated_at).replace("T", " "))}</p>
       </div>
     </header>
     <p>预览只在本页显示。有效期留空表示不限。撤回后公开目录不再展示，恢复上版会生成新版本。</p>
@@ -93,7 +93,7 @@ export function renderCampusContent(ctx) {
       const cards = rows.map(row => {
         const id = row.id || "bulletin";
         const prior = single ? previous.bulletin : previous[collection]?.find(item => item.id === id);
-        return `<article class="xp-card">
+        return `<article class="xp-card" id="cc-card-${kind}-${escapeHtml(id)}">
           <h4>${escapeHtml(row.name || row.title || "未发布公告")}</h4>
           ${single ? (row.enabled === false ? "当前已隐藏" : "当前公告") : ""}
           ${description(row, now)}
@@ -129,7 +129,7 @@ export function bindCampusContent(apiFetch, showToast) {
   if (!panel || panel.dataset.bound) return;
   panel.dataset.bound = "1";
   const { definitions, catalog, previous } = JSON.parse(decodeURIComponent(panel.getAttribute("data-catalog")));
-  const tag = panel.getAttribute("data-etag");
+  let tag = panel.getAttribute("data-etag");
   const school = catalog.school_id;
   const path = "/api/v1/admin/campus-content";
   let busy = false;
@@ -149,7 +149,7 @@ export function bindCampusContent(apiFetch, showToast) {
   }
   function on(action, callback) {
     document.querySelectorAll("[" + action + "]").forEach(button => {
-      button.addEventListener("click", () => callback(button.getAttribute(action)));
+      button.addEventListener("click", () => busy ? notify("正在提交，请稍候。") : callback(button.getAttribute(action)));
     });
   }
   for (const { kind, prefix, collection, label, fields } of definitions) {
@@ -164,7 +164,7 @@ export function bindCampusContent(apiFetch, showToast) {
         preview.textContent = "";
       });
     }
-    function edit(row) {
+    function edit(row, focus = true) {
       if (drafts.has(kind) && !window.confirm("当前草稿尚未提交，确认替换输入内容？")) return;
       drafts.delete(kind);
       for (const [suffix, key, , type] of fields) {
@@ -174,7 +174,7 @@ export function bindCampusContent(apiFetch, showToast) {
       }
       preview.textContent = "";
       byId("cc-mode-" + kind).textContent = row ? "编辑" + label + " · " + (row.name || row.title) : "新增" + label;
-      control(kind === "club" ? "name" : "title").focus?.();
+      if (focus) control(kind === "club" ? "name" : "title").focus?.();
     }
     function readDraft() {
       const item = {};
@@ -202,33 +202,64 @@ export function bindCampusContent(apiFetch, showToast) {
       return lines.join("\n");
     }
     async function submit(row, message, remove = false, fromForm = false) {
-      if (busy || !row) return;
+      if (busy) return notify("正在提交，请稍候。");
+      if (!row) return;
+      const affectsForm = fromForm || single || control("id").value === row.id;
+      if (!fromForm && affectsForm && drafts.has(kind)) {
+        return notify("本条内容还有未提交的输入，请先保存草稿或重新编辑后再操作。", true);
+      }
       const info = describe(row);
       preview.textContent = info;
       if (!window.confirm((remove ? "确认永久删除此条内容？" : "确认按以下内容提交？") + "\n" + info)) return;
       busy = true;
       if (fromForm) drafts.delete(kind);
+      if (!fromForm && affectsForm) for (const [suffix] of fields) control(suffix).disabled = true;
       const endpoint = remove ? url + "/" + encodeURIComponent(row.id) + "?school_id=" + encodeURIComponent(school) : url;
       const payload = single ? { school_id: school, bulletin: row } : { ...row, school_id: school };
       try {
-        const response = await apiFetch(endpoint, { method: remove ? "DELETE" : single ? "PUT" : "POST",
-          headers: { "If-Match": tag }, body: JSON.stringify(remove ? {} : payload) });
-        if (response?.data?.school_id !== school || response.data.version !== catalog.version + 1) {
+        const { data, etag } = await apiFetch(endpoint, { method: remove ? "DELETE" : single ? "PUT" : "POST",
+          headers: { "If-Match": tag }, body: JSON.stringify(remove ? {} : payload) },
+          (reply, headers) => ({ data: reply.data, etag: headers.get("etag") }));
+        if (data?.school_id !== school || data.version !== catalog.version + 1 || !etag || etag === tag) {
           throw new Error("版本回执不一致");
         }
-        notify(message + " · 已提交版本 " + response.data.version + "。请重新读取目录后继续维护。");
+        let saved = lookup(data, row.id);
+        if (!single && !row.id) {
+          const known = new Set(catalog[collection].map(item => item.id));
+          const added = data[collection].filter(item => !known.has(item.id));
+          if (added.length !== 1 || !added[0].id) throw new Error("新增编号不明确");
+          saved = added[0];
+        }
+        if (remove ? saved : !saved) throw new Error("条目回执不一致");
+
+        // 只推进本次确认的目录版本，不自动读取并覆盖其他维护者的变更。
+        tag = etag;
+        panel.dataset.etag = tag;
+        Object.assign(catalog, data);
+        byId("cc-version").textContent = "校园内容 · " + school + " · 版本 " + data.version;
+        byId("cc-updated").textContent = "更新时间（北京时间） " + local(data.updated_at).replace("T", " ");
+        const card = byId("cc-card-" + kind + "-" + (single ? "bulletin" : row.id || saved.id));
+        if (card) card.textContent = (row.name || row.title) + " · " + message + "，刷新后显示最新操作。";
+        if (affectsForm && !drafts.has(kind)) edit(saved, false);
+        // 在途输入继续保留，新增时只补回编号，后续保存仍然编辑同一条。
+        else if (fromForm && !single) {
+          control("id").value = saved.id;
+          byId("cc-mode-" + kind).textContent = "编辑" + label + " · " + (saved.name || saved.title);
+        }
+        notify(message + " · 已提交版本 " + data.version + (drafts.size ? "。其他草稿已保留，可继续保存。" : "。"));
         setTimeout(() => {
-          if (!drafts.size) window.location.reload();
-          else notify("已提交版本 " + response.data.version + "。另有未提交输入，请先保留草稿，再重新读取目录。");
+          if (!busy && !drafts.size && catalog.version === data.version) window.location.reload();
         }, 650);
       } catch (error) {
-        busy = false;
         if (fromForm) drafts.add(kind);
         const conflict = error.status === 412 || error.status === 428;
         const reason = conflict ? "版本已变化，请保留草稿并重新读取目录后核对。" :
           error.code === "SERVER_DRAINING" ? "服务正在停机维护，请稍后重试。" :
           error.status ? error.message : "未收到可靠回执，请先核实目录版本，勿重复提交。";
         notify(reason + " 当前输入已保留。", true);
+      } finally {
+        if (!fromForm && affectsForm) for (const [suffix] of fields) control(suffix).disabled = false;
+        busy = false;
       }
     }
     function showDraft(save) {

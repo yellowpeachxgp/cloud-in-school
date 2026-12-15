@@ -1549,7 +1549,7 @@ export function renderConsoleHtml(ctx = {}) {
           setTimeout(function () { el.style.display = "none"; }, 4500);
         }
 
-        function apiFetch(url, options) {
+        function apiFetch(url, options, readSuccess) {
           options = options || {};
           options.headers = options.headers || {};
           if (SERVER_TOKEN) {
@@ -1565,7 +1565,7 @@ export function renderConsoleHtml(ctx = {}) {
                 e.details = d && d.error && (d.error.detail || d.error.details);
                 throw e;
               }
-              return d;
+              return readSuccess ? readSuccess(d, r.headers) : d;
             });
           });
         }
