@@ -489,12 +489,20 @@ function isBusinessLoginOccurrence(line, pos, login, before, file) {
   const end = pos + login.length;
   const tail = line.slice(end, end + 96);
 
-  // 原有合成角色的名称只与登录名部分重叠。限定到原测试文件和完整字段，
-  // 不放行同名账号、追加参数、其他文件或同一行的其他值。
-  if (pos === before.length && end + tail.length === line.length &&
-      /^tests\/(?:contract-parity|redis-buffer-high-concurrency|triple-schedule)\.test\.mjs$/.test(file) &&
-      before.trimStart() === 'username: "yellow' && tail.trimEnd() === '",') return true;
-
+  // 以下业务行含有 owner、group 或 username。只有文件和整行结构均吻合时，
+  // 才能在账号规则之前消除重名。保留额外参数、跨文件复制及独立账号的告警。
+  if (pos === before.length && end + tail.length === line.length) {
+    const head = before.trimStart();
+    const rest = tail.trimEnd();
+    if (file === "core/academic/src/main/kotlin/cn/edu/haut/campus/core/academic/GitHubReleaseUpdater.kt" &&
+        head === 'const val REPO_OWNER = "yellow' && rest === 'xgp"') return true;
+    if (file === "packages/identity/src/index.mjs" && head === "group: " &&
+        rest === 'Wallet?.group || ssoUser.group || "默认分组"') return true;
+    if (file === "tests/contract-parity.test.mjs" && /^username: "(?:zero|funded)_$/.test(head) &&
+        rest === '_user",') return true;
+    if (/^tests\/(?:contract-parity|redis-buffer-high-concurrency|triple-schedule)\.test\.mjs$/.test(file) &&
+        head === 'username: "yellow' && rest === '",') return true;
+  }
   if (file === "apps/console/src/main.mjs" &&
       /id="aa-approver" type="text" placeholder="如 [^"]+ 或 owner:yellow$/.test(before) &&
       tail === '" />') return true;
@@ -511,12 +519,12 @@ function isBusinessLoginOccurrence(line, pos, login, before, file) {
   if (symbol === "yellow#xgp" && (
     /^xgp\/(?:day|cloud)-in-school(?:\.git)?(?![\w.-])/.test(tail) ||
     /(?:^|[^\w.-])(?:campus|auth)\.yellow$/.test(before) && /^xgp\.com(?![\w.-])/.test(tail) ||
-    /(?:github:|REPO_OWNER\s*=\s*")yellow$/.test(before) && /^xgp["']/.test(tail) ||
+    /github:yellow$/.test(before) && /^xgp["']/.test(tail) ||
     /host\.endsWith\("\.yellow$/.test(before) && /^xgp\.com"\)/.test(tail)
   )) return true;
 
   if (file === "tests/contract-parity.test.mjs") {
-    if (/^(?:sim_0_#|student_zero_#|zero_#_user|sim_funded_#|student_funded_#|funded_#_user)$/.test(symbol)) return true;
+    if (/^(?:sim_0_#|student_zero_#|sim_funded_#|student_funded_#)$/.test(symbol)) return true;
     if (/\b0-$/.test(before) && /^(?: stops at SKIPPED_FINANCE| (?:user calling )?execute-now|!)/.test(tail)) return true;
   }
   if (symbol === "#" && isReviewedUnitUse(file, before, tail)) return true;

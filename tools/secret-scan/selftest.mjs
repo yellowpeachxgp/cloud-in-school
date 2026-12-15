@@ -236,6 +236,8 @@ try {
     "身份 = " + login, "以 " + login + " 身份运行", "不认识的配置=" + login,
     "RUN_AS=" + " ".repeat(256) + login, "RUN_AS=" + login + "Balance",
     "RUN_AS=orchardUsed", "RUN_AS=expectedPriceMicroorchard", "user: yelloworchardxgp/day-in-school",
+    'username: "zero_orchard_user",', 'const val REPO_OWNER = "yelloworchardxgp"',
+    'group: orchardWallet?.group || ssoUser.group || "默认分组"',
     "expectedPriceMicroorchard; RUN_AS=orchard", 'username: "yelloworchard",',
     "yelloworchardxgp/other-project", "orchardBalanceMicroorchardExtra", "unrelated_orchardUsed",
     "RUN_AS=price_" + login, "runAsUser: 'price_" + login + "'",
@@ -287,6 +289,24 @@ try {
     assert(units.length === 1 && units[0].line === 3, "金额单位只允许完整业务词");
   } finally {
     fs.rmSync(loginRoot, { recursive: true, force: true });
+  }
+  const reviewed = {
+    "core/academic/src/main/kotlin/cn/edu/haut/campus/core/academic/GitHubReleaseUpdater.kt":
+      'const val REPO_OWNER = "yelloworchardxgp"',
+    "packages/identity/src/index.mjs": 'group: orchardWallet?.group || ssoUser.group || "默认分组"',
+    "tests/contract-parity.test.mjs": 'username: "funded_orchard_user",'
+  };
+  const reviewedRoot = makeRepo(Object.fromEntries(Object.entries(reviewed).map(([file, row]) =>
+    [file, [row, row + " RUN_AS=orchard", 'username: "orchard",'].join("\n")])));
+  try {
+    const sample = runScan(reviewedRoot, [], { CIS_SCAN_LOCAL_LOGIN: login });
+    assert(sample.rc === 1 && sample.result, "业务行之外的账号必须触发扫描");
+    for (const file of Object.keys(reviewed)) {
+      const rows = sample.result.findings.filter(f => f.rule === "local-login" && f.file === file);
+      assert(rows.length === 2 && rows[0].line === 2 && rows[1].line === 3, "业务行范围与预期不符");
+    }
+  } finally {
+    fs.rmSync(reviewedRoot, { recursive: true, force: true });
   }
   const negative = runScan(negativeRoot, [], {});
   assert(negative.rc === 0 && negative.result, "negative fixture should exit 0 with JSON result; rc=" + negative.rc + " stderr=" + negative.stderr);
