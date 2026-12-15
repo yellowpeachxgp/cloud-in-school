@@ -550,6 +550,21 @@ for (const approved of [false, true]) {
     assert.deepEqual(ctx.writes, []);
   });
 
+  test('退款' + action + '在同进程恢复快照期间到期，不能按原请求时间放款', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 0, 1) });
+    const ctx = approvalScenario(t);
+    const { id } = (await ctx.create()).body.data.refund_request;
+    if (approved) assert.equal((await ctx.approve(id)).status, 200);
+    ctx.store.refundRequests.get(id).expires_at = new Date(Date.now() + 1).toISOString();
+    ctx.store._persistFaultInject = 'verify_content';
+    assert.throws(() => ctx.store.flushSnapshotStrictSync(), { code: 'STORAGE_COMMIT_UNKNOWN' });
+    ctx.store._persistFaultInject = null;
+    ctx.store.onPersistStage = stage => {
+      if (stage === 'recovery_file_fsync') t.mock.timers.tick(1);
+    };
+    assertRefundExpired(ctx, id, await (approved ? ctx.execute : ctx.approve)(id), approved);
+  });
+
   test('退款' + action + '等待订单锁期间恰好过期，不沿用入站时间放款', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2032, 0, 1) });
     const ctx = approvalScenario(t);

@@ -247,9 +247,11 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
     bodyParseError = null,
     bodyTooLarge = false,
     bodyTooLargeLimitBytes = MAX_HTTP_BODY_BYTES,
-    nowMs = Date.now(),
+    nowMs = undefined,
     remoteAddr = null
   }) {
+    const enteredAt = Date.now();
+    nowMs ??= enteredAt;
     const effectiveBodyBytes = Number.isSafeInteger(bodyBytes) && bodyBytes >= 0
       ? bodyBytes
       : estimateInjectBodyBytes(body);
@@ -698,7 +700,10 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
         body,
         bodyBytes: effectiveBodyBytes,
         auth,
-        nowMs,
+        // 恢复快照和解析请求耗时计入退款有效期。锁内另计实际排队时间。
+        nowMs: ["approveRefundRequest", "executeRefundRequest", "createRefundRequest",
+          "quickRefundAdminOrder", "refundAdminOrder"].includes(matchedRoute.operationId)
+          ? nowMs + Math.max(0, Date.now() - enteredAt) : nowMs,
         requestId
       });
 
