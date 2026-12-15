@@ -1,0 +1,78 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { pathToFileURL } from "node:url";
+import { CloudDatabaseStore } from "../packages/db/src/index.mjs";
+
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const domains = ["users", "schoolBindings", "reservationPlans", "reservationJobs", "scheduleEvents",
+  "reservationOrders", "financeOperations", "refundRequests", "syncDevices", "syncBlobs"];
+function readFile(file) {
+  if (!fs.lstatSync(file).isFile()) throw new Error("拒绝非常规文件");
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try { return fs.readFileSync(fd); } finally { fs.closeSync(fd); }
+}
+
+// 仅在新建的私有临时目录运行恢复代码。禁止把线上路径传给会迁移、清扫或刷盘的存储对象。
+export function rehearseRestore(source, scratch) {
+  const start = performance.now();
+  const pending = source + ".intent";
+  const ensureStable = () => {
+    if (fs.lstatSync(pending, { throwIfNoEntry: false })) throw new Error("存在待确认提交");
+  };
+  ensureStable();
+  const bytes = readFile(source);
+  const raw = JSON.parse(bytes);
+  const root = fs.mkdtempSync(path.join(scratch, "cis-restore-"));
+  try {
+    const target = path.join(root, "snapshot.json");
+    fs.writeFileSync(target, bytes, { flag: "wx", mode: 0o600 });
+    let files = 0;
+    for (const suffix of [".ciphertext", ".content-artifacts"]) {
+      const base = source + suffix;
+      if (!fs.lstatSync(base, { throwIfNoEntry: false })) continue;
+      if (!fs.lstatSync(base).isDirectory()) throw new Error("侧车目录无效");
+      for (const shard of fs.readdirSync(base)) {
+        const folder = path.join(base, shard);
+        if (!/^[a-f0-9]{2}$/.test(shard) || !fs.lstatSync(folder).isDirectory()) throw new Error("分片目录无效");
+        for (const file of fs.readdirSync(folder)) {
+          const data = readFile(path.join(folder, file));
+          if (file !== digest(data) + ".bin" || !file.startsWith(shard)) throw new Error("侧车摘要不一致");
+          const output = path.join(target + suffix, shard);
+          fs.mkdirSync(output, { recursive: true, mode: 0o700 });
+          fs.writeFileSync(path.join(output, file), data, { flag: "wx", mode: 0o600 });
+          files++;
+        }
+      }
+    }
+    ensureStable();
+    if (!readFile(source).equals(bytes) || !readFile(target).equals(bytes)) throw new Error("复制期间快照发生变化");
+    const counts = {};
+    for (let pass = 0; pass < 2; pass++) {
+      const store = new CloudDatabaseStore({ snapshotPath: target, requireDurableSnapshot: true, adminSsoSubjects: [] });
+      for (const key of domains) {
+        const rows = raw[key];
+        if (!Array.isArray(rows) || rows.length !== store[key].size || rows.some(([id]) => !store[key].has(id))) {
+          throw new Error("恢复前后记录标识集合不一致");
+        }
+        counts[key] = rows.length;
+      }
+      store.flushSnapshotSync();
+    }
+    ensureStable();
+    if (!readFile(source).equals(bytes)) throw new Error("演练期间快照发生变化");
+    return { counts, bytes: bytes.length, sidecars: files, elapsedMs: Math.ceil(performance.now() - start) };
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    if (process.argv.length !== 4) throw new Error();
+    console.log(JSON.stringify(rehearseRestore(process.argv[2], process.argv[3])));
+  } catch {
+    console.error("恢复演练未通过。检查快照稳定性、待确认提交、目录权限、侧车摘要与数据兼容性。");
+    process.exitCode = 1;
+  }
+}
