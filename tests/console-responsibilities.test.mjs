@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { renderConsoleHtml } from "../apps/console/src/main.mjs";
 import { buildRefundEventKey } from "../packages/finance/src/index.mjs";
 import { all, consoleFixture, one, visiblePage } from "./helpers/console-page.mjs";
 
@@ -327,3 +328,22 @@ for (const id of ["plugin-registry", "user-support"]) {
     }
   });
 }
+
+test("H05 无账单权限时桌面、移动入口、缓存汇总与退款审计均不展示", () => {
+  const ctx = { user: { id: "limited", role: "admin" }, activeNav: "console", canViewFinance: false,
+    adminStats: { orders_count: 789012 }, financeMatrix: { internal: "隔离财务汇总" },
+    auditEvents: [{ action: "REFUND_ORDER", resource_kind: "reservation_order", resource_ref: "hidden-refund" }],
+    allOrders: [{ id: "hidden-order", payment_state: "PAID" }] };
+  const home = renderConsoleHtml(ctx);
+  assert.doesNotMatch(home, /href="\/console\/orders"|789012|隔离财务汇总|hidden-refund|累计 🍑 结算账单/);
+  assert.match(home, /href="\/console\/jobs"/);
+  for (const denied of [{ ...ctx, activeNav: "orders" }, { financeDenied: true, nonAdminBlocked: true }]) {
+    const html = renderConsoleHtml(denied);
+    assert.match(html, /当前账号没有账单查看权限/);
+    assert.doesNotMatch(html, /无管理员权限|hidden-order|隔离财务汇总/);
+  }
+  const allowed = renderConsoleHtml({ ...ctx, canViewFinance: true });
+  assert.equal(allowed.match(/href="\/console\/orders"/g)?.length, 2);
+  assert.match(allowed, /789012/);
+  assert.match(allowed, /隔离财务汇总/);
+});
