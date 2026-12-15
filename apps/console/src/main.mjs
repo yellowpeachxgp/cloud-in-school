@@ -444,7 +444,7 @@ export function renderConsoleHtml(ctx = {}) {
   const pricingMicropeach = ctx.pricingMicropeach;
   const pricePeachText = reservationAmount(pricingMicropeach);
   const user = ctx.user || null;
-  if (ctx.financeDenied || (ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
+  if (ctx.financeDenied || (user && ctx.activeNav === "orders" && ctx.canViewFinance === false)) {
     return renderUnauthenticatedLandingHtml({ mode: "console", financeDenied: true });
   }
   if (!user) {
