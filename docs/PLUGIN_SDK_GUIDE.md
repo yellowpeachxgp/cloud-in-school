@@ -99,6 +99,18 @@ QUARANTINED
 
 首次安装视为用户显式同意该版本声明的权限。升级新增的权限不会静默授予；回滚会把授权收缩为「已授权 ∩ 目标版本声明」。显式版本安装、待审权限确认、逐项撤权、回滚、命令 invoke 和 UI descriptor 输出在读取持久化包前都会重新解析当前信任根、重验签名与全部声明产物摘要；持久化数据只是证据，不是信任输入。重启恢复时未过验的 package 会标为 `COMPROMISED`，正在使用该版本的 installation 会标为 `QUARANTINED`：不可 invoke、不产生 UI descriptor、只能卸载清理，并写入 `PLUGIN_PACKAGE_QUARANTINED` / `PLUGIN_INSTALLATION_QUARANTINED` 审计。为控制重复验签成本，运行时使用内存成功验签缓存；缓存键必须包含有效信任根公钥、host API 以及持久化 manifest、artifact payload 和版本元数据的内容摘要，任何篡改都会使缓存键改变并触发重验。若之后字节恢复为同一签名包且重验通过，package 可脱离 quarantine；历史审计不会删除，restart 时已 QUARANTINED 的 installation 仍需卸载清理而不会自动恢复启用。W6-01a 当前实现还包括：按 `(cloud_user_id, school_id)` 隔离安装、逐项 `REVOKE_PERMISSION`、SQL 0011/快照持久化、卸载清理授权与 scoped storage/cache、连续故障自动停用，以及管理端 kill switch。
 
+### 读取本人安装与重新确认
+
+普通登录用户通过 `GET /api/v1/plugins/{pluginId}/installation?school_id=haut` 读取本人的安装。每次只指定一所学校。未指定、空白或重复学校参数返回 400，当前账号在该学校未安装时返回 404。成功响应采用 `PluginDescriptorEnvelope`，带有 `ETag` 和 `Cache-Control: private, no-store`。读取暂停或待确认的记录不会启用扩展。
+
+确认前展示 `active_version`、`pending_version`、`granted_permissions` 和 `pending_permissions`。将本次响应的完整 `ETag`（含双引号）作为 `If-Match`，对同一学校、同一扩展提交 `ENABLE`。有待确认版本的暂停安装首次恢复只会返回复核状态，用户再次确认后才切换版本。收到 412 或 428 时重新读取并请本人确认，不自动重提。存储提交未核实时等待恢复。扩展中心回退时也携带当前标记。
+
+### 版本分区与旧快照
+
+云端 Broker 的偏好和缓存均需生效版本签名清单声明 `storage.scoped`，并具备有效安装授权及对应授权记录。待复核期间仍使用旧版分区。切换后仅访问当前版本的数据，回退保留两版共有且当前已获授权的权限。撤权和暂停停止读写，卸载或删除账号清理对应安装的所有版本。
+
+快照首次恢复时，将旧版无版本记录绑定到该安装当时的生效版本。无法确定安装归属的记录保留原件。新旧键冲突时沿用已分区的值，旧原件不参与查询。恢复宿主旧版本前须核对配套快照，避免丢失升级后的写入。
+
 ## 4.1 发布者信任根与持久化边界
 
 - 云端 Broker 不持有、生成或持久化任何发布者私钥；运行时只验证公钥签名。
@@ -116,7 +128,7 @@ QUARANTINED
 |---|---|
 | `network.request` | 只允许访问 `allowed_origins` 中的 HTTPS origin；路径/方法/purpose 细粒度约束仍待 W6-01a 完整落地 |
 | `account.session` | 通过 Broker 使用特定学校/平台会话作用域；不暴露原始凭据 |
-| `storage.scoped` | 云端 Broker 已有按安装实例隔离的内部 scoped storage；Android 使用每 Profile 文件分区。该权限仍不是通用宿主 API，跨设备同步与容量配额待后续卡片 |
+| `storage.scoped` | 云端 Broker 按安装、版本、命名空间和键隔离内部存储与缓存。Android 使用每 Profile 文件分区。跨设备同步与容量配额待后续卡片 |
 | `notification.send` | 经宿主通知通道发送清理后的通知；实现接入仍不完整 |
 | `location.coarse` | 粗粒度校园位置，用于驿站/楼宇匹配 |
 | `library.booking.read` | 读取图书馆区域、座位快照和当前用户预约 |

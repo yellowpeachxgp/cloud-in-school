@@ -934,3 +934,56 @@ test("J14 偏好与缓存保存失败时恢复旧值，发布后结果未决须�
   assert.equal(recovered.read(false).value, "已发布");
   assert.equal(recovered.read(true).value, "原缓存");
 });
+
+test("J14 扩展中心回退携带所见安装标记，另一端升级后旧页面须先刷新", async t => {
+  const { install, change, center, own, id, url } = pluginCommitScenario(t);
+  assert.equal((await install()).status, 201);
+  const update = await install("1.1.0");
+  assert.equal(update.status, 201);
+  const match = center().match(/data-command="([^"]+)" data-if-match="([^"]+)">回到版本 1\.0\.0/);
+  assert.ok(match);
+  const button = { textContent: "回到版本 1.0.0", dataset: {
+    extension: id, command: match[1].replaceAll("&quot;", '"'), ifMatch: match[2].replaceAll("&quot;", '"')
+  } };
+  const message = {};
+  const panel = { dataset: {}, querySelector: selector => selector === "#extension-result" ? message : {},
+    querySelectorAll: () => [button] };
+  const bind = Function("document", "window", "return (" + bindPluginCenter.toString() + ")")(
+    { getElementById: () => panel }, { confirm: () => true });
+  let response;
+  bind(async (path, options) => {
+    assert.equal(path, url);
+    assert.equal(options.headers["If-Match"], update.headers.etag);
+    const body = JSON.parse(options.body);
+    assert.equal(body.action, "ROLLBACK");
+    assert.equal(body.target_version, "1.0.0");
+    response = await change(body, options.headers);
+    throw Object.assign(new Error(), { status: response.status });
+  });
+  assert.equal((await install("1.2.0")).status, 201);
+  await button.onclick();
+  assert.equal(response.status, 412);
+  assert.match(message.textContent, /重新核对/);
+  assert.equal(own().active_version, "1.2.0");
+  assert.equal(own().previous_version, "1.1.0");
+});
+
+test("J14 混合快照保留已分区记录，旧键在升级后重启也不会重新归属", async t => {
+  const { app, user, id, install, restart, own } = pluginCommitScenario(t);
+  assert.equal((await install("1.0.0", storagePermissions)).status, 201);
+  const active = storageFor(app, user, id).write(false, "已分区偏好");
+  const legacyKey = active.installation_id + ":偏好:座位";
+  const legacy = { ...active, value: "未分区历史记录" };
+  delete legacy.plugin_version;
+  app.store.pluginStorageEntries.set(legacyKey, legacy);
+  assert.equal((await install("1.1.0", [...storagePermissions, "network.request"])).status, 201);
+  const restored = restart();
+  assert.equal(storageFor(restored, user, id).read(false).value, "已分区偏好");
+  assert.equal(restored.store.pluginStorageEntries.get(legacyKey).plugin_version, "1.0.0");
+  assert.equal(own(restored).status, "PENDING_PERMISSION_REVIEW");
+  restored.pluginBroker.confirmPendingPluginPermissions(user.id, id, { schoolId: "haut" });
+  const next = restart(restored);
+  assert.equal(own(next).active_version, "1.1.0");
+  assert.equal(storageFor(next, user, id).read(false), null);
+  assert.equal(next.store.pluginStorageEntries.get(legacyKey).plugin_version, "1.0.0");
+});

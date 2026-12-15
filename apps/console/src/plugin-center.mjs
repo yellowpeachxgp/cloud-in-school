@@ -59,7 +59,7 @@ export function renderPluginCenter(rows) {
           ${row.pendingIsolation || row.disabled || !labels.has(inst.status) || inst.status === "QUARANTINED" ? "" : [
             inst.status === "ENABLED" ? action(row.id, "暂停我的安装", { ...base, action: "DISABLE" }) :
               inst.target ? action(row.id, enableLabel, { ...base, action: "ENABLE" }, inst.etag) : "",
-            inst.previous ? action(row.id, "回到版本 " + inst.previous, { ...base, action: "ROLLBACK", target_version: inst.previous }) : "",
+            inst.previous ? action(row.id, "回到版本 " + inst.previous, { ...base, action: "ROLLBACK", target_version: inst.previous }, inst.etag) : "",
             ...inst.granted.map(permission => action(row.id, "撤回 " + permission, { ...base, action: "REVOKE_PERMISSION", permission }))
           ].join(" ")}
         </section>`;
