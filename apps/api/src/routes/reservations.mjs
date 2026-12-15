@@ -19,14 +19,21 @@ export function createReservationsRoutes(ctx) {
   const PRICE_QUOTE_TTL_MS = 10 * 60 * 1000;
 
   return [
-  route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth, headers }) => {
+  route("GET", "/api/v1/reservation-plans", "listReservationPlans", "bearer", async ({ auth, headers, nowMs }) => {
     const plans = store.recordsForUser("reservationPlans", auth.cloudUserId);
     const result = { status: 200, code: "RESERVATION_PLANS_LISTED", data: { plans } };
     // 原键只定位本人已经提交的回执，不消费报价、不创建或重放任务。
     const key = headers?.["idempotency-key"] || headers?.["Idempotency-Key"];
     if (typeof key === "string" && /^web-plan-q_[a-zA-Z0-9_-]{1,64}$/.test(key)) {
       store.assertStorageWritable?.();
-      const receipt = store.idempotencyRecords.get(`createReservationPlan|${auth.cloudUserId}|${key}`)?.data;
+      const cached = store.idempotencyRecords.get(`createReservationPlan|${auth.cloudUserId}|${key}`);
+      const receipt = cached?.data;
+      const quoteId = key.slice("web-plan-".length);
+      const unused = store.priceQuotes.get(quoteId);
+      if (!cached && unused?.quote_id === quoteId && unused.cloud_user_id === auth.cloudUserId &&
+          Date.parse(unused.expires_at) <= nowMs && !plans.some(p => p.accepted_quote_id === quoteId)) {
+        result.meta = { expired_unused_quote_id: quoteId };
+      }
       const plan = receipt && plans.find(p => p.id === receipt.plan_id);
       const job = receipt && store.reservationJobs.get(receipt.job_id);
       if (plan && job && plan.cloud_user_id === auth.cloudUserId && job.cloud_user_id === auth.cloudUserId &&

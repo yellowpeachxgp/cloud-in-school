@@ -869,3 +869,25 @@ test("C03 等待开放窗口时收到停止请求，迟到的规则不得触发�
   assert.equal(w.calls.some(r => r.url.endsWith("/execute-now")), false);
   assert.match(w.feedback(), /已停止委托，预约未发出/);
 });
+
+test("建单未送达，原报价确实过期且未消费才允许重新选择，核实不重发", async t => {
+  let clock = nowMs;
+  const { app, context, inject } = await reservationFixture(t, () => clock);
+  const storage = receiptStorage();
+  const first = workbench({ storage, context, inject: request => {
+    if (request.url === plansUrl && request.method === "POST") throw new Error("送达前离线");
+    return inject(request);
+  } });
+  first.select("2026-12-15", "11:23:17");
+  await first.click();
+  assert.equal(storage.entries.size, 1);
+  const check = workbench({ storage, context, inject });
+  await settle();
+  assert.equal(storage.entries.size, 1);
+  clock += 601000;
+  await check.click("btn-check-plan");
+  assert.match(check.feedback(), /过期且未使用/);
+  assert.equal(storage.entries.size, 0);
+  assert.ok(check.calls.every(call => call.method === "GET"));
+  assert.equal(app.store.reservationPlans.size, 0);
+});

@@ -3133,6 +3133,15 @@ export function renderConsoleHtml(ctx = {}) {
             });
             var receipt = result.meta?.reservation_receipt;
             var plans = result.data?.plans;
+            var unused = result.meta?.expired_unused_quote_id;
+            if (!receipt && typeof unused === "string" && "web-plan-" + unused === key &&
+                Array.isArray(plans) && !plans.some(function (p) { return p.accepted_quote_id === unused; }) &&
+                revision === bindingRevision && document.getElementById("plan-quote") === displayedQuote &&
+                clearPlanKey(key)) {
+              checkPlanButton.hidden = true;
+              planMessage("已核实上次报价过期且未使用。请刷新页面，重新选择并确认报价。", false, true);
+              return;
+            }
             var plan = Array.isArray(plans) && plans.find(function (p) { return p.id === receipt?.plan_id; });
             if (!receipt?.job_id || !receipt.plan_id || !plan || plan.cloud_user_id !== displayedQuote.dataset.userId ||
                 plan.school_binding_id !== btnRevokeBinding?.getAttribute("data-binding-id") ||
