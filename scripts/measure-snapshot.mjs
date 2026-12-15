@@ -32,8 +32,11 @@ try {
       maxDelay = Math.max(maxDelay, Math.ceil((await wake) - start - 1));
     }
     const result = rehearseRestore(file, root);
-    const reopened = new CloudDatabaseStore({ snapshotPath: file, requireDurableSnapshot: true });
-    if (reopened.notifications.get("fixture-0")?.body !== "更新31") throw new Error("末次提交未恢复");
+    // 演练对两次重开后的全部通知逐字段核对。再确认被比较的数据确实包含末次写入。
+    if (result.counts.notifications !== count ||
+        new Map(JSON.parse(fs.readFileSync(file)).notifications).get("fixture-0")?.body !== "更新31") {
+      throw new Error("末次提交未恢复");
+    }
     writes.sort((a, b) => a - b);
     const p95 = writes[Math.ceil(writes.length * 0.95) - 1];
     const passed = maxDelay < interval && result.elapsedMs <= recoveryBudget;

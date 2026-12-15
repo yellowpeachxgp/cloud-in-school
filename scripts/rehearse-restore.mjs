@@ -8,7 +8,33 @@ import { CloudDatabaseStore } from "../packages/db/src/index.mjs";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const domains = ["users", "schoolBindings", "reservationPlans", "reservationJobs", "scheduleEvents",
   "reservationOrders", "financeOperations", "refundRequests", "syncDevices", "syncBlobs",
-  "reservationAttempts", "consents", "encryptedCredentials", "idempotencyRecords"];
+  "reservationAttempts", "consents", "encryptedCredentials", "idempotencyRecords", "notifications", "schoolReservations",
+  "contentPackSubmissions", "contentPackVersions"];
+
+// 演练只允许下面的显式严格提交。构造过程即使抛错，也不能遗留能重新创建目录的回调。
+class RehearsalStore extends CloudDatabaseStore {
+  saveSnapshot() { this.pendingRecoveryChanges = true; }
+  _scheduleSyncCiphertextSweepRetry() {
+    this.sweepFailed = true;
+    return 0;
+  }
+}
+
+function verifyReferences(store) {
+  if (store.sweepFailed) throw new Error("清扫副本失败");
+  for (const row of store.syncBlobs.values()) {
+    if (row.change_kind === "UPSERT") store.readSyncCiphertextVerified(row.ciphertext_sha256, row.ciphertext_size_bytes);
+  }
+  for (const row of store.contentPackSubmissions.values()) {
+    if (row.artifact_retain !== false && row.artifact_sha256) {
+      store.readContentPackArtifactVerified(row.artifact_sha256, row.artifact_size_bytes);
+    }
+  }
+  for (const row of store.contentPackVersions.values()) {
+    store.readContentPackArtifactVerified(row.artifact_sha256, row.artifact_size_bytes);
+  }
+}
+
 function readFile(file) {
   if (!fs.lstatSync(file).isFile()) throw new Error("拒绝非常规文件");
   const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
@@ -43,6 +69,7 @@ export function rehearseRestore(source, scratch) {
           const output = path.join(target + suffix, shard);
           fs.mkdirSync(output, { recursive: true, mode: 0o700 });
           fs.writeFileSync(path.join(output, file), data, { flag: "wx", mode: 0o600 });
+          if (digest(readFile(path.join(output, file))) + ".bin" !== file) throw new Error("副本侧车摘要不一致");
           files++;
         }
       }
@@ -51,7 +78,7 @@ export function rehearseRestore(source, scratch) {
     if (!readFile(source).equals(bytes) || !readFile(target).equals(bytes)) throw new Error("复制期间快照发生变化");
     const counts = {};
     for (let pass = 0; pass < 2; pass++) {
-      const store = new CloudDatabaseStore({ snapshotPath: target, requireDurableSnapshot: true, adminSsoSubjects: [] });
+      const store = new RehearsalStore({ snapshotPath: target, requireDurableSnapshot: true, adminSsoSubjects: [] });
       for (const key of domains) {
         const rows = raw[key];
         if (!Array.isArray(rows) || rows.length !== store[key].size || rows.some(([id]) => !store[key].has(id))) {
@@ -59,7 +86,9 @@ export function rehearseRestore(source, scratch) {
         }
         counts[key] = rows.length;
       }
+      verifyReferences(store);
       store.flushSnapshotStrictSync();
+      verifyReferences(store);
       const restored = JSON.parse(readFile(target));
       for (const key of domains) {
         if (!isDeepStrictEqual(new Map(raw[key]), new Map(restored[key]))) {

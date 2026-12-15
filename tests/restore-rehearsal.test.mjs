@@ -49,3 +49,41 @@ test("刷盘故障及记录数不变的内容漂移不能签收", t => {
   assert.deepEqual(fs.readFileSync(source), before);
   assert.deepEqual(fs.readdirSync(root), ["snapshot.json"]);
 });
+
+test("演练中断后跨越保存和清扫周期仍无遗留文件", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cis-recovery-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "snapshot.json");
+  const store = new CloudDatabaseStore({ snapshotPath: source, requireDurableSnapshot: true });
+  store.flushSnapshotStrictSync();
+  const original = CloudDatabaseStore.prototype.migrateAndRecoverState;
+  t.mock.method(CloudDatabaseStore.prototype, "migrateAndRecoverState", function () {
+    original.call(this);
+    this.saveSnapshot();
+    this._scheduleSyncCiphertextSweepRetry();
+    throw new Error("模拟恢复中断");
+  });
+  assert.throws(() => rehearseRestore(source, root), /模拟恢复中断/);
+  await new Promise(resolve => setTimeout(resolve, 650));
+  assert.deepEqual(fs.readdirSync(root), ["snapshot.json"]);
+});
+
+for (const suffix of [".ciphertext", ".content-artifacts"]) {
+  test("拒绝相同长度的副本损坏 " + suffix, async t => {
+    const { createHash } = await import("node:crypto");
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "cis-recovery-test-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const source = path.join(root, "snapshot.json");
+    new CloudDatabaseStore({ snapshotPath: source, requireDurableSnapshot: true }).flushSnapshotStrictSync();
+    const data = Buffer.from([1, 2, 3]);
+    const hash = createHash("sha256").update(data).digest("hex");
+    const shard = path.join(source + suffix, hash.slice(0, 2));
+    fs.mkdirSync(shard, { recursive: true });
+    fs.writeFileSync(path.join(shard, hash + ".bin"), data);
+    const write = fs.writeFileSync;
+    t.mock.method(fs, "writeFileSync", (dest, body, ...args) =>
+      write(dest, String(dest).endsWith(".bin") ? Buffer.from([1, 2, 4]) : body, ...args));
+    assert.throws(() => rehearseRestore(source, root), /副本侧车摘要/);
+    assert.deepEqual(fs.readFileSync(path.join(shard, hash + ".bin")), data);
+  });
+}
