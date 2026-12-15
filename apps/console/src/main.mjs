@@ -1002,7 +1002,7 @@ export function renderConsoleHtml(ctx = {}) {
             statement?.invalidMonth ? "" : allOrders.length === 0
               ? xpeachEmptyState({
                   icon: "🍑",
-                  title: "暂无符合条件的消费账单"
+                  title: statement?.month || statement?.keyword || statement?.differences ? "暂无符合条件的消费账单" : "暂无全站 🍑 消费账单记录"
                 })
               : allOrders
                   .map((o) =>
