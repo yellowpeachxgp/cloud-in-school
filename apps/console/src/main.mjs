@@ -372,11 +372,11 @@ function renderReservationJob(job, plan, order) {
   }
   if (status.queued) {
     if (date && plan.enabled !== false) {
-      actions.push(`<button type="button" class="xp-pill xp-pill--active xp-pill--compact" data-execute-now-job="${jobId}" data-booking-date="${date}">立即抢座</button>`);
+      actions.push(`<button type="button" class="xp-pill xp-pill--active xp-pill--compact" data-execute-now-job="${jobId}" data-plan-id="${planId}" data-booking-date="${date}">立即抢座</button>`);
     }
     actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-cancel-job="${jobId}" data-plan-id="${planId}">停止委托</button>`);
   } else if (planId && plan.enabled === true) {
-    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-stop-plan="${planId}">停止后续连抢</button>`);
+    actions.push(`<button type="button" class="xp-pill xp-pill--compact" data-stop-plan="${planId}" data-stop-job="${jobId}" data-plan-id="${planId}">停止后续连抢</button>`);
   }
 
   return `<article class="xp-row-card" data-job-row="${jobId}">
@@ -386,7 +386,7 @@ function renderReservationJob(job, plan, order) {
         <div class="xp-badge-flow">
           <span class="xp-row-card-title">${escapeHtml(area)}</span>
           <code class="xp-code-pill">${escapeHtml(seat || "座位待核实")}</code>
-          ${xpeachBadge(status.school, status.confirmed && !status.manual ? "success" : status.queued ? "primary" : "warning")}
+          <span id="school-state-${jobId}">${xpeachBadge(status.school, status.confirmed && !status.manual ? "success" : status.queued ? "primary" : "warning")}</span>
           ${xpeachBadge("账单 · " + status.bill, "peach")}
         </div>
         <div class="xp-row-card-meta">
@@ -396,7 +396,7 @@ function renderReservationJob(job, plan, order) {
           <span>用座时段 ${escapeHtml(plan.slot_window || "待核实")}</span>
           ${job.external_booking_id ? `<span>学校预约号 <code>${escapeHtml(job.external_booking_id)}</code></span>` : ""}
           ${order?.id ? `<span>账单号 <code>${escapeHtml(String(order.id).slice(0, 12))}</code></span>` : ""}
-          <span>续期 · ${escapeHtml(status.renewal)}</span>
+          <span id="renewal-${jobId}" data-renewal-plan="${planId}">续期 · ${escapeHtml(status.renewal)}</span>
           ${plan.repeat_days > 1 ? `<span>共 ${escapeHtml(plan.repeat_days)} 天，剩余 ${escapeHtml(plan.remaining_days ?? "待核实")}</span>` : ""}
         </div>
       </div>
@@ -3232,55 +3232,90 @@ export function renderConsoleHtml(ctx = {}) {
           });
         });
 
-        document.querySelectorAll("[data-cancel-job]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var jobId = btn.getAttribute("data-cancel-job");
-            var planId = btn.getAttribute("data-plan-id");
-            btn.disabled = true;
-            var req = planId
-              ? apiFetch("/api/v1/reservation-plans/" + encodeURIComponent(planId), { method: "DELETE" })
-              : apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel", {
-                  method: "POST",
-                  body: JSON.stringify({})
-                });
-            req
-              .then(function (res) {
-                var blocking = res && res.data && res.data.blocking_jobs;
-                if (Array.isArray(blocking) && blocking.length > 0) {
-                  showToast("已停止后续续期，但当前任务已在执行或结果待核对，请刷新核实座位状态", true);
-                } else {
-                  showToast("已停止云端抢座委托，请查看对应账单核实结算状态");
-                }
-                setTimeout(function () { window.location.reload(); }, 650);
-              })
-              .catch(function (err) {
-                btn.disabled = false;
-                showToast(err.message, true);
-                if (err.details && Array.isArray(err.details.blocking_jobs) && err.details.blocking_jobs.length > 0) {
-                  setTimeout(function () { window.location.reload(); }, 900);
-                }
-              });
+        // 计划下的多个任务可能同时展示操作入口。一次停止发出后，本页只允许回读。
+        function freezePlanActions(planId, jobId) {
+          document.querySelectorAll("[data-plan-id]").forEach(function (action) {
+            if (planId ? action.getAttribute("data-plan-id") === planId :
+                action.getAttribute("data-execute-now-job") === jobId) action.disabled = true;
           });
-        });
+        }
 
-        document.querySelectorAll("[data-stop-plan]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var planId = btn.getAttribute("data-stop-plan");
-            if (!planId) return;
-            btn.disabled = true;
-            apiFetch("/api/v1/reservation-plans/" + encodeURIComponent(planId), {
-              method: "DELETE"
-            })
-              .then(function () {
-                showToast("已停止后续连续抢座委托（不影响今日已确认座位）");
-                setTimeout(function () { window.location.reload(); }, 500);
-              })
-              .catch(function (err) {
-                btn.disabled = false;
-                showToast(err.message, true);
-              });
+        async function readStoppedJob(jobId, planId) {
+          try {
+            var current = (await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId),
+              { method: "GET", cache: "no-store" })).data;
+            if (!current || current.id !== jobId || (current.plan_id || "") !== (planId || "") ||
+                (current.cloud_user_id && current.cloud_user_id !== displayedQuote.dataset.userId)) return null;
+            return current;
+          } catch {
+            return null;
+          }
+        }
+
+        function stopRecorded(job, planId) {
+          return job && (!planId || (job.parent_plan_enabled === false &&
+            ["STOP_REQUESTED", "REVOKED"].includes(job.parent_plan_user_intent_state))) &&
+            ["STOP_REQUESTED", "REVOKED"].includes(job.user_intent_state);
+        }
+
+        function updateStopRows(jobId, planId, school, stopped) {
+          var row = document.getElementById("school-state-" + jobId);
+          if (row) row.textContent = school;
+          if (!planId) return;
+          document.querySelectorAll("[data-renewal-plan]").forEach(function (line) {
+            if (line.getAttribute("data-renewal-plan") === planId) {
+              line.textContent = stopped ? "续期 · 后续续期已停止" : "续期 · 停止结果待核实";
+            }
           });
-        });
+        }
+
+        function bindStop(btn) {
+          var jobId = btn.getAttribute("data-cancel-job") || btn.getAttribute("data-stop-job");
+          var planId = btn.getAttribute("data-plan-id");
+          var sent = false;
+          var blocked = [];
+          if (!jobId) return;
+          btn.addEventListener("click", async function () {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.textContent = "正在核实停止结果…";
+            if (!sent) {
+              sent = true;
+              freezePlanActions(planId, jobId);
+              try {
+                var response = planId
+                  ? await apiFetch("/api/v1/reservation-plans/" + encodeURIComponent(planId), { method: "DELETE" })
+                  : await apiFetch("/api/v1/reservation-jobs/" + encodeURIComponent(jobId) + "/cancel",
+                      { method: "POST", body: JSON.stringify({}) });
+                blocked = response?.data?.blocking_jobs || [];
+              } catch (err) {
+                // 超时可能发生在写入之后，冲突也可能只表示已有任务发出。
+                blocked = err.details?.blocking_jobs || [];
+              }
+            }
+            var job = await readStoppedJob(jobId, planId);
+            var stopped = stopRecorded(job, planId);
+            var status = job && reservationStatus(job, {}, null);
+            var unsent = stopped && ["CANCELLED", "REVOKED"].includes(job.state) &&
+              job.external_execution_state === "NOT_DISPATCHED";
+            var processing = job && (job.state === "EXECUTING" || job.external_execution_state === "DISPATCH_INTENT");
+            var school = unsent ? "已停止委托，预约未发出" : processing ? "预约处理中，学校结果待核实" :
+              status && !status.queued && (stopped || status.confirmed || status.cancelUnknown) ? status.school : "停止结果待核实";
+            var otherBlocked = Array.isArray(blocked) && blocked.some(function (item) { return item?.id !== jobId; });
+            var pending = !stopped || processing || status.cancelUnknown ||
+              (!unsent && !status.confirmed && job.state !== "SCHOOL_CANCELLED" &&
+                !["FAILED", "SKIPPED_AUTH", "SKIPPED_FINANCE", "EXPIRED"].includes(job.state));
+            updateStopRows(jobId, planId, school, stopped);
+            btn.textContent = pending ? "只读核实停止结果" : "已停止委托";
+            btn.disabled = !pending;
+            var renewal = !stopped ? "请勿重复提交。" : planId ? "后续续期已停止。" : "";
+            if (!stopped && school !== "停止结果待核实") renewal = "停止结果待核实。" + renewal;
+            planMessage(renewal + school + "。" + (otherBlocked ? "同计划另有已发出或已确认的任务，请逐条核实。" : "") +
+              "停止委托不会退座，结算请查看对应账单。", pending || otherBlocked, true);
+          });
+        }
+        document.querySelectorAll("[data-cancel-job]").forEach(bindStop);
+        document.querySelectorAll("[data-stop-plan]").forEach(bindStop);
 
         function bindSeatCancellation(btn, readOnly) {
           var jobId = btn.getAttribute(readOnly ? "data-verify-seat-job" : "data-cancel-seat-job");

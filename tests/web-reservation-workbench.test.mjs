@@ -65,15 +65,17 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
   }
   const window = { location: { search: "" } };
   const actions = [];
-  for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:cancel-seat|verify-seat|execute-now)-job="[^"]+"[^>]*)>/g)) {
+  const stops = [];
+  for (const [, attrs] of html.matchAll(/<button\b([^>]*\bdata-(?:(?:cancel-seat|verify-seat|execute-now|cancel)-job|stop-plan)="[^"]+"[^>]*)>/g)) {
     const attributes = Object.fromEntries([...attrs.matchAll(/(data-[\w-]+)="([^"]*)"/g)].map(([, key, value]) => [key, value]));
-    actions.push({ events: {}, dataset: {}, disabled: false, getAttribute: key => attributes[key] ?? null,
+    const group = attributes["data-cancel-job"] || attributes["data-stop-plan"] ? stops : actions;
+    group.push({ events: {}, dataset: {}, disabled: false, getAttribute: key => attributes[key] ?? null,
       setAttribute(key, value) { attributes[key] = value; }, removeAttribute(key) { delete attributes[key]; },
       addEventListener(type, fn) { this.events[type] = fn; } });
   }
   const document = { getElementById: get, documentElement: { getAttribute() { return ""; } },
     querySelectorAll(selector) {
-      return actions.filter(node => node.getAttribute(selector.slice(1, -1)) !== null);
+      return [...actions, ...stops].filter(node => node.getAttribute(selector.slice(1, -1)) !== null);
     } };
   const script = html.slice(html.lastIndexOf("<script>") + "<script>".length, html.lastIndexOf("</script>"));
   vm.runInNewContext(script, { document, window, fetch, setTimeout() {}, Date: class extends Date { static now() { return now; } } });
@@ -82,7 +84,7 @@ function workbench({ context = common, now = nowMs, intercept, inject } = {}) {
     get("plan-date").value = date;
     get("plan-time").value = time;
   }
-  return { html, get, click, select, calls, actions, feedback: () => get("plan-feedback").textContent };
+  return { html, get, click, select, calls, actions, stops, feedback: () => get("plan-feedback").textContent };
 }
 
 test("C01 C02 C09 网页按非默认报价和恰足余额只建一单，重放复用回执，学校确认后仅一笔应付", async t => {
@@ -574,4 +576,63 @@ test("C01 同页重新绑定期间即使查询仍返回旧快照，原报价也�
   assert.match(w.feedback(), /绑定已变化.*重新选择/);
   assert.equal(w.get("plan-seat-1").value, "");
   assert.deepEqual(w.calls.filter(r => r.method === "POST").map(r => r.url), ["/api/v1/school-bindings/bind-live"]);
+});
+
+test("C03 两个停止入口均按原任务回读，阻塞、超时和空回执不能证明未发出", async () => {
+  for (const mode of ["等待", "连续", "独立"]) {
+    const planId = mode === "独立" ? "" : "plan";
+    const job = { id: "stop", plan_id: planId, state: mode === "连续" ? "CONFIRMED" : "ARMED",
+      booking_local_date: "2026-12-15" };
+    const context = { ...common, userJobs: [job], userPlans: planId ? [{ id: planId, enabled: true }] : [] };
+    let current;
+    const w = workbench({ context, intercept({ method, url }) {
+      if (method !== "GET") {
+        if (mode === "等待") throw new Error("写入后断网");
+        return Response.json({ data: mode === "独立" ? null : { blocking_jobs: [{ id: "sibling" }] } });
+      }
+      if (url !== "/api/v1/reservation-jobs/stop") return;
+      if (!current) throw new Error("读取失败");
+      return Response.json({ data: current });
+    } });
+    const [button] = w.stops;
+    await Promise.all([button.events.click(), button.events.click()]);
+    assert.match(w.feedback(), /停止结果待核实/);
+    assert.doesNotMatch(w.feedback(), /续期已停止|已停止委托|未扣费/);
+    assert.equal(button.textContent, "只读核实停止结果");
+    assert.ok(w.actions.filter(a => a.getAttribute("data-execute-now-job")).every(a => a.disabled));
+    const stopped = { ...job, user_intent_state: "STOP_REQUESTED", parent_plan_enabled: false,
+      parent_plan_user_intent_state: "STOP_REQUESTED", state: "CANCELLED", external_execution_state: "NOT_DISPATCHED" };
+    for (current of [{ ...stopped, id: "other" }, { ...stopped, plan_id: "other" }, job]) {
+      await button.events.click();
+      assert.match(w.feedback(), /停止结果待核实/);
+      assert.doesNotMatch(w.feedback(), /未发出|续期已停止/);
+    }
+    current = { ...stopped, state: "EXECUTING", external_execution_state: "DISPATCH_INTENT" };
+    await button.events.click();
+    assert.match(w.feedback(), /处理中，学校结果待核实/);
+    current = { ...stopped, state: "RESULT_UNKNOWN", external_execution_state: "RESULT_UNKNOWN" };
+    await button.events.click();
+    assert.match(w.feedback(), /学校结果待核实/);
+    current = mode === "连续" ? { ...stopped, state: "CONFIRMED", external_execution_state: "SCHOOL_CONFIRMED" } : stopped;
+    await button.events.click();
+    assert.match(w.feedback(), mode === "连续" ? /后续续期已停止.*学校已确认预约.*另有已发出/ : /已停止委托，预约未发出/);
+    assert.doesNotMatch(w.feedback(), /学校已退座|未扣费/);
+    assert.equal(button.disabled, true);
+    assert.deepEqual(w.calls.filter(r => r.method !== "GET").map(r => [r.method, r.url]),
+      planId ? [["DELETE", plansUrl + "/plan"]] : [["POST", "/api/v1/reservation-jobs/stop/cancel"]]);
+  }
+});
+
+test("C03 同计划不同任务共用停止保护，其他计划仍可操作", async () => {
+  const jobs = ["a", "b", "c"].map(id => ({ id, plan_id: id === "c" ? "other" : "group", state: "ARMED" }));
+  const w = workbench({ context: { ...common, userJobs: jobs }, intercept({ method, url }) {
+    if (method === "DELETE") return Response.json({ data: {} });
+    if (url.endsWith("/a")) return Response.json({ data: { ...jobs[0], parent_plan_enabled: true } });
+  } });
+  const stop = id => w.stops.find(btn => btn.getAttribute("data-cancel-job") === id);
+  await Promise.all([stop("a").events.click(), stop("b").events.click()]);
+  assert.equal(w.calls.filter(r => r.method === "DELETE").length, 1);
+  assert.equal(stop("a").textContent, "只读核实停止结果");
+  assert.equal(stop("b").disabled, true);
+  assert.equal(stop("c").disabled, false);
 });
