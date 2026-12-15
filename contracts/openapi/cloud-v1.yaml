@@ -4347,6 +4347,11 @@ paths:
       responses:
         '201':
           description: Plugin verified and installed
+          headers:
+            ETag:
+              description: 当前个人安装的版本及授权状态标识。全站停用或移除后无个人安装时不返回。
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -4357,6 +4362,59 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 安装状态尚未确认持久化，需重新读取核实，勿以当前内存状态判断成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/v1/plugins/{pluginId}/installation:
+    get:
+      operationId: getMyPluginInstallation
+      tags: [plugins]
+      security:
+        - bearerAuth: []
+      summary: 读取本人在所选学校的扩展安装版本及待确认权限
+      parameters:
+        - name: pluginId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: school_id
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: 只读取当前安装，确认前须再次向本人展示权限差异。
+          headers:
+            ETag:
+              description: 与本次响应一致的安装标识，供本人确认时通过 If-Match 提交。
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                type: string
+                example: private, no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PluginDescriptorEnvelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: 保存结果尚未核实，请稍后再读取。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/plugins/{pluginId}/lifecycle:
     post:
       operationId: transitionPluginLifecycle
@@ -4365,6 +4423,12 @@ paths:
         - bearerAuth: []
       summary: Enable, disable, revoke a permission, roll back, uninstall, or admin-disable an installed plugin
       parameters:
+        - name: If-Match
+          in: header
+          required: false
+          description: ENABLE 必须提交最新安装响应的 ETag。确认前展示对应版本及权限；其他个人操作提供时同样核对，禁止跨账号或跨学校复用。
+          schema:
+            type: string
         - name: pluginId
           in: path
           required: true
@@ -4379,6 +4443,11 @@ paths:
       responses:
         '200':
           description: Plugin lifecycle transitioned
+          headers:
+            ETag:
+              description: 当前个人安装的版本及授权状态标识。全站停用或移除后无个人安装时不返回。
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -4389,6 +4458,24 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '412':
+          description: 安装记录已变化，重新读取后请本人复核版本和权限。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '428':
+          description: 恢复或确认权限缺少 If-Match，禁止直接重试。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '503':
+          description: 安装状态尚未确认持久化，需重新读取核实，勿以当前内存状态判断成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/plugins/{pluginId}/commands/{commandId}/invoke:
     post:
       operationId: invokePluginCommand
@@ -11257,8 +11344,17 @@ components:
     PluginInstallRequest:
       type: object
       additionalProperties: false
-      required: [manifest]
+      description: 上传签名清单登记并安装，或选择已核验目录中的扩展。两种方式均须重新核验签名与产物。附带的编号和版本必须与清单一致。
+      anyOf:
+        - required: [manifest]
+        - required: [plugin_id]
       properties:
+        plugin_id:
+          type: string
+          minLength: 1
+          description: 已登记的扩展编号。未上传清单时必填，未指定版本时采用目录中的最新版本。
+        version:
+          $ref: '#/components/schemas/PluginVersion'
         manifest:
           type: object
           description: 签名后的 snake_case dis-extension/v2 清单遵循 contracts/schemas/plugin-extension-v2.schema.json；安装使用 manifest.signature.value_base64 验签。

@@ -271,6 +271,11 @@ endpoints:
     operationId: installSignedPlugin
     auth: bearer
     owner: plugins
+  - method: GET
+    path: /api/v1/plugins/{pluginId}/installation
+    operationId: getMyPluginInstallation
+    auth: bearer
+    owner: plugins
   - method: POST
     path: /api/v1/plugins/{pluginId}/lifecycle
     operationId: transitionPluginLifecycle
