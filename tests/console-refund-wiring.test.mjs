@@ -31,3 +31,17 @@ test('后台按钮实际生成的申请路由能由真实 handler 受理，且�
   assert.equal(order.payment_state, 'PAID');
   assert.equal(moneyWrites, 0);
 });
+
+test("后台账单按微桃展示原价，分别标明待扣、欠费、暂停和零费用", () => {
+  for (const [payment_state, micro, amount, label] of [
+    ["DEBIT_PENDING", 1, "0.0001", "待扣费"], ["PAYMENT_DUE", 15001, "1.5001", "欠费待补扣"],
+    ["HELD_PENDING_REVIEW", 10000, "1", "暂停结算，待核实"], ["NOT_REQUIRED", 0, "0", "无需扣费"],
+    ["PAID", null, "待核实", "已扣费"]
+  ]) {
+    const html = renderConsoleHtml({ user: { id: "test-admin", role: "admin" }, activeNav: "orders",
+      pricingMicropeach: 30000, allOrders: [{ id: "bill", price_micropeach: micro, payment_state }] });
+    const row = html.split('data-order-row="bill"')[1].split("</article>")[0];
+    assert.ok(row.includes("🍑 " + amount + "<"), payment_state);
+    assert.ok(row.includes(label), payment_state);
+  }
+});

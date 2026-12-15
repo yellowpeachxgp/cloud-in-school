@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { ContractError } from "../../contracts/src/index.mjs";
+import { ContractError, formatPeachFromMicropeach } from "../../contracts/src/index.mjs";
 import {
   assertSchoolWriteWindowOpen,
   getShanghaiLocalParts,
@@ -1507,19 +1507,21 @@ export class TripleScheduleEngine {
             ? plan.accepted_price_micropeach
             : this.store.pricingMicropeach;
           if (wallet.micropeach_balance < requiredMicro) {
+            const acceptedPrice = formatPeachFromMicropeach(requiredMicro, 4).replace(/\.?0+$/, "");
+            const insufficient = `当前账户余额不足，本计划每次确认预约需 ${acceptedPrice} 🍑，本次已跳过（未扣费）`;
             event.status = "PRECHECK_NEEDS_USER";
             event.diagnostic_code = "WALLET_INSUFFICIENT";
             event.actual_at = new Date(nowMs).toISOString();
             this.casJobState(jobId, job.state_version, "SKIPPED_FINANCE", {
               last_error_code: "WALLET_INSUFFICIENT",
-              last_diagnostic_message: "当前 XPeach 账户余额不足 1 🍑，本次云端抢座已跳过（未扣费）"
+              last_diagnostic_message: insufficient
             });
             this._disarmRemainingScheduleEvents(jobId, "SKIPPED_TERMINAL", nowMs);
             this.store.addNotification?.({
               cloudUserId: job.cloud_user_id,
               category: "RESERVATION_SKIPPED_FINANCE",
               title: "云端抢座因余额不足已暂停",
-              body: `您预约 ${job.booking_local_date} 的图书馆抢座任务在预检时检测到余额不足 1 🍑，已安全跳过（未扣费）。请前往 XPeach 充值后重新开启委托。`
+              body: `您预约 ${job.booking_local_date} 的图书馆抢座任务未通过预检。${insufficient}。请前往 XPeach 充值后重新开启委托。`
             });
             return { job, event };
           }

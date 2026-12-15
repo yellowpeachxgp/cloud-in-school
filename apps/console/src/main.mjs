@@ -1,7 +1,6 @@
 import http from "node:http";
 import {
-  MICROPEACH_PER_PEACH,
-  formatPeachFromMicropeach
+  MICROPEACH_PER_PEACH
 } from "../../../packages/contracts/src/index.mjs";
 import {
   cleanDisplayText,
@@ -13,6 +12,8 @@ import {
   xpeachClubCard,
   xpeachChannelCard,
   xpeachCompetitionCard,
+  reservationAmount,
+  orderPriceMicropeach,
   xpeachOrderRowCard,
   xpeachSchoolControlCard,
   xpeachAuditRowCard
@@ -266,11 +267,6 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
 }
 
 // 服务端首屏和浏览器执行回执共用同一套展示规则，避免刷新前后口径不同。
-function reservationAmount(micro) {
-  if (!Number.isSafeInteger(micro) || micro < 0) return "待核实";
-  return (micro / MICROPEACH_PER_PEACH).toFixed(4).replace(/\.?0+$/, "");
-}
-
 function reservationTime(iso) {
   const timestamp = Date.parse(iso);
   if (!Number.isFinite(timestamp)) return "暂无回执";
@@ -295,8 +291,7 @@ function reservationBill(order, billingState) {
   // 补扣和退还可单独更新订单。任务上残留的欠费或已付标记不能替代订单回执。
   if (!order?.id) return billingState === "HELD_PENDING_REVIEW" ? "暂停结算，待核实" : "暂无结算回执";
   const payment = order.payment_state;
-  const amount = order.price_micropeach ??
-    (Number.isFinite(order.price_peach) ? Math.round(order.price_peach * MICROPEACH_PER_PEACH) : null);
+  const amount = orderPriceMicropeach(order);
   const price = Number.isSafeInteger(amount) && amount >= 0 ? " " + reservationAmount(amount) + " 🍑" : "";
   if (payment === "DEBIT_PENDING") return "待扣费" + price;
   if (payment === "PAYMENT_DUE") return "欠费待补扣" + price;
@@ -916,7 +911,7 @@ export function renderConsoleHtml(ctx = {}) {
       FAILED: "已失败",
       EXPIRED: "已过期"
     }[req.status] || req.status;
-    const peach = formatPeachFromMicropeach(req.amount_micropeach, 4).replace(/\.?0+$/, "");
+    const peach = reservationAmount(req.amount_micropeach);
     const mine = req.created_by === viewerUserId;
     const parts = [];
     parts.push('<article class="xp-row-card" data-refund-request="' + escapeHtml(req.id) + '">');
@@ -1011,8 +1006,6 @@ export function renderConsoleHtml(ctx = {}) {
                   .map((o) =>
                     xpeachOrderRowCard(o, {
                       isAdmin: true,
-                      pricingMicropeach,
-                      micropeachPerPeach: MICROPEACH_PER_PEACH,
                       pendingRefund: pendingReqOrderIds.has(o.id)
                     })
                   )
@@ -2915,6 +2908,7 @@ export function renderConsoleHtml(ctx = {}) {
 
         var MICROPEACH_PER_PEACH = ${MICROPEACH_PER_PEACH};
         ${reservationAmount.toString()}
+        ${orderPriceMicropeach.toString()}
         ${reservationWallet.toString()}
         ${reservationBill.toString()}
         ${reservationTime.toString()}
@@ -3024,7 +3018,7 @@ export function renderConsoleHtml(ctx = {}) {
             throw new Error(snapshot.text + "，无法核实可用余额，未创建计划。请重新同步余额。");
           }
           if (snapshot.balance < quote.amount_micropeach) {
-            throw new Error("账户余额不足，本次报价 " + (quote.amount_micropeach / ${MICROPEACH_PER_PEACH}) + " 🍑，请先补充余额。");
+            throw new Error("账户余额不足，本次报价 " + reservationAmount(quote.amount_micropeach) + " 🍑，请先补充余额。");
           }
         }
 

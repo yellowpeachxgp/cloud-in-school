@@ -435,7 +435,7 @@ export function createReservationsRoutes(ctx) {
         ) {
           if (preRes.job.state === "SKIPPED_FINANCE") {
             preRes.job.last_error_message =
-              "当前 XPeach 账户余额不足（云端抢座成功需 1 🍑），请先补充余额后再执行";
+              preRes.job.last_diagnostic_message || "账户余额不足，本次已跳过，请核对计划报价与余额";
           } else if (preRes.job.state === "SKIPPED_AUTH") {
             preRes.job.last_error_message = "校园学号登录凭据已失效，请重新验证绑定学号";
           }
