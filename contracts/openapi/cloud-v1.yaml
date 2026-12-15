@@ -6191,7 +6191,7 @@ components:
       name: If-Match
       in: header
       required: false
-      description: 更新已有条目必须提交原目录 ETag，仅兼容新增时省略。
+      description: 指定编号时必须提交原目录 ETag。仅新建且由服务端分配编号时可省略。
       schema:
         type: string
     MomentsPostIdPath:
