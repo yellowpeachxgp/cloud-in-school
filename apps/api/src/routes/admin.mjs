@@ -1,4 +1,5 @@
 import { route } from "./route-table.mjs";
+import { activeBindingCount } from "../operations-view.mjs";
 import { FINANCE_WRITE_ROLES } from "../../../../packages/finance/src/index.mjs";
 import {
   ContractError,
@@ -19,7 +20,7 @@ export function createAdminRoutes(ctx) {
   } = ctx;
 
   return [
-  route("GET", "/api/v1/admin/overview", "getAdminOverview", "bearer_rbac", async ({ auth }) => {
+  route("GET", "/api/v1/admin/overview", "getAdminOverview", "bearer_rbac", async ({ auth, nowMs }) => {
     store.requireRole(auth, [
       "PLATFORM_OWNER",
       "OPERATIONS_ADMIN",
@@ -33,9 +34,7 @@ export function createAdminRoutes(ctx) {
       code: "ADMIN_OVERVIEW_OK",
       data: {
         users_count: store.users.size,
-        active_bindings_count: Array.from(store.schoolBindings.values()).filter(
-          (b) => !b.revoked_at
-        ).length,
+        active_bindings_count: activeBindingCount(store, nowMs),
         jobs_count: store.reservationJobs.size,
         orders_count: store.reservationOrders.size,
         parcels_count: store.parcels.size,

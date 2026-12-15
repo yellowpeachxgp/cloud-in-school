@@ -369,3 +369,195 @@ test("H05 从总览进入未核实任务，核对候选与续期且不显示原�
   delete job._stopPersistencePending;
   assert.equal(all(visiblePage(await admin.read(link.attrs.href, 1)), "article", "data-job-row").length, 0);
 });
+
+test("H05 真实展示状态按学校结果、停止和待核实分组，人工处理优先", async () => {
+  const { app, admin } = consoleFixture();
+  const insert = (id, state, external, intent = "ACTIVE", cancellation = "NOT_REQUESTED") => {
+    const job = { id, cloud_user_id: admin.user.id, school_id: "haut", state, external_execution_state: external,
+      user_intent_state: intent, school_cancellation_state: cancellation };
+    app.store.syncJobDisplayStatus(job);
+    app.store.reservationJobs.set(id, job);
+    return job.display_status;
+  };
+  assert.equal(insert("confirmed", "CONFIRMED", "SCHOOL_CONFIRMED"), "SCHOOL_CONFIRMED");
+  assert.equal(insert("rejected", "FAILED", "SCHOOL_REJECTED"), "SCHOOL_REJECTED");
+  assert.equal(insert("stopped", "CANCELLED", "NOT_DISPATCHED", "STOP_REQUESTED"), "DELEGATION_STOPPED");
+  assert.equal(insert("stopped-booked", "DELEGATION_STOPPED_SCHOOL_CONFIRMED", "SCHOOL_CONFIRMED", "REVOKED"),
+    "DELEGATION_STOPPED_SCHOOL_CONFIRMED");
+  assert.equal(insert("stopped-unknown", "RESULT_UNKNOWN", "RESULT_UNKNOWN", "STOP_REQUESTED"),
+    "DELEGATION_STOPPED_RESULT_UNKNOWN");
+  insert("manual", "DELEGATION_STOPPED_SCHOOL_CONFIRMED", "SCHOOL_CONFIRMED", "STOP_REQUESTED", "MANUAL_ACTION_REQUIRED");
+  insert("queued", "ARMED", "NOT_DISPATCHED");
+  insert("skipped", "SKIPPED_AUTH", "NOT_DISPATCHED");
+  const home = (await admin.open("overview")).main;
+  const link = one(home, "a", "href", "/console/jobs?scope=unresolved");
+  assert.match(link.text, /需要核实的预约 · 2/);
+  const review = visiblePage(await admin.read(link.attrs.href));
+  assert.deepEqual(all(review, "article", "data-job-row").map(node => node.attrs["data-job-id"]).sort(),
+    ["manual", "stopped-unknown"]);
+  assert.match(one(review, "article", "data-job-id", "manual").text, /人工处理.*待核实/);
+  assert.doesNotMatch(review.text, /学校仍有预约|预约已确认|学校已确认预约|执行失败/);
+  const { main } = await interact(app, admin, "jobs");
+  for (const [filter, expected] of [
+    ["ACTIVE", ["queued"]], ["CONFIRMED", ["confirmed"]], ["FAILED", ["rejected"]],
+    ["CANCELLED", ["stopped", "stopped-booked"]], ["REVIEW", ["manual", "stopped-unknown"]], ["SKIPPED", ["skipped"]]
+  ]) {
+    dispatch(one(main, "button", "data-job-state-filter", filter), "click");
+    const visible = all(main, "article", "data-job-row").filter(row => !row.style.display);
+    assert.deepEqual(visible.map(row => row.attrs["data-job-id"]).sort(), expected, filter);
+  }
+  assert.match(one(main, "article", "data-job-id", "stopped-booked").text, /委托已停，学校仍有预约/);
+  assert.match(one(main, "article", "data-job-id", "rejected").text, /学校已拒绝/);
+});
+
+test("H05 退座徽标、详情、同计划记录和总览只认同单一致的学校回执", async () => {
+  const { app, admin } = consoleFixture();
+  const { store } = app;
+  const released = "SCHOOL_CANCELLED";
+  const job = { id: "released", plan_id: "p", cloud_user_id: admin.user.id, school_id: "haut",
+    external_booking_id: "synthetic-number", state: released, external_execution_state: "SCHOOL_CONFIRMED",
+    school_cancellation_state: released, user_intent_state: "STOP_REQUESTED" };
+  store.syncJobDisplayStatus(job);
+  const receipt = { job_id: job.id, school_id: job.school_id, external_booking_id: job.external_booking_id,
+    official_status: released, school_cancellation_state: released, confirmed_official_status: "CONFIRMED",
+    confirmed_booking_evidence: { external_booking_id: job.external_booking_id } };
+  store.reservationPlans.set("p", { id: "p", school_id: job.school_id, cloud_user_id: admin.user.id });
+  store.reservationJobs.set("follow", { id: "follow", plan_id: "p", state: "ARMED", school_id: job.school_id,
+    cloud_user_id: admin.user.id });
+  for (const [jobPatch, receiptPatch] of [
+    [{}, null], [{}, { job_id: "unrelated" }], [{}, { school_id: "another" }], [{}, { cloud_user_id: "other" }],
+    [{}, { external_booking_id: "wrong" }], [{ external_booking_id: "" }, { external_booking_id: "" }],
+    [{}, { confirmed_booking_evidence: { external_booking_id: "wrong" } }],
+    [{}, { confirmed_official_status: "REJECTED" }], [{}, { plan_id: "other" }],
+    [{}, { official_status: "CONFIRMED" }], [{}, { school_cancellation_state: undefined }],
+    [{}, { school_cancellation_state: "CANCEL_RESULT_UNKNOWN" }], [{}, { school_cancellation_state: "MANUAL_ACTION_REQUIRED" }],
+    [{ state: "CONFIRMED" }, {}], [{ display_status: "SCHOOL_CONFIRMED" }, {}],
+    [{ school_cancellation_state: "MANUAL_ACTION_REQUIRED" }, {}], [{ external_execution_state: "RESULT_UNKNOWN" }, {}],
+    [{ _stopPersistencePending: true }, {}], [{ capability: "MOCK_ONLY" }, {}]
+  ]) {
+    store.reservationJobs.set(job.id, { ...job, ...jobPatch });
+    if (receiptPatch) store.schoolReservations.set(job.id, { ...receipt, ...receiptPatch });
+    else store.schoolReservations.delete(job.id);
+    const dashboard = visiblePage(await admin.read("/console", 1));
+    assert.match(one(dashboard, "a", "href", "/console/jobs?scope=unresolved").text, /需要核实的预约 · 1/);
+    const page = visiblePage(await admin.read("/console/jobs", 1));
+    const row = one(page, "article", "data-job-id", job.id);
+    assert.equal(row.attrs["data-job-category"], "REVIEW");
+    assert.match(row.text, /待核实.*学校结果.*待核实/);
+    for (const item of all(page, "article", "data-job-row")) assert.doesNotMatch(item.text, /学校已退座|synthetic-number/);
+  }
+  store.reservationJobs.set(job.id, job);
+  store.schoolReservations.set(job.id, receipt);
+  const { main } = await interact(app, admin, "jobs");
+  const row = one(main, "article", "data-job-id", job.id);
+  assert.match(row.text, /学校已退座.*学校结果 · 学校已退座/);
+  assert.doesNotMatch(row.text, /synthetic-number/);
+  dispatch(one(main, "button", "data-job-state-filter", released), "click");
+  assert.equal(row.style.display, "");
+  assert.equal(one(main, "article", "data-job-id", "follow").style.display, "none");
+  assert.equal(all(visiblePage(await admin.read("/console/jobs?scope=unresolved")), "article", "data-job-row").length, 0);
+});
+
+test("H05 按用户、日期、计划及状态检索时同步过滤事件、数量、时间和诊断", async () => {
+  const { app, admin, login } = consoleFixture();
+  const other = login("另一位读者", "member");
+  for (const [id, owner, plan, status, diagnostic] of [
+    ["early", admin.user.id, "first-plan", "CONFIRMED", "FIRST_CHECK"],
+    ["late", other.user.id, "second-plan", "FAILED", "SECOND_CHECK"]
+  ]) {
+    app.store.reservationPlans.set(plan, { id: plan, timezone_id: id === "early" ? "Asia/Shanghai" : "Asia/Tokyo" });
+    const job = { id, plan_id: plan, cloud_user_id: owner, school_id: id === "early" ? "haut" : "alternate", state: status,
+      fire_at: "2026-12-16T15:20:00Z", updated_at: "2026-12-16T15:25:00Z" };
+    app.store.syncJobDisplayStatus(job);
+    app.store.reservationJobs.set(id, job);
+    for (const kind of id === "early" ? ["PRECHECK", "FIRE"] : ["FINAL_CHECK"]) {
+      app.store.scheduleEvents.set(id + kind, { job_id: id, plan_id: plan, kind, status: "DONE",
+        due_at: "2026-12-16T15:15:00Z", actual_at: "2026-12-16T15:15:07Z", diagnostic_code: diagnostic });
+    }
+  }
+  app.store.scheduleEvents.set("wrong", { job_id: "late", plan_id: "first-plan", diagnostic_code: "FOREIGN" });
+  const { main } = await interact(app, admin, "jobs");
+  assert.doesNotMatch(main.text, /FOREIGN/);
+  function visible(expectedJobs, expectedEvents, diagnostic, time) {
+    const rows = all(main, "article", "data-job-row").filter(row => !row.style.display);
+    const events = all(main, "article", "data-event-row").filter(row => !row.style.display);
+    assert.equal(rows.length, expectedJobs);
+    assert.equal(events.length, expectedEvents);
+    assert.ok(one(main, "h2", "id", "jobs-count").textContent.startsWith("预约任务 (" + expectedJobs + ")"));
+    assert.ok(one(main, "h2", "id", "events-count").textContent.startsWith("调度事件 (" + expectedEvents + ")"));
+    if (!diagnostic) return;
+    for (const node of [...rows, ...events]) {
+      assert.ok(node.text.includes(diagnostic) && node.text.includes(time + ":00") && node.text.includes(time + ":07"));
+      assert.ok(!node.text.includes(diagnostic === "FIRST_CHECK" ? "SECOND_CHECK" : "FIRST_CHECK"));
+    }
+  }
+  for (const query of ["另一位读者", other.user.id, "second-plan", "2026-12-17"]) {
+    search(main, "jobs-search", query);
+    visible(1, 1, "SECOND_CHECK", "2026-12-17 00:15");
+    assert.match(one(main, "article", "data-job-id", "late").text, /更新（Asia\/Tokyo）.*2026-12-17 00:25:00/);
+  }
+  dispatch(one(main, "button", "data-job-state-filter", "CONFIRMED"), "click");
+  visible(0, 0);
+  search(main, "jobs-search", "");
+  visible(1, 2, "FIRST_CHECK", "2026-12-16 23:15");
+  dispatch(one(main, "button", "data-job-state-filter", "ALL"), "click");
+  visible(2, 3);
+});
+
+test("H05 总览按学校当地日期重算并保留下钻条件，统计不可用不能显示为零", async () => {
+  const { app, admin } = consoleFixture();
+  const { store } = app;
+  const plan = { id: "local", timezone_id: "Asia/Tokyo" };
+  store.reservationPlans.set(plan.id, plan);
+  const job = { id: "match", state: "RESULT_UNKNOWN", plan_id: plan.id, cloud_user_id: admin.user.id,
+    school_id: "east", fire_at: "2026-12-16T15:30:00Z" };
+  store.reservationJobs.set(job.id, job);
+  store.reservationJobs.set("other", { ...job, id: "other", school_id: "west" });
+  store.reservationJobs.set("next", { ...job, id: "next", fire_at: "2026-12-17T15:30:00Z" });
+  const url = "/console?school=east&date=2026-12-17";
+  const dashboard = visiblePage(await admin.read(url));
+  const form = one(dashboard, "form", "action", "/console");
+  assert.equal(one(form, "input", "name", "date").attrs.value, "2026-12-17");
+  assert.equal(one(form, "input", "name", "school").attrs.value, "east");
+  assert.match(one(form, "button", "type", "submit").text, /筛选预约/);
+  const link = one(dashboard, "a", "href", "/console/jobs?scope=unresolved&amp;school=east&amp;date=2026-12-17");
+  assert.match(link.text, /需要核实的预约 · 1/);
+  const detailUrl = link.attrs.href.replaceAll("&amp;", "&");
+  const list = visiblePage(await admin.read(detailUrl));
+  assert.equal(one(list, "article", "data-job-row").attrs["data-job-id"], "match");
+  assert.match(one(list, "article", "data-job-row").text, /2026-12-17.*00:30:00/);
+  plan.timezone_id = "Asia/Shanghai";
+  store.reservationJobs.delete("next");
+  assert.match(visiblePage(await admin.read(url, 1)).text, /需要核实的预约 · 0/);
+  assert.match(visiblePage(await admin.read(detailUrl, 1)).text, /暂无预约任务/);
+  plan.timezone_id = "Invalid/Zone";
+  const broken = visiblePage(await admin.read(url, 1));
+  assert.match(broken.text, /需要核实的预约 · 未取得统计/);
+  assert.doesNotMatch(broken.text, /需要核实的预约 · 0/);
+  const unavailable = visiblePage(await admin.read(detailUrl, 1));
+  assert.match(unavailable.text, /未取得预约任务和调度事件/);
+  assert.doesNotMatch(unavailable.text, /暂无预约任务|暂无调度事件/);
+});
+
+test("H05 有效绑定按账号去重，过期、待授权、撤销和失效账号不计入", async () => {
+  const { app, admin, login } = consoleFixture();
+  const { store } = app;
+  const member = login("有效绑定用户", "member").user;
+  const invalid = login("失效绑定用户", "member").user;
+  const binding = { school_id: "haut", cloud_user_id: member.id, status: "DELEGATED_ACTIVE" };
+  store.schoolBindings.set("one", { ...binding });
+  store.schoolBindings.set("two", { ...binding, school_id: "east" });
+  const base = { ...binding, cloud_user_id: invalid.id };
+  store.consents.set("withdrawn", { ...base, withdrawn_at: new Date().toISOString() });
+  for (const [key, patch] of Object.entries({
+    revoked: { status: "REVOKED" }, pending: { status: "PENDING_DELEGATION" },
+    ended: { revoked_at: new Date().toISOString() }, expired: { credential_expires_at: new Date(0).toISOString() },
+    withdrawn: { consent_id: "withdrawn" }, stale: { auth_version: 99 }, unknown: { cloud_user_id: "removed" }
+  })) store.schoolBindings.set(key, { ...base, ...patch });
+  assert.match((await admin.open("overview")).main.text, /已绑定学号：1 人/);
+  store.schoolBindings.set("valid", base);
+  assert.match(visiblePage(await admin.read("/console", 1)).text, /已绑定学号：2 人/);
+  assert.match(visiblePage(await admin.read("/console?school=east", 1)).text, /已绑定学号：1 人/);
+  invalid.status = "DISABLED";
+  assert.match(visiblePage(await admin.read("/console", 1)).text, /已绑定学号：1 人/);
+});

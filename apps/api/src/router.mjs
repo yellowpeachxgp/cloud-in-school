@@ -1,4 +1,4 @@
-import { jobReport, operationalState, needsReview } from "./operations-view.mjs";
+import { jobReport, operationSummary } from "./operations-view.mjs";
 import { accountSupport, supportViewer } from "./account-support.mjs";
 import http from "node:http";
 import crypto from "node:crypto";
@@ -521,20 +521,23 @@ export function createCampusRouter(ctx, { coreRoutes: coreRouteTable = [], exten
               if (activeNav === "console") {
                 viewData.adminStats = {
                   users_count: store.users.size,
-                  active_bindings_count: Array.from(store.schoolBindings.values()).filter(
-                    (b) => !b.revoked_at
-                  ).length,
-                  jobs_count: store.reservationJobs.size,
-                  review_count: Array.from(store.reservationJobs.values()).filter(job =>
-                    needsReview(operationalState(job, store.reservationPlans.get(job.plan_id)))).length,
                   orders_count: store.reservationOrders.size,
                   parcels_count: store.parcels.size,
                   audit_events_count: store.auditEvents.length
                 };
+                try {
+                  Object.assign(viewData.adminStats, operationSummary(store, parsedUrl.searchParams, nowMs));
+                } catch {
+                  viewData.adminStats.unavailable = true;
+                }
                 viewData.auditEvents = store.auditEvents.slice(-10).reverse();
                 viewData.schools = Array.from(store.schoolIntegrations.values());
               } else if (activeNav === "jobs") {
-                viewData = jobReport(store, parsedUrl.searchParams);
+                try {
+                  viewData = jobReport(store, parsedUrl.searchParams);
+                } catch {
+                  viewData.jobReportUnavailable = true;
+                }
               } else if (activeNav === "orders") {
                 viewData.allOrders = Array.from(store.reservationOrders.values()).map((o) => {
                   const u = store.users.get(o.cloud_user_id);

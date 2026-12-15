@@ -582,7 +582,15 @@ export function renderConsoleHtml(ctx = {}) {
   };
 
   function jobStateBadge(state) {
-    if (state === "CONFIRMED") return xpeachBadge("预约已确认", "success");
+    if (state === "SCHOOL_CONFIRMED" || state === "CONFIRMED") return xpeachBadge("预约已确认", "success");
+    if (state === "SCHOOL_REJECTED") return xpeachBadge("学校已拒绝", "danger");
+    if (state === "MANUAL_ACTION_REQUIRED") return xpeachBadge("需人工处理，结果待核实", "warning");
+    if (state === "DELEGATION_STOPPED_RESULT_UNKNOWN") return xpeachBadge("委托已停，结果待核实", "warning");
+    if (state === "DELEGATION_STOPPED" || state === "REVOKED") return xpeachBadge("已停止委托", "neutral");
+    if (state === "SKIPPED_FINANCE") return xpeachBadge("余额不足已跳过", "warning");
+    if (state === "SKIPPED_AUTH") return xpeachBadge("授权失效已跳过", "warning");
+    if (state === "EXECUTING") return xpeachBadge("执行中", "primary");
+    if (["ARMED", "READY_TO_FIRE", "QUEUED"].includes(state)) return xpeachBadge("等待执行", "primary");
     if (state === "RESULT_UNKNOWN") return xpeachBadge("结果待核实", "warning");
     if (state === "CANCEL_RESULT_UNKNOWN") return xpeachBadge("退座待核实", "warning");
     if (state === "SCHOOL_CANCELLED") return xpeachBadge("学校已退座", "neutral");
@@ -602,11 +610,11 @@ export function renderConsoleHtml(ctx = {}) {
     const ownerLabel = cleanDisplayText(j.username || j.cloud_user_id, "-");
     const planLabel = cleanDisplayText(j.plan_label || j.plan_id, "-");
     const repDays = Number(j.repeat_days || 1);
-    const createdText = reservationTime(j.created_at);
+    const zone = escapeHtml(j.zoneLabel || "北京时间");
     const searchText =
       `${j.id || ""} ${ownerLabel} ${j.cloud_user_id || ""} ${planLabel} ${j.plan_id || ""} ${j.school_id || ""} ${state} ${j.booking_local_date || ""}`.toLowerCase();
     return `
-      <article class="xp-row-card" data-job-row data-job-state="${escapeHtml(state)}" data-job-search="${escapeHtml(searchText)}">
+      <article class="xp-row-card" data-job-row data-job-id="${escapeHtml(j.id)}" data-job-category="${escapeHtml(j.category)}" data-job-state="${escapeHtml(state)}" data-job-search="${escapeHtml(searchText)}">
         <div class="xp-row-card-main">
           <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">💺</div>
           <div class="xp-entity-title-col">
@@ -618,20 +626,22 @@ export function renderConsoleHtml(ctx = {}) {
             </div>
             <div class="xp-row-card-meta">
               <span>预约日期：<strong>${escapeHtml(j.booking_local_date || "-")}</strong></span>
-              <span>目标时刻（北京时间）：<code>${escapeHtml(j.target_local_time || "-")}</code></span>
+              <span>目标时刻（${zone}）：<code>${escapeHtml(j.target_local_time || "-")}</code></span>
               <span>代次：${escapeHtml(String(j.generation ?? 1))}</span>
               <span>任务：<code>${escapeHtml(String(j.id || "-").slice(0, 12))}</code></span>
-              <span>创建：${escapeHtml(createdText)}</span>
+              <span>学校：${escapeHtml(j.school_id || "未记录")}</span>
+              <span>创建（${zone}）：${escapeHtml(j.created || "未记录")}</span>
+              <span>更新（${zone}）：${escapeHtml(j.updated || "未记录")}</span>
               ${j.last_error_code ? `<span>错误：<code>${escapeHtml(j.last_error_code)}</code></span>` : ""}
             </div>
             <details>
               <summary>查看调度、候选座位和学校回执</summary>
               <p>计划编号 ${escapeHtml(j.plan_id || "未关联")} · 任务编号 ${escapeHtml(j.id)}</p>
               <p>学校结果 · ${j.mock ? "模拟环境 · " : ""}${escapeHtml(j.receipt || "暂无匹配回执")}</p>
-              <h4>阶段记录（北京时间）</h4>
-              ${(j.stages || []).map(e => `<p>${escapeHtml(e.kind)} · ${reservationTime(e.due_at)} · ${escapeHtml(e.status)}</p>`).join("") || "<p>暂无调度记录</p>"}
+              <h4>阶段记录（${zone}）</h4>
+              ${(j.stages || []).map(e => `<p>${escapeHtml(e.kind)} · 计划 ${escapeHtml(e.due || "未记录")} · 实际 ${escapeHtml(e.actual || "未执行")} · ${escapeHtml(e.status)}${e.diagnostic_code ? " · 诊断 " + escapeHtml(e.diagnostic_code) : ""}</p>`).join("") || "<p>暂无调度记录</p>"}
               <h4>候选座位与执行回读</h4>
-              ${(j.attempts || []).map(a => `<p>${escapeHtml(a.area)} ${escapeHtml(a.seat)} · ${reservationTime(a.at)} · ${escapeHtml(a.result)} · ${a.verified ? "已回读" : "待回读"}</p>`).join("") || "<p>暂无发出记录</p>"}
+              ${(j.attempts || []).map(a => `<p>${escapeHtml(a.area)} ${escapeHtml(a.seat)} · ${escapeHtml(a.at || "未记录")} · ${escapeHtml(a.finished || "无完成记录")} · ${escapeHtml(a.result)} · ${a.verified ? "已回读" : "待回读"}</p>`).join("") || "<p>暂无发出记录</p>"}
               <h4>同计划其他日期</h4>
               ${(j.siblings || []).map(s => `<p>${escapeHtml(s.date)} · ${escapeHtml(s.id)} · ${jobStateBadge(s.state)}</p>`).join("") || "<p>暂无其他日期任务</p>"}
             </details>
@@ -651,10 +661,9 @@ export function renderConsoleHtml(ctx = {}) {
       : status === "DONE" || status === "FIRED" || status === "COMPLETED"
         ? "success"
         : "primary";
-    const dueText = reservationTime(e.due_at);
-    const actualText = reservationTime(e.actual_at);
+    const zone = escapeHtml(e.zoneLabel || "北京时间");
     return `
-      <article class="xp-row-card" data-event-row>
+      <article class="xp-row-card" data-event-row data-event-job="${escapeHtml(e.job_id)}">
         <div class="xp-row-card-main">
           <div class="xp-icon-box xp-icon-box--sm" aria-hidden="true">⏱️</div>
           <div class="xp-entity-title-col">
@@ -665,8 +674,8 @@ export function renderConsoleHtml(ctx = {}) {
             </div>
             <div class="xp-row-card-meta">
               <span>任务：<code>${escapeHtml(String(e.job_id || "-").slice(0, 12))}</code></span>
-              <span>计划时间（北京时间）：<code>${escapeHtml(dueText)}</code></span>
-              <span>事件记录（北京时间）：${escapeHtml(actualText)}</span>
+              <span>计划时间（${zone}）：<code>${escapeHtml(e.due || "未记录")}</code></span>
+              <span>事件记录（${zone}）：${escapeHtml(e.actual || "暂无记录")}</span>
               ${e.diagnostic_code ? `<span>诊断：<code>${escapeHtml(e.diagnostic_code)}</code></span>` : ""}
             </div>
           </div>
@@ -772,33 +781,56 @@ export function renderConsoleHtml(ctx = {}) {
       </section>`;
   }
 
+  function jobLink(scope, unresolved) {
+    const query = new URLSearchParams();
+    if (unresolved) query.set("scope", "unresolved");
+    if (scope.school) query.set("school", scope.school);
+    if (scope.date) query.set("date", scope.date);
+    return escapeHtml("/console/jobs" + (query.size ? "?" + query : ""));
+  }
+
+  function jobScopeForm(scope, path) {
+    return `<form class="xp-search-bar" method="get" action="${path}">
+      ${scope.unresolved ? '<input type="hidden" name="scope" value="unresolved">' : ""}
+      <label>学校标识 <input name="school" class="input" value="${escapeHtml(scope.school || "")}" placeholder="全部学校"></label>
+      <label>预约日期（学校当地） <input name="date" type="date" class="input" value="${escapeHtml(scope.date || "")}"></label>
+      <button type="submit" class="xp-pill">筛选预约</button>
+      <a href="${path}">重置范围</a>
+    </form>`;
+  }
+
   function renderDashboardView() {
     const stats = adminStats;
+    const count = value => Number.isInteger(value) ? String(value) : "未取得统计";
     return `
+      ${jobScopeForm(stats, "/console")}
       <section class="xp-bento-grid" aria-label="站点运行指标">
         ${xpeachBentoTile({
           label: "已接入 XPeach 用户",
-          value: String(stats.users_count ?? 0),
-          hint: `已绑定学号：${stats.active_bindings_count ?? 0} 人`,
+          value: count(stats.users_count),
+          hint: Number.isInteger(stats.active_bindings_count)
+            ? `${stats.school ? "所选学校" : ""}已绑定学号：${stats.active_bindings_count} 人` : "有效绑定人数未取得统计",
           badge: xpeachBadge("OIDC PKCE", "primary")
         })}
         ${xpeachBentoTile({
-          label: "累计占座预约任务",
-          value: String(stats.jobs_count ?? 0),
+          label: stats.school || stats.date ? "筛选范围内预约任务" : "累计占座预约任务",
+          value: count(stats.jobs_count),
           hint: "三阶段调度 (T-30m/T-5m/T)",
           badge: xpeachBadge("按任务时间调度", "primary")
         })}
-        <a class="xp-card" href="/console/jobs?scope=unresolved">需要核实的预约 · ${Number.isInteger(stats.review_count) ? stats.review_count : "未取得统计"}</a>
+        ${Number.isInteger(stats.review_count)
+          ? `<a class="xp-card" href="${jobLink(stats, true)}">需要核实的预约 · ${stats.review_count}</a>`
+          : '<p role="status">需要核实的预约 · 未取得统计，请稍后重试</p>'}
         ${canViewFinance ? xpeachBentoTile({
           label: "累计 🍑 结算账单",
-          value: String(stats.orders_count ?? 0),
+          value: count(stats.orders_count),
           hint: "实时上报 XPeach 主站账本",
           badge: xpeachBadge(`${pricePeachText} 🍑/次`, "peach")
         }) : ""}
         ${xpeachBentoTile({
           label: "全站同步快递包裹",
-          value: String(stats.parcels_count ?? 0),
-          hint: `安全审计记录：${stats.audit_events_count ?? 0} 条`,
+          value: count(stats.parcels_count),
+          hint: Number.isInteger(stats.audit_events_count) ? `安全审计记录：${stats.audit_events_count} 条` : "审计记录未取得统计",
           badge: xpeachBadge("KMS 加密", "primary")
         })}
       </section>
@@ -840,14 +872,16 @@ export function renderConsoleHtml(ctx = {}) {
   }
 
   function renderJobsView() {
+    if (ctx.jobReportUnavailable) return '<p role="status">未取得预约任务和调度事件，请稍后重试</p>';
     return `
-      ${ctx.unresolved ? '<p>只显示需要核实的预约 · <a href="/console/jobs">查看全部任务</a></p>' : ""}
+      ${jobScopeForm(ctx, "/console/jobs")}
+      ${ctx.unresolved ? `<p>只显示需要核实的预约 · <a href="${jobLink(ctx, false)}">查看全部任务</a></p>` : ""}
       <section class="xp-card" id="section-jobs" style="margin-bottom: 18px;">
         <div class="xp-entity-header" style="margin-bottom: 14px;">
           <div class="xp-icon-box" aria-hidden="true">💺</div>
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">全站预约任务 (${allJobs.length})</h2>
+              <h2 class="xp-entity-title" id="jobs-count" aria-live="polite">预约任务 (${allJobs.length})</h2>
               ${xpeachBadge("三阶段调度", "primary")}
             </div>
             <p class="xp-entity-summary" style="margin-top: 2px;">按状态筛选或搜索任务 ID、用户名与计划标识，监控占座任务执行结果。</p>
@@ -856,9 +890,12 @@ export function renderConsoleHtml(ctx = {}) {
         <div class="xp-search-bar" style="margin-bottom: 12px;">
           <input class="input xp-search-input" id="jobs-search" type="search" placeholder="搜索任务 ID、用户名、计划或日期…" />
           <div class="xp-pill-bar" id="jobs-state-pills">
-            <button type="button" class="xp-pill xp-pill--compact xp-pill--active" data-job-state-filter="ALL">全部 (${allJobs.length})</button>
+            <button type="button" class="xp-pill xp-pill--compact xp-pill--active" data-job-state-filter="ALL" id="jobs-all">全部 (${allJobs.length})</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="ACTIVE">进行中</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CONFIRMED">已成功</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="REVIEW">待核实</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="SCHOOL_CANCELLED">退座已核实</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="SKIPPED">已跳过</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="FAILED">失败</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CANCELLED">已停止委托</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="EXPIRED">已过期</button>
@@ -884,7 +921,7 @@ export function renderConsoleHtml(ctx = {}) {
           <div class="xp-icon-box" aria-hidden="true">⏱️</div>
           <div class="xp-entity-title-col">
             <div class="xp-badge-flow" style="justify-content: space-between;">
-              <h2 class="xp-entity-title">调度事件 (${allEvents.length})</h2>
+              <h2 class="xp-entity-title" id="events-count" aria-live="polite">调度事件 (${allEvents.length})</h2>
               ${xpeachBadge("PRECHECK · FINAL_CHECK · FIRE", "primary")}
             </div>
             <p class="xp-entity-summary" style="margin-top: 2px;">每个占座任务的三段式持久化调度事件与诊断状态。</p>
@@ -2015,30 +2052,31 @@ export function renderConsoleHtml(ctx = {}) {
         // Admin: jobs table state pills + text search
         var jobsSearchInput = document.getElementById("jobs-search");
         var activeJobStateFilter = "ALL";
-        var TERMINAL_JOB_STATES = [
-          "CONFIRMED",
-          "DELEGATION_STOPPED_SCHOOL_CONFIRMED",
-          "FAILED",
-          "CANCELLED",
-          "REVOKED",
-          "SCHOOL_CANCELLED",
-          "EXPIRED",
-          "SKIPPED_FINANCE",
-          "SKIPPED_AUTH"
-        ];
         function filterAdminJobs() {
           var q = jobsSearchInput ? jobsSearchInput.value.trim().toLowerCase() : "";
+          var visible = new Set();
+          var matching = 0;
           document.querySelectorAll("[data-job-row]").forEach(function (row) {
-            var st = row.getAttribute("data-job-state") || "";
-            var haystack = row.getAttribute("data-job-search") || "";
-            var stOk =
-              activeJobStateFilter === "ALL" ||
-              (activeJobStateFilter === "ACTIVE"
-                ? TERMINAL_JOB_STATES.indexOf(st) === -1
-                : st === activeJobStateFilter);
-            var qOk = !q || haystack.indexOf(q) !== -1;
-            row.style.display = stOk && qOk ? "" : "none";
+            var category = row.getAttribute("data-job-category");
+            var text = row.getAttribute("data-job-search") || "";
+            var matches = !q || text.includes(q);
+            if (matches) matching++;
+            var show = matches && (activeJobStateFilter === "ALL" || activeJobStateFilter === category);
+            row.style.display = show ? "" : "none";
+            if (show) visible.add(row.getAttribute("data-job-id"));
           });
+          var eventCount = 0;
+          document.querySelectorAll("[data-event-row]").forEach(function (row) {
+            var show = visible.has(row.getAttribute("data-event-job"));
+            row.style.display = show ? "" : "none";
+            if (show) eventCount++;
+          });
+          var jobsCount = document.getElementById("jobs-count");
+          var allCount = document.getElementById("jobs-all");
+          if (allCount) allCount.textContent = "全部 (" + matching + ")";
+          var eventsCount = document.getElementById("events-count");
+          if (jobsCount) jobsCount.textContent = "预约任务 (" + visible.size + ")" + (visible.size ? "" : " · 暂无匹配任务");
+          if (eventsCount) eventsCount.textContent = "调度事件 (" + eventCount + ")" + (eventCount ? "" : " · 暂无匹配事件");
         }
         if (jobsSearchInput) {
           jobsSearchInput.addEventListener("input", filterAdminJobs);
