@@ -347,3 +347,26 @@ test("H05 无账单权限时桌面、移动入口、缓存汇总与退款审计�
   assert.match(allowed, /789012/);
   assert.match(allowed, /隔离财务汇总/);
 });
+
+test("H05 从总览进入未核实任务，核对候选与续期且不显示原始学校响应", async () => {
+  const { app, admin } = consoleFixture();
+  const plan = { id: "check-plan", cloud_user_id: admin.user.id, school_id: "haut" };
+  app.store.reservationPlans.set(plan.id, plan);
+  const job = { id: "check-job", plan_id: plan.id, cloud_user_id: admin.user.id, school_id: "haut",
+    booking_local_date: "2026-12-17", state: "CANCELLED", _stopPersistencePending: true };
+  app.store.reservationJobs.set(job.id, job);
+  app.store.reservationJobs.set("follow", { ...job, id: "follow", booking_local_date: "2026-12-18",
+    state: "ARMED", _stopPersistencePending: false });
+  app.store.createReservationAttempt({ job_id: job.id, plan_id: plan.id, cloud_user_id: admin.user.id,
+    school_id: "haut", candidate_seat_name: "候选甲", raw_response_msg: "禁止显示的原始响应" });
+  const home = (await admin.open("overview")).main;
+  const link = one(home, "a", "href", "/console/jobs?scope=unresolved");
+  assert.match(link.text, /需要核实的预约 · 1/);
+  const page = visiblePage(await admin.read(link.attrs.href, 1));
+  const item = one(page, "article", "data-job-row");
+  assert.match(item.text, /结果待核实.*候选甲.*2026-12-18.*follow/);
+  assert.doesNotMatch(item.text, /禁止显示的原始响应|学校已退座/);
+  assert.equal(all(visiblePage(await admin.read("/console/jobs", 1)), "article", "data-job-row").length, 2);
+  delete job._stopPersistencePending;
+  assert.equal(all(visiblePage(await admin.read(link.attrs.href, 1)), "article", "data-job-row").length, 0);
+});

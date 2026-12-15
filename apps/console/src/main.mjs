@@ -574,9 +574,14 @@ export function renderConsoleHtml(ctx = {}) {
   };
 
   function jobStateBadge(state) {
-    if (state === "CONFIRMED") return xpeachBadge("已成功", "success");
+    if (state === "CONFIRMED") return xpeachBadge("预约已确认", "success");
+    if (state === "RESULT_UNKNOWN") return xpeachBadge("结果待核实", "warning");
+    if (state === "CANCEL_RESULT_UNKNOWN") return xpeachBadge("退座待核实", "warning");
+    if (state === "SCHOOL_CANCELLED") return xpeachBadge("学校已退座", "neutral");
+    if (state === "NEEDS_RECONFIRMATION") return xpeachBadge("待重新授权", "warning");
+    if (state === "DELEGATION_STOPPED_SCHOOL_CONFIRMED") return xpeachBadge("委托已停，学校仍有预约", "warning");
     if (state === "FAILED") return xpeachBadge("执行失败", "danger");
-    if (state === "CANCELLED") return xpeachBadge("已取消", "neutral");
+    if (state === "CANCELLED") return xpeachBadge("已停止委托", "neutral");
     if (state === "EXPIRED") return xpeachBadge("已过期", "warning");
     if (state === "FINAL_CHECK_OK") return xpeachBadge("终检通过", "primary");
     if (state === "PRECHECK_OK") return xpeachBadge("预检通过", "primary");
@@ -589,9 +594,9 @@ export function renderConsoleHtml(ctx = {}) {
     const ownerLabel = cleanDisplayText(j.username || j.cloud_user_id, "-");
     const planLabel = cleanDisplayText(j.plan_label || j.plan_id, "-");
     const repDays = Number(j.repeat_days || 1);
-    const createdText = cleanDisplayText((j.created_at || "").replace("T", " ").slice(0, 19), "-");
+    const createdText = reservationTime(j.created_at);
     const searchText =
-      `${j.id || ""} ${ownerLabel} ${j.cloud_user_id || ""} ${planLabel} ${j.school_id || ""} ${state} ${j.booking_local_date || ""}`.toLowerCase();
+      `${j.id || ""} ${ownerLabel} ${j.cloud_user_id || ""} ${planLabel} ${j.plan_id || ""} ${j.school_id || ""} ${state} ${j.booking_local_date || ""}`.toLowerCase();
     return `
       <article class="xp-row-card" data-job-row data-job-state="${escapeHtml(state)}" data-job-search="${escapeHtml(searchText)}">
         <div class="xp-row-card-main">
@@ -611,6 +616,17 @@ export function renderConsoleHtml(ctx = {}) {
               <span>创建：${escapeHtml(createdText)}</span>
               ${j.last_error_code ? `<span>错误：<code>${escapeHtml(j.last_error_code)}</code></span>` : ""}
             </div>
+            <details>
+              <summary>查看调度、候选座位和学校回执</summary>
+              <p>计划编号 ${escapeHtml(j.plan_id || "未关联")} · 任务编号 ${escapeHtml(j.id)}</p>
+              <p>学校结果 · ${j.mock ? "模拟环境 · " : ""}${escapeHtml(j.receipt || "暂无匹配回执")}</p>
+              <h4>阶段记录（北京时间）</h4>
+              ${(j.stages || []).map(e => `<p>${escapeHtml(e.kind)} · ${reservationTime(e.due_at)} · ${escapeHtml(e.status)}</p>`).join("") || "<p>暂无调度记录</p>"}
+              <h4>候选座位与执行回读</h4>
+              ${(j.attempts || []).map(a => `<p>${escapeHtml(a.area)} ${escapeHtml(a.seat)} · ${reservationTime(a.at)} · ${escapeHtml(a.result)} · ${a.verified ? "已回读" : "待回读"}</p>`).join("") || "<p>暂无发出记录</p>"}
+              <h4>同计划其他日期</h4>
+              ${(j.siblings || []).map(s => `<p>${escapeHtml(s.date)} · ${escapeHtml(s.id)} · ${jobStateBadge(s.state)}</p>`).join("") || "<p>暂无其他日期任务</p>"}
+            </details>
           </div>
         </div>
       </article>`;
@@ -790,8 +806,9 @@ export function renderConsoleHtml(ctx = {}) {
           label: "累计占座预约任务",
           value: String(stats.jobs_count ?? 0),
           hint: "三阶段调度 (T-30m/T-5m/T)",
-          badge: xpeachBadge("ADR-005", "success")
+          badge: xpeachBadge("按任务时间调度", "primary")
         })}
+        <a class="xp-card" href="/console/jobs?scope=unresolved">需要核实的预约 · ${Number.isInteger(stats.review_count) ? stats.review_count : "未取得统计"}</a>
         ${canViewFinance ? xpeachBentoTile({
           label: "累计 🍑 结算账单",
           value: String(stats.orders_count ?? 0),
@@ -863,6 +880,7 @@ export function renderConsoleHtml(ctx = {}) {
 
   function renderJobsView() {
     return `
+      ${ctx.unresolved ? '<p>只显示需要核实的预约 · <a href="/console/jobs">查看全部任务</a></p>' : ""}
       <section class="xp-card" id="section-jobs" style="margin-bottom: 18px;">
         <div class="xp-entity-header" style="margin-bottom: 14px;">
           <div class="xp-icon-box" aria-hidden="true">💺</div>
@@ -881,7 +899,7 @@ export function renderConsoleHtml(ctx = {}) {
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="ACTIVE">进行中</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CONFIRMED">已成功</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="FAILED">失败</button>
-            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CANCELLED">已取消</button>
+            <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="CANCELLED">已停止委托</button>
             <button type="button" class="xp-pill xp-pill--compact" data-job-state-filter="EXPIRED">已过期</button>
           </div>
         </div>
