@@ -8,6 +8,11 @@ import {
   validateManualExecution
 } from "../../../../packages/reservations/src/index.mjs";
 
+// 已消费的报价在建单事务中删除。只为仍在未消费集合的过期报价留下不可复用的核对摘要。
+function unusedQuoteKey(userId, quoteId) {
+  return "expired-quote|" + crypto.createHash("sha256").update(JSON.stringify([userId, quoteId])).digest("base64url");
+}
+
 export function createReservationsRoutes(ctx) {
   const {
     store,
@@ -30,8 +35,10 @@ export function createReservationsRoutes(ctx) {
       const receipt = cached?.data;
       const quoteId = key.slice("web-plan-".length);
       const unused = store.priceQuotes.get(quoteId);
-      if (!cached && unused?.quote_id === quoteId && unused.cloud_user_id === auth.cloudUserId &&
-          Date.parse(unused.expires_at) <= nowMs && !plans.some(p => p.accepted_quote_id === quoteId)) {
+      const expired = unused
+        ? unused.quote_id === quoteId && unused.cloud_user_id === auth.cloudUserId && Date.parse(unused.expires_at) <= nowMs
+        : store.idempotencyRecords.get(unusedQuoteKey(auth.cloudUserId, quoteId))?.expired_unused === true;
+      if (!cached && expired && !plans.some(p => p.accepted_quote_id === quoteId)) {
         result.meta = { expired_unused_quote_id: quoteId };
       }
       const plan = receipt && plans.find(p => p.id === receipt.plan_id);
@@ -70,16 +77,28 @@ export function createReservationsRoutes(ctx) {
       )
       .digest("hex");
     store.priceQuotes = store.priceQuotes || new Map();
+    const retired = [];
     if (store.priceQuotes.size > 10_000) {
       for (const [k, q] of store.priceQuotes) {
-        if (Date.parse(q.expires_at) <= nowMs) store.priceQuotes.delete(k);
+        if (q.quote_id !== k || !q.cloud_user_id || !(Date.parse(q.expires_at) <= nowMs)) continue;
+        const marker = unusedQuoteKey(q.cloud_user_id, k);
+        if (store.idempotencyRecords.has(marker)) continue;
+        retired.push([k, q, marker]);
+        store.idempotencyRecords.set(marker, { expired_unused: true });
+        store.priceQuotes.delete(k);
       }
     }
     store.priceQuotes.set(quoteId, quote);
     try {
       store.flushSnapshotStrictSync?.();
     } catch (err) {
-      if (err.commitPublished === false) store.priceQuotes.delete(quoteId);
+      if (err.commitPublished === false) {
+        store.priceQuotes.delete(quoteId);
+        for (const [id, record, marker] of retired) {
+          store.priceQuotes.set(id, record);
+          store.idempotencyRecords.delete(marker);
+        }
+      }
       throw err;
     }
     return { status: 200, code: "RESERVATION_QUOTE_ISSUED", data: quote };
@@ -266,6 +285,7 @@ export function createReservationsRoutes(ctx) {
       if (job.cloud_user_id !== auth.cloudUserId) {
         throw new ContractError("FORBIDDEN", "Cross-user reservation job access denied");
       }
+      reservationEngine.assertReservationEvidencePersisted(job);
       store.syncJobDisplayStatus?.(job);
       const parentPlan = job.plan_id ? store.reservationPlans.get(job.plan_id) : null;
       const events = store.eventsForJob(job.id);
@@ -363,6 +383,7 @@ export function createReservationsRoutes(ctx) {
       if (job.cloud_user_id !== auth.cloudUserId) {
         throw new ContractError("FORBIDDEN", "Cross-user evidence access denied");
       }
+      reservationEngine.assertReservationEvidencePersisted(job);
       store.syncJobDisplayStatus?.(job);
       const schoolRes = store.schoolReservations.get(job.id) || null;
       const attempts = store.attemptsForJob?.(job.id) || [];
@@ -378,8 +399,8 @@ export function createReservationsRoutes(ctx) {
           display_status: job.display_status,
           status_label: job.status_label,
           billing_state: job.billing_state,
-          school_reservation: schoolRes,
-          attempts
+          school_reservation: structuredClone(schoolRes),
+          attempts: structuredClone(attempts)
         }
       };
     }
