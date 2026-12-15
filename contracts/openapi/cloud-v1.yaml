@@ -4606,6 +4606,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 存储写入失败或结果待核。保留原订单和事件键，先核对原记录。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/admin/audit-events:
     get:
       operationId: listAdminAuditEvents
@@ -5083,6 +5089,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          description: 存储写入失败或结果待核。保留原订单和事件键，先核对原记录。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/v1/reservation-quote:
     get:
       operationId: getReservationQuote
