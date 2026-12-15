@@ -79,8 +79,8 @@ export function validateRules(row) {
   row.days.forEach((d, i) => integer(d, 1, 7, jsonNumberLiteralAt(row.days, "$[" + i + "]")));
 }
 
-export function validateSlot(row) {
-  exact(row, "day start end location capacity waitlist_capacity leader_id");
+export function validateSlot(row, allowVacancy = false) {
+  exact(row, "day start end location capacity waitlist_capacity leader_id" + (allowVacancy ? "?" : ""));
 }
 
 export function validateCommand(body, week) {
@@ -97,7 +97,7 @@ export function validateCommand(body, week) {
     if (Object.hasOwn(body, "leader_id") === Object.hasOwn(body, "shifts")) bad("请选择默认班次或逐班设置");
     if (Object.hasOwn(body, "shifts")) {
       if (!Array.isArray(body.shifts) || !body.shifts.length || body.shifts.length > 21) bad("每周须有一至二十一个班次");
-      body.shifts.forEach(validateSlot);
+      body.shifts.forEach(slot => validateSlot(slot));
     }
   }
   if (Object.hasOwn(body, "mark") && !marks.includes(body.mark)) bad("考勤状态不支持");

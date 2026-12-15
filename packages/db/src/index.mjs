@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { validateShiftSnapshot } from "../../shifts/src/storage.mjs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -597,7 +598,7 @@ const DATA_DELETE_MAP_FIELDS = Object.freeze([
   "parcelSyncJobs", "installedPlugins", "pluginPublishers", "pluginVersions",
   "pluginInstallations", "pluginPermissionGrants", "pluginStorageEntries",
   "pluginCacheEntries", "pluginRuntimeStates", "campusContent", "groups", "groupMembers",
-  "groupInvites", "availabilityShares", "busyBlocks", "meetingPolls", "pollOptions",
+  "groupInvites", "shiftOrganizations", "availabilityShares", "busyBlocks", "meetingPolls", "pollOptions",
   "pollVotes", "confirmedGroupEvents", "ledgerEntries", "ledgerBalanceRevisions", "settlements",
   "dutyRotas", "dutyTasks", "dutySwaps", "repairTickets", "repairTicketRevisions", "repairReviews",
   "notifications", "priceQuotes", "idempotencyRecords", "campusGraphPlaces", "placeReports",
@@ -932,6 +933,7 @@ export class CloudDatabaseStore {
     // Community Groups (W4-01): school-scoped groups, membership periods, invites
     this.groups = new Map(); // groupId -> group
     this.groupMembers = new Map(); // memberId -> membership-period record
+    this.shiftOrganizations = new Map(); // 按群保存排班、任期、审核与同一提交的回执
     this.groupInvites = new Map(); // inviteId -> invite
 
     // Availability & time polls (W4-02): privacy-minimized blocks and collaboration state
@@ -1285,6 +1287,7 @@ export class CloudDatabaseStore {
       loadMap(this.groups, raw.groups);
       loadMap(this.groupMembers, raw.groupMembers);
       loadMap(this.groupInvites, raw.groupInvites);
+      loadMap(this.shiftOrganizations, raw.shiftOrganizations);
       loadMap(this.availabilityShares, raw.availabilityShares);
       loadMap(this.busyBlocks, raw.busyBlocks);
       loadMap(this.meetingPolls, raw.meetingPolls);
@@ -2104,6 +2107,7 @@ export class CloudDatabaseStore {
     }
 
     const members = new Map(raw.groupMembers || []);
+    validateShiftSnapshot(raw.shiftOrganizations, groups, members);
     const shares = new Map(raw.availabilityShares || []);
     const polls = new Map(raw.meetingPolls || []);
     const options = new Map(raw.pollOptions || []);
@@ -2754,6 +2758,7 @@ export class CloudDatabaseStore {
         groups: Array.from(source.groups.entries()),
         groupMembers: Array.from(source.groupMembers.entries()),
         groupInvites: Array.from(source.groupInvites.entries()),
+        shiftOrganizations: Array.from(source.shiftOrganizations.entries()),
         availabilityShares: Array.from(source.availabilityShares.entries()),
         busyBlocks: Array.from(source.busyBlocks.entries()),
         meetingPolls: Array.from(source.meetingPolls.entries()),
