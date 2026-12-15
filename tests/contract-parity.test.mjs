@@ -13,7 +13,7 @@ import {
   parseOpenApiOperations,
   partitionByStatus
 } from "../tools/contract-ci/contract-utils.mjs";
-import { CONSOLE_UI_VERSION } from "../apps/console/src/main.mjs";
+import { CONSOLE_UI_VERSION, CONSOLE_VIEWS } from "../apps/console/src/main.mjs";
 import { all, consoleFixture, consolePages, navLink, one, visiblePage } from "./helpers/console-page.mjs";
 
 function routeKey(route) {
@@ -166,6 +166,15 @@ test("C28：合成标签的公开认领页维持 HTML 状态及隐私投影", as
   const encoded = await app.inject({ url: "/claim/%" });
   assert.equal(encoded.status, 400);
   assert.equal(encoded.body.code, "BAD_REQUEST");
+});
+
+test("H05 声明契约独立核对十二项职责编号，不计入页面可达性", () => {
+  const expected = [
+    "overview", "jobs", "orders", "audit", "schools", "content", "users",
+    "finance-reconcile", "refund-approvals", "plugin-registry", "audit-log", "user-support"
+  ];
+  assert.equal(CONSOLE_VIEWS.length, 12);
+  assert.deepEqual(CONSOLE_VIEWS.map(view => view.id).sort(), expected.sort(), "后台职责声明缺失、重复或被替换");
 });
 
 test("H05 管理员从首页主导航进入现有后台页面，移除隐藏模板不影响验收", async () => {
