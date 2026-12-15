@@ -212,7 +212,8 @@ export function stats(week, id) {
     const mark = r.verification === "DISPUTED" ? "PENDING" : r.mark;
     if (mark === "LATE") result.present++;
     result[mark.toLowerCase()]++;
-    const credit = ["PRESENT", "LATE", "EXEMPT"].includes(mark) ||
+    const credit = ["PRESENT", "LATE"].includes(mark) ||
+      (mark === "EXEMPT" && (week.rules.credit_exempt ?? defaults.credit_exempt)) ||
       (mark === "LEAVE" && week.rules.credit_leave) || (mark === "ABSENT" && week.rules.credit_absence);
     if (credit && (!r.substitute || week.rules.credit_substitute)) result.credited++;
   }

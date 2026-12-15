@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { ContractError } from "../../contracts/src/index.mjs";
-import { bad, conflict, dateOnly, denied, missing, validateCommand } from "./input.mjs";
+import { bad, conflict, dateOnly, denied, missing, rulesWithExemption, validateCommand } from "./input.mjs";
 import { clock, conflicts, context, eligible, leads, organization, participants, reconcile, related, shiftDate, stats } from "./model.mjs";
 import { apply, authorize } from "./workflow.mjs";
 
@@ -18,7 +18,7 @@ const success = (data, code = "SHIFT_OK") => ({ status: 200, code, data: structu
 
 function overview({ org, actor, manager }) {
   return { group_id: org.group_id, school_id: org.school_id, version: org.version,
-    my_member_id: actor, manager, rules: org.rules, rule_version: org.rule_version,
+    my_member_id: actor, manager, rules: rulesWithExemption(org.rules), rule_version: org.rule_version,
     terms: org.terms.filter(t => manager || t.member_id === actor),
     weeks: org.weeks.map(({ week_start, status, version }) => ({ week_start, status, version }))
       .sort((a, b) => b.week_start.localeCompare(a.week_start)) };
@@ -93,7 +93,7 @@ function weekView(ctx, week, exporting) {
     if (readable.has(event.resource_id)) history.push(event);
     else if (manager) history.push({ ...redact(event), before: redact(event.before), after: redact(event.after) });
   }
-  return { ...base, my_member_id: actor, manager, status, rules, shifts, registrations, requests, history };
+  return { ...base, my_member_id: actor, manager, status, rules: rulesWithExemption(rules), shifts, registrations, requests, history };
 }
 
 export class ShiftService {

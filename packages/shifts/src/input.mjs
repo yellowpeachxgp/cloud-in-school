@@ -8,7 +8,7 @@ export const marks = ["PRESENT", "LATE", "LEAVE", "ABSENT", "EXEMPT", "PENDING"]
 export const defaults = {
   days: [1, 3, 4, 5], start: "19:00", end: "21:00", location: "F01 W111",
   capacity: 1, waitlist_capacity: 1, weekly_limit: 1,
-  credit_absence: false, credit_leave: false, credit_substitute: true
+  credit_absence: false, credit_leave: false, credit_substitute: true, credit_exempt: true
 };
 
 const admin = {
@@ -72,8 +72,13 @@ function exact(row, spec) {
   if (row.start && row.start >= row.end) bad("班次结束不能早于或等于开始");
 }
 
+// 旧请求和旧周表只补缺省的豁免字段，不能用组织的新规则覆盖历史周。
+export function rulesWithExemption(rules) {
+  return { credit_exempt: defaults.credit_exempt, ...rules };
+}
+
 export function validateRules(row) {
-  exact(row, Object.keys(defaults).join(" "));
+  exact(row, Object.keys(defaults).map(k => k === "credit_exempt" ? "credit_exempt?" : k).join(" "));
   if (!Array.isArray(row.days) || row.days.length < 1 || row.days.length > 7 ||
       new Set(row.days).size !== row.days.length) bad("请指定不重复的值班日");
   row.days.forEach((d, i) => integer(d, 1, 7, jsonNumberLiteralAt(row.days, "$[" + i + "]")));

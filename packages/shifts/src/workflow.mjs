@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { bad, conflict, defaults, denied, missing } from "./input.mjs";
+import { bad, conflict, defaults, denied, missing, rulesWithExemption } from "./input.mjs";
 import {
   active, audit, change, checkPlace, clock, currentTerm, eligible, invalidate, leads, overlaps,
   participants, pending, promote, reconcile, recordOf, register, related, resetApprovals,
@@ -33,7 +33,7 @@ function checkLeader(ctx, week, slot, id) {
 
 function publish(ctx, key, body) {
   const { org } = ctx;
-  const { rules } = org;
+  const rules = rulesWithExemption(org.rules);
   const slots = body.shifts ?? rules.days.map(day => ({
     day, start: rules.start, end: rules.end, location: rules.location, capacity: rules.capacity,
     waitlist_capacity: rules.waitlist_capacity, leader_id: body.leader_id
@@ -56,7 +56,7 @@ function manage(ctx, body) {
   const { org } = ctx;
   if (body.action === "CONFIGURE") {
     const before = org.rule_version ? org.rules : null;
-    org.rules = structuredClone(body.rules ?? defaults);
+    org.rules = structuredClone(rulesWithExemption(body.rules ?? defaults));
     org.rule_version++;
     audit(ctx, org, body.action, org.group_id, before, org.rules);
     return [org.group_id, "CONFIGURED"];

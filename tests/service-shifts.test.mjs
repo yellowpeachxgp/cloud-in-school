@@ -539,3 +539,55 @@ test("J23 未封账上周按开班时任期保留未报名应到，续任和追�
   assert.ok(!(await get(owner, first)).statistics.some(row => row.member_id === a.member));
   assert.ok(!(await get(owner, second)).statistics.some(row => row.member_id === a.member));
 });
+
+test("J23 旧版豁免默认抵扣，周次独立冻结规则，封账更正和重启不借用新设置", async t => {
+  const f = await fixture(t, true);
+  const { owner, lead, a, get, mutate, write, call } = f;
+  const initial = await get(owner);
+  assert.equal(initial.rules.credit_exempt, true);
+  const oldRules = { ...initial.rules, days: [1] };
+  delete oldRules.credit_exempt;
+  for (const invalid of [null, 1, "false"]) {
+    const result = await write(owner, null, { action: "CONFIGURE", expected_version: initial.version,
+      reason, rules: { ...oldRules, credit_exempt: invalid } });
+    assert.equal(result.status, 400);
+  }
+  await mutate(owner, null, { action: "CONFIGURE", rules: oldRules });
+  const one = await f.publish(first);
+  assert.equal(one.rules.credit_exempt, true);
+  // 旧服务留下的组织规则和周表都没有该可选字段。
+  const org = [...f.app.store.shiftOrganizations.values()][0];
+  delete org.rules.credit_exempt;
+  delete org.weeks[0].rules.credit_exempt;
+  f.app.store.flushSnapshotStrictSync();
+  f.restart();
+  assert.equal((await get(owner)).rules.credit_exempt, true);
+  await mutate(owner, null, { action: "CONFIGURE", rules: { ...oldRules, credit_exempt: false } });
+  const two = await f.publish(second);
+  assert.equal(two.rule_version, one.rule_version + 1);
+  assert.equal(two.rules.credit_exempt, false);
+  await mutate(owner, null, { action: "CONFIGURE", rules: { ...oldRules, credit_exempt: true } });
+  for (const week of [one, two]) {
+    const day = week.week_start;
+    const registration_id = data(await write(a, day, { action: "JOIN", shift_id: week.shifts[0].shift_id })).resource_id;
+    f.advance(day + "T21:10:00");
+    await mutate(lead, day, { action: "ATTENDANCE", registration_id, mark: "EXEMPT" });
+    await mutate(owner, day, { action: "CLOSE" });
+    const closed = await get(a, day);
+    assert.equal(closed.statistics[0].exempt, 1);
+    assert.equal(closed.statistics[0].credited, day === first ? 1 : 0);
+    await mutate(owner, day, { action: "CORRECT", registration_id, mark: "PRESENT" });
+    assert.equal((await get(a, day)).statistics[0].credited, 1);
+    await mutate(owner, day, { action: "CORRECT", registration_id, mark: "EXEMPT" });
+  }
+  f.restart();
+  for (const week of [one, two]) {
+    const day = week.week_start;
+    const actual = await get(a, day);
+    assert.equal(actual.rule_version, week.rule_version);
+    assert.equal(actual.rules.credit_exempt, day === first);
+    const report = data(await call(owner, "GET", f.root + "/" + day + "/export"));
+    assert.equal(report.rule_version, week.rule_version);
+    assert.equal(report.statistics.find(r => r.member_id === a.member).credited, day === first ? 1 : 0);
+  }
+});
