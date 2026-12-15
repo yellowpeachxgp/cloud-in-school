@@ -9,6 +9,7 @@ import { ContractError } from "../../contracts/src/index.mjs";
  *   - Refund: `dis:reservation:<orderUUID>:refund:v1`
  */
 export const MICROPEACH_PER_PEACH = 10_000;
+export const FINANCE_WRITE_ROLES = Object.freeze(["PLATFORM_OWNER", "FINANCE_OPERATOR"]);
 
 export function buildDebitEventKey(orderId) {
   return `dis:reservation:${orderId}:debit:v1`;
@@ -648,8 +649,10 @@ export class FinanceSagaService {
     return this.executeDebitForOrder(order.id, nowMs);
   }
 
-  async executeDebitForOrder(orderId, nowMs = Date.now()) {
+  // 自动结算和后台任务没有人工操作人。人工对账在取得订单锁后再次核对当前权限。
+  async executeDebitForOrder(orderId, nowMs = Date.now(), actorRef = undefined) {
     return this.withOrderLock(orderId, async () => {
+      if (actorRef !== undefined) this._requireFinanceOperator(actorRef);
       const order = this.store.reservationOrders.get(orderId);
       if (!order) throw new ContractError("NOT_FOUND", "Reservation order not found");
       if (order.school_result !== "CONFIRMED") {
@@ -708,6 +711,7 @@ export class FinanceSagaService {
           : await this.financeBridge.queryOperationResult?.(eventKey, {
             expectedMicropeach: op.amount_micropeach, cloudUserId: order.cloud_user_id
           }) || { outcome: "UNKNOWN" };
+        if (actorRef !== undefined) this._requireFinanceOperator(actorRef);
         op.last_reconcile_evidence = probe;
         if (probe.outcome === "APPLIED") {
           op.status = "SUCCEEDED";
@@ -812,11 +816,26 @@ export class FinanceSagaService {
     this.store.assertStorageWritable?.();
     const user = this.store.users.get(cloudUserId);
     if (!user || user.status !== "ACTIVE") return false;
-    if (user.role === "admin") return true;
-    const roles = new Set(this.store.getUserRoles?.(cloudUserId) || []);
-    return ["PLATFORM_OWNER", "FINANCE", "FINANCE_OPERATOR", "ADMIN"].some((r) =>
-      roles.has(r)
-    );
+    // 与后台账单使用相同的有效角色集合。旧账号标签和普通管理权限不能替代财务授权。
+    const roles = this.store.getUserRoles(cloudUserId);
+    return FINANCE_WRITE_ROLES.some(role => roles.includes(role));
+  }
+
+  _requireFinanceOperator(actorRef) {
+    if (!this._hasFinanceApproverRole(actorRef)) {
+      throw new ContractError("FORBIDDEN", "当前账号没有财务操作权限");
+    }
+  }
+
+  // 仅在审批和首次发出退款前调用。已发出的流水必须保留给其他在权人员核对。
+  _requireRefundParties(req, approverRef) {
+    if (req.created_by === approverRef || !this._hasFinanceApproverRole(req.created_by) ||
+        !this._hasFinanceApproverRole(approverRef)) {
+      req.status = "FAILED";
+      req.result_error = "APPROVER_ROLE_LOST";
+      this.store.flushSnapshotStrictSync?.();
+      throw new ContractError("FORBIDDEN", "退款申请人和复核人必须是两名仍有财务权限的人员，请重新申请");
+    }
   }
 
   _computeRefundRequestHash({ orderId, amountMicropeach, reason, order }) {
@@ -842,14 +861,13 @@ export class FinanceSagaService {
    * it CANNOT be executed by its creator.
    */
   async createRefundRequest({ orderId, amountMicropeach, reason, actorRef }, nowMs = Date.now()) {
+    this._requireFinanceOperator(actorRef);
     return this.withOrderLock(orderId, async () => {
+      this._requireFinanceOperator(actorRef);
       const order = this.store.reservationOrders.get(orderId);
       if (!order) throw new ContractError("NOT_FOUND", "Order not found");
       if (order.payment_state !== "PAID") {
         throw new ContractError("CONFLICT", "Only PAID orders are eligible for refund");
-      }
-      if (!this._hasFinanceApproverRole(actorRef)) {
-        throw new ContractError("FORBIDDEN", "Initiator does not hold a finance approval role");
       }
       // Lazily expire stale requests: an un-approved request past its TTL must
       // not block future refunds for this order forever. In-flight statuses
@@ -941,12 +959,18 @@ export class FinanceSagaService {
    * filling in another admin's name grants nothing.
    */
   async approveRefundRequest({ requestId, approverRef }, nowMs = Date.now()) {
-    this.store.assertStorageWritable?.();
+    if (!this._hasFinanceApproverRole(approverRef)) {
+      throw new ContractError("FORBIDDEN", "Approver does not hold a finance approval role");
+    }
     const req = this.store.refundRequests.get(requestId);
     if (!req) throw new ContractError("NOT_FOUND", "Refund request not found");
     // Serialize approvals on the per-order lock: two racing admins cannot
     // both pass the PENDING_APPROVAL check.
     return this.withOrderLock(req.order_id, async () => {
+      this._requireFinanceOperator(approverRef);
+      if (this.store.refundRequests.get(requestId) !== req) {
+        throw new ContractError("CONFLICT", "退款申请已变化，请刷新核对");
+      }
       if (req.status !== "PENDING_APPROVAL") {
         throw new ContractError("CONFLICT", `Refund request is ${req.status}, cannot approve`);
       }
@@ -958,9 +982,7 @@ export class FinanceSagaService {
       if (!approverRef || approverRef === req.created_by) {
         throw new ContractError("FORBIDDEN", "Refund approval requires a DISTINCT second approver; self-approval is rejected");
       }
-      if (!this._hasFinanceApproverRole(approverRef)) {
-        throw new ContractError("FORBIDDEN", "Approver does not hold a finance approval role");
-      }
+      this._requireRefundParties(req, approverRef);
       req.status = "APPROVED";
       req.approved_by = approverRef;
       req.approved_at = new Date(nowMs).toISOString();
@@ -987,34 +1009,23 @@ export class FinanceSagaService {
    * RESULT_UNKNOWN and re-execution dedupes instead of double-refunding.
    */
   async executeRefundRequest({ requestId, actorRef }, nowMs = Date.now()) {
-    this.store.assertStorageWritable?.();
+    this._requireFinanceOperator(actorRef);
     const req = this.store.refundRequests.get(requestId);
     if (!req) throw new ContractError("NOT_FOUND", "Refund request not found");
-    if (req.status === "REFUNDED") {
-      const order = this.store.reservationOrders.get(req.order_id);
-      return { request: req, order };
-    }
-    if (!["APPROVED", "EXECUTING", "RESULT_UNKNOWN"].includes(req.status)) {
-      throw new ContractError("CONFLICT", `Refund request is ${req.status}, cannot execute`);
-    }
-    // Service-level recheck: the executing/reconciling actor must still hold
-    // a finance approval role (the HTTP route's RBAC covers real callers;
-    // this protects internal/other callers too). Applies to first dispatch
-    // AND resume-reconcile — any currently-qualified operator may finish
-    // converging an in-flight refund.
-    if (!this._hasFinanceApproverRole(actorRef)) {
-      throw new ContractError("FORBIDDEN", "Executing actor does not hold a finance approval role");
-    }
-    // TTL is hard for approval-stage requests: an APPROVED request that sat
-    // past expiry cannot move money. EXECUTING/RESULT_UNKNOWN never expire —
-    // an in-flight refund must finish converging.
-    if (req.status === "APPROVED" && nowMs > Date.parse(req.expires_at)) {
-      req.status = "EXPIRED";
-      req.result_error = "Expired before execution";
-      if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
-      throw new ContractError("CONFLICT", "Refund request expired; create a new one");
-    }
     return this.withOrderLock(req.order_id, async () => {
+      // 等锁期间可能撤权，也可能由前一个请求完成退款或将申请置为失败。
+      this._requireFinanceOperator(actorRef);
+      if (this.store.refundRequests.get(requestId) !== req) {
+        throw new ContractError("CONFLICT", "退款申请已变化，请刷新核对");
+      }
+      if (!["APPROVED", "EXECUTING", "RESULT_UNKNOWN", "REFUNDED"].includes(req.status)) {
+        throw new ContractError("CONFLICT", "当前退款申请状态不允许执行");
+      }
+      if (req.status === "APPROVED" && nowMs > Date.parse(req.expires_at)) {
+        req.status = "EXPIRED";
+        this.store.flushSnapshotStrictSync?.();
+        throw new ContractError("CONFLICT", "退款申请已过期，请重新申请");
+      }
       const order = this.store.reservationOrders.get(req.order_id);
       if (!order) throw new ContractError("NOT_FOUND", "Order not found");
 
@@ -1058,12 +1069,7 @@ export class FinanceSagaService {
             "Order state changed since approval; the refund request is stale and a new request is required"
           );
         }
-        if (!this._hasFinanceApproverRole(req.created_by) || !this._hasFinanceApproverRole(req.approved_by)) {
-          req.status = "FAILED";
-          req.result_error = "APPROVER_ROLE_LOST";
-          if (typeof this.store.flushSnapshotStrictSync === "function") this.store.flushSnapshotStrictSync();
-          throw new ContractError("FORBIDDEN", "One of the approval parties no longer holds a finance role");
-        }
+        this._requireRefundParties(req, req.approved_by);
         if (order.payment_state !== "PAID") {
           req.status = "FAILED";
           req.result_error = "ORDER_NOT_PAID";
@@ -1106,6 +1112,8 @@ export class FinanceSagaService {
                 cloudUserId: order.cloud_user_id
               })
             : { outcome: "UNKNOWN", reason: "no_readback_probe" };
+        // 只读查询尚未改变资金。等待回执期间操作人失权就保留原状态，交由在权人员接手。
+        this._requireFinanceOperator(actorRef);
         existingOp.last_reconcile_evidence = probe;
         if (probe.outcome === "APPLIED") {
           existingOp.status = "SUCCEEDED";
@@ -1256,9 +1264,7 @@ export class FinanceSagaService {
    * new key, never marks a result the upstream cannot confirm.
    */
   async reconcileLegacyRefundOperation(orderId, { actorRef }, nowMs = Date.now()) {
-    if (!this._hasFinanceApproverRole(actorRef)) {
-      throw new ContractError("FORBIDDEN", "Reconciling actor does not hold a finance approval role");
-    }
+    this._requireFinanceOperator(actorRef);
     if (typeof this.financeBridge.queryOperationResult !== "function") {
       throw new ContractError(
         "CONFLICT",
@@ -1277,9 +1283,9 @@ export class FinanceSagaService {
       cloudUserId: preOrder.cloud_user_id
     });
 
-    // Phase 2 (serialized per order): re-validate the operation inside the
-    // order lock — a concurrent reconcile/converge may already have settled it.
+    // 核对回执和等待订单锁期间都可能发生撤权，写入前重新检查操作人。
     return this.withOrderLock(orderId, async () => {
+      this._requireFinanceOperator(actorRef);
       const order = this.store.reservationOrders.get(orderId);
       const op = this.store.financeOperations.get(eventKey);
       if (!order || !op) throw new ContractError("NOT_FOUND", "Order or operation vanished");
