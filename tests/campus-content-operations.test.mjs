@@ -76,6 +76,7 @@ for (const [kind, table, prefix, title] of kinds) {
     const name = "cc-" + prefix + "-" + title;
     first.field(name).value = "新的展示内容";
     first.field("cc-" + prefix + "-campus").value = "北校区";
+    first.field("cc-" + prefix + "-from").value = "2020-10-03T10:00";
     first.field("cc-" + prefix + "-until").value = "2099-10-03T10:00";
     await first.click("id", "btn-preview-" + kind);
     assert.deepEqual(first.calls, []);
@@ -89,6 +90,8 @@ for (const [kind, table, prefix, title] of kinds) {
     const published = await read();
     assert.equal(published.version, prior + 1);
     assert.equal(select(published)[title], "新的展示内容");
+    assert.equal(select(published).campus_name, "北校区");
+    assert.equal(select(published).valid_from, "2020-10-03T02:00:00.000Z");
     assert.equal(select(published).valid_until, "2099-10-03T02:00:00.000Z");
     stale.field(name).value = "本地未提交草稿";
     await stale.click("id", "btn-save-" + kind);
@@ -102,11 +105,22 @@ for (const [kind, table, prefix, title] of kinds) {
     const restored = await read();
     assert.equal(restored.version, prior + 2);
     assert.equal(select(restored)[title], "初始版本");
+    assert.equal(select(restored).campus_name, "");
+    assert.equal(select(restored).valid_from, null);
+    assert.equal(select(restored).valid_until, null);
+    const south = await request(publicPath + "&campus_name=" + encodeURIComponent("南校区"));
+    assert.equal(select(south.body.data)[title], "初始版本");
+    const restoreLimited = await editor(admin, request);
+    await restoreLimited.click("data-restore-" + kind, kind);
+    const limited = select(await read());
+    for (const key of [title, "campus_name", "valid_from", "valid_until"]) {
+      assert.equal(limited[key], select(published)[key]);
+    }
     const withdraw = await editor(admin, request);
     await withdraw.click("data-toggle-enable-" + kind, kind);
     assert.deepEqual(withdraw.calls, [200]);
     const removed = await read();
-    assert.equal(removed.version, prior + 3);
+    assert.equal(removed.version, prior + 4);
     if (kind === "bulletin") assert.equal(removed.bulletin.enabled, false);
     else assert.deepEqual(removed[table], []);
     assert.doesNotMatch(JSON.stringify(removed), /初始版本|新的展示内容|原公告|previous_content/);

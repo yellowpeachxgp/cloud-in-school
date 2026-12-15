@@ -250,7 +250,13 @@ export function bindCampusContent(apiFetch, showToast) {
       const enabled = row.enabled === false;
       return submit({ ...row, enabled }, label + (enabled ? "已重新发布" : "已隐藏"));
     });
-    on("data-restore-" + kind, id => submit(lookup(previous, id), label + "已恢复上版"));
+    on("data-restore-" + kind, id => {
+      const prior = lookup(previous, id);
+      if (!prior) return;
+      // 旧目录省略的范围表示全校、永久。恢复时显式清除后来增加的限制，普通编辑仍可局部更新。
+      return submit({ campus_name: "", valid_from: null, valid_until: null, enabled: true, ...prior },
+        label + "已恢复上版");
+    });
     on("data-toggle-pin-" + kind, id => {
       const row = lookup(catalog, id);
       return submit({ ...row, pinned: !row.pinned }, label + (row.pinned ? "已取消置顶" : "已置顶"));
