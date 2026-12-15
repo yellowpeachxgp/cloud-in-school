@@ -7642,15 +7642,25 @@ components:
                 type: object
                 required: [id, school_id, status, auth_version, consent_id]
                 properties:
-                  id: { type: string }
-                  school_id: { type: string }
-                  status: { type: string }
-                  auth_version: { type: integer, minimum: 1 }
-                  consent_id: { type: [string, 'null'] }
-                  student_no: { type: string }
-                  student_no_masked: { type: [string, 'null'] }
-                  created_at: { type: string }
-                  revoked_at: { type: [string, 'null'] }
+                  id:
+                    type: string
+                  school_id:
+                    type: string
+                  status:
+                    type: string
+                  auth_version:
+                    type: integer
+                    minimum: 1
+                  consent_id:
+                    type: [string, 'null']
+                  student_no:
+                    type: string
+                  student_no_masked:
+                    type: [string, 'null']
+                  created_at:
+                    type: string
+                  revoked_at:
+                    type: [string, 'null']
         meta:
           $ref: '#/components/schemas/ResponseMeta'
     CreateReservationPlanRequest:
