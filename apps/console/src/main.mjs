@@ -36,7 +36,56 @@ export const CONSOLE_VIEWS = [
   { id: "user-support", title: "账号支持", role: "SUPPORT" }
 ];
 
-export const CONSOLE_UI_VERSION = "20261117a";
+export const CONSOLE_UI_VERSION = "20261216a";
+
+// 在首屏样式表加载前恢复偏好。局部导航会替换按钮，点击只在文档上绑定一次。
+function initConsoleAppearance() {
+  const root = document.documentElement;
+  const labels = {
+    "liquid-glass": "毛玻璃",
+    "flutter-m3": "经典 M3",
+    "fresh-breeze": "清新森系",
+    "cream-pastel": "奶油手账"
+  };
+  const styles = Object.keys(labels);
+  let savedTheme, savedStyle;
+  try {
+    savedTheme = localStorage.getItem("xp_theme");
+    savedStyle = localStorage.getItem("xpeach-ui-style");
+  } catch {
+    // 禁用存储时，仍可在当前页面切换。
+  }
+  const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
+  root.setAttribute("data-theme", savedTheme === "dark" || savedTheme === "light"
+    ? savedTheme : prefersDark ? "dark" : "light");
+  let current = styles.includes(savedStyle) ? savedStyle : styles[0];
+  root.setAttribute("data-ui-style", current);
+
+  function syncLabels() {
+    document.querySelectorAll("[data-ui-style-label]").forEach((label) => {
+      label.textContent = labels[current];
+    });
+  }
+  document.addEventListener("DOMContentLoaded", syncLabels);
+  document.addEventListener("console:stage-updated", syncLabels);
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest?.("[data-ui-style-toggle]")) return;
+    current = styles[(styles.indexOf(current) + 1) % styles.length];
+    root.setAttribute("data-ui-style", current);
+    syncLabels();
+    try {
+      localStorage.setItem("xpeach-ui-style", current);
+    } catch {
+      // 当前页面的选择继续有效。
+    }
+  });
+}
+
+function renderStyleToggle() {
+  return `<button type="button" class="xp-pill xp-pill--compact" data-ui-style-toggle title="切换界面风格">
+    <span data-ui-style-label>毛玻璃</span>
+  </button>`;
+}
 
 function renderHead(title = "日在校园 · 运维管理控制台") {
   return `<!doctype html>
@@ -51,17 +100,7 @@ function renderHead(title = "日在校园 · 运维管理控制台") {
     <link rel="icon" type="image/png" href="/static/xpeach-logo.png" />
     <link rel="apple-touch-icon" href="/static/xpeach-logo.png" />
     <script>
-      (function () {
-        try {
-          var savedTheme = localStorage.getItem("xpeach-theme");
-          var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-          var theme = savedTheme === "dark" || savedTheme === "light" ? savedTheme : (prefersDark ? "dark" : "light");
-          document.documentElement.setAttribute("data-theme", theme);
-          var savedStyle = localStorage.getItem("xpeach-ui-style");
-          var uiStyle = savedStyle === "flutter-m3" || savedStyle === "liquid-glass" ? savedStyle : "liquid-glass";
-          document.documentElement.setAttribute("data-ui-style", uiStyle);
-        } catch (e) {}
-      })();
+      (${initConsoleAppearance.toString()})();
     </script>
     <link rel="stylesheet" href="/static/app.css?v=${CONSOLE_UI_VERSION}" />
     <link rel="stylesheet" href="/static/xpeach-sdk.css?v=${CONSOLE_UI_VERSION}" />
@@ -133,9 +172,7 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
   <body class="auth-body">
     <header class="auth-toolbar" aria-label="偏好设置">
       <div class="auth-toolbar-inner" style="display:flex;gap:8px;align-items:center;">
-        <button type="button" class="xp-pill xp-pill--compact" data-ui-style-toggle title="切换 Flutter M3 / 液态毛玻璃设计风格">
-          <span data-ui-style-label>✨ 液态毛玻璃</span>
-        </button>
+        ${renderStyleToggle()}
         <button type="button" class="icon-btn theme-toggle" data-theme-toggle aria-label="切换明暗主题" title="切换明暗主题">
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -224,24 +261,6 @@ function renderUnauthenticatedLandingHtml({ mode = "portal", nonAdminBlocked = f
     <script src="/static/app.js?v=${CONSOLE_UI_VERSION}" defer></script>
     <script>
       (function () {
-        var styleBtn = document.querySelector("[data-ui-style-toggle]");
-        var styleLabel = document.querySelector("[data-ui-style-label]");
-        function syncStyleLabel() {
-          if (!styleLabel) return;
-          var cur = document.documentElement.getAttribute("data-ui-style") || "liquid-glass";
-          styleLabel.textContent = cur === "liquid-glass" ? "毛玻璃" : "经典 M3";
-        }
-        syncStyleLabel();
-        if (styleBtn) {
-          styleBtn.addEventListener("click", function () {
-            var cur = document.documentElement.getAttribute("data-ui-style") || "liquid-glass";
-            var next = cur === "liquid-glass" ? "flutter-m3" : "liquid-glass";
-            document.documentElement.setAttribute("data-ui-style", next);
-            try { localStorage.setItem("xpeach-ui-style", next); } catch (e) {}
-            syncStyleLabel();
-          });
-        }
-
         var params = new URLSearchParams(window.location.search);
         var webTicket = params.get("web_ticket");
         var txn = params.get("txn");
@@ -1340,9 +1359,7 @@ export function renderConsoleHtml(ctx = {}) {
         <span class="brand-title">XPeach · 日在校园</span>
       </a>
       <div class="mobile-topbar-actions">
-        <button type="button" class="xp-pill xp-pill--compact" data-ui-style-toggle title="切换液态毛玻璃 / 经典 M3">
-          <span data-ui-style-label>✨ 毛玻璃</span>
-        </button>
+        ${renderStyleToggle()}
         <button type="button" class="icon-btn theme-toggle" data-theme-toggle aria-label="切换明暗主题">
           <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
@@ -1467,9 +1484,7 @@ export function renderConsoleHtml(ctx = {}) {
                   ? `<a class="xp-pill xp-pill--active xp-pill--compact" href="/reservations">💺 云端抢座</a>`
                   : ""
             }
-            <button type="button" class="xp-pill xp-pill--compact" data-ui-style-toggle title="切换液态毛玻璃 / 经典 M3 视觉语言">
-              <span data-ui-style-label>✨ 液态毛玻璃</span>
-            </button>
+            ${renderStyleToggle()}
             <a class="xp-pill xp-pill--compact" href="https://sso.xpeach.codes/portal">XPeach 主站 ↗</a>
           </div>
         </header>
@@ -1528,24 +1543,6 @@ export function renderConsoleHtml(ctx = {}) {
             .replace(/"/g, "&quot;")
             .replace(/'/g, "&#39;");
         }
-
-        // Liquid Glass / Flutter M3 UI style switcher
-        function syncAllStyleLabels() {
-          var cur = document.documentElement.getAttribute("data-ui-style") || "liquid-glass";
-          document.querySelectorAll("[data-ui-style-label]").forEach(function (el) {
-            el.textContent = cur === "liquid-glass" ? "✨ 液态毛玻璃" : "🎨 经典 M3";
-          });
-        }
-        syncAllStyleLabels();
-        document.querySelectorAll("[data-ui-style-toggle]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            var cur = document.documentElement.getAttribute("data-ui-style") || "liquid-glass";
-            var next = cur === "liquid-glass" ? "flutter-m3" : "liquid-glass";
-            document.documentElement.setAttribute("data-ui-style", next);
-            try { localStorage.setItem("xpeach-ui-style", next); } catch (e) {}
-            syncAllStyleLabels();
-          });
-        });
 
         function showToast(msg, isError) {
           var el = document.getElementById("toast-banner");

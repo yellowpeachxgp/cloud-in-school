@@ -30,7 +30,9 @@ export declare class CampusCloudClient {
   startOidcLogin(payload: Record<string, unknown>): Promise<CloudEnvelope>;
   exchangeAppTicket(payload: Record<string, unknown>): Promise<CloudEnvelope>;
   getWalletSummary(): Promise<CloudEnvelope>;
+  /** @deprecated 订单由服务端生成，直接创建会被拒绝。 */
   createReservationOrder(payload: Record<string, unknown>, idempotencyKey: string): Promise<CloudEnvelope>;
+  listReservationOrders(): Promise<CloudEnvelope>;
   getReservationOrder(orderId: string): Promise<CloudEnvelope>;
   listParcels(): Promise<CloudEnvelope>;
   upsertParcel(payload: Record<string, unknown>): Promise<CloudEnvelope>;

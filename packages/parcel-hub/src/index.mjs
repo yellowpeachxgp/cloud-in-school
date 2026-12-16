@@ -176,7 +176,23 @@ export class ParcelHubService {
     this.store = store;
     this.kmsVault = kmsVault;
     this.environment = environment;
-    this.parcelIndexByUserTracking = new Map(); // `${userId}:${trackingNumber}` -> parcelId
+    this.parcelIndexByUserTracking = new Map();
+    // 快照只保存包裹。重建时不改写历史记录，同用户重复单号优先沿用已取件记录。
+    for (const [parcelId, parcel] of store.parcels) {
+      if (!parcel?.cloud_user_id) continue;
+      let tracking;
+      try {
+        tracking = normalizeTrackingNumber(parcel.tracking_number);
+      } catch (error) {
+        if (error instanceof ContractError && error.code === "BAD_REQUEST") continue;
+        throw error;
+      }
+      const key = `${parcel.cloud_user_id}:${tracking}`;
+      const existingId = this.parcelIndexByUserTracking.get(key);
+      if (!existingId || (parcel.status === "PICKED_UP" && store.parcels.get(existingId).status !== "PICKED_UP")) {
+        this.parcelIndexByUserTracking.set(key, parcelId);
+      }
+    }
     this.aiConsents = new Map(); // userId -> { allow_ai_summary, allowed_fields }
   }
 
@@ -429,11 +445,11 @@ export class ParcelHubService {
       PICKED_UP: 50,
       EXCEPTION: 35
     };
-    if (
+    const canUpdateStatus =
       (statusRank[effectiveStatus] || 0) >= (statusRank[parcel.status] || 0) ||
       incomingPriority >= (parcel.field_provenance.status?.priority || 0) ||
-      (parcel.status === "READY_FOR_PICKUP" && !parcel.pickup_code && !effectivePickupCode && effectiveStatus === "IN_TRANSIT")
-    ) {
+      (parcel.status === "READY_FOR_PICKUP" && !parcel.pickup_code && !effectivePickupCode && effectiveStatus === "IN_TRANSIT");
+    if (parcel.status !== "PICKED_UP" && canUpdateStatus) {
       parcel.status = effectiveStatus;
       parcel.field_provenance.status = {
         provider_id: providerId,

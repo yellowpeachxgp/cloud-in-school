@@ -450,7 +450,8 @@ export function createSyncRoutes(ctx) {
               (uItem.parcel_id && p.id === uItem.parcel_id) ||
               (uItem.tracking_number && p.tracking_number === uItem.tracking_number)
           );
-          if (target && uItem.status) {
+          // 与快递导入保持一致，迟到的状态快照不能把已取件包裹重新变为待取。
+          if (target && target.status !== "PICKED_UP" && uItem.status) {
             target.status = uItem.status;
           }
         }
