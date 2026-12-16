@@ -502,6 +502,20 @@ export class ParcelHubService {
     return parcel;
   }
 
+  findUserParcel(cloudUserId, parcelId, trackingNumber) {
+    let id = parcelId;
+    if (!id && trackingNumber) {
+      try {
+        id = this.parcelIndexByUserTracking.get(cloudUserId + ":" + normalizeTrackingNumber(trackingNumber));
+      } catch (error) {
+        if (error instanceof ContractError && error.code === "BAD_REQUEST") return null;
+        throw error;
+      }
+    }
+    const parcel = id && this.store.parcels.get(id);
+    return parcel && parcel.cloud_user_id === cloudUserId ? parcel : null;
+  }
+
   listUserParcels(cloudUserId, statusFilter = null) {
     return Array.from(this.store.parcels.values())
       .map((p) => {
