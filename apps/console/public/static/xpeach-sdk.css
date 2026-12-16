@@ -89,10 +89,11 @@
 }
 
 /* Fresh Breeze (清新森系 · 氧气呼吸) Mode Overrides */
-[data-ui-style="fresh-breeze"] {
+[data-ui-style="fresh-breeze"]:not([data-theme="dark"]) {
   --xp-radius-card: 22px;
   --xp-radius-well: 16px;
-  --xp-primary: #10b981;
+  --xp-primary: #047857;
+  --brand-hover: #065f46;
   --xp-primary-soft: rgba(16, 185, 129, 0.12);
   --xp-primary-border: rgba(16, 185, 129, 0.28);
   --xp-bg: #f4fbf7;
@@ -104,10 +105,11 @@
 }
 
 /* Cream Pastel (奶油手账 · 温柔马卡龙) Mode Overrides */
-[data-ui-style="cream-pastel"] {
+[data-ui-style="cream-pastel"]:not([data-theme="dark"]) {
   --xp-radius-card: 24px;
   --xp-radius-well: 16px;
-  --xp-primary: #ec4899;
+  --xp-primary: #be185d;
+  --brand-hover: #9d174d;
   --xp-primary-soft: rgba(244, 114, 182, 0.14);
   --xp-primary-border: rgba(244, 114, 182, 0.28);
   --xp-bg: #faf6f0;
@@ -116,6 +118,34 @@
   --xp-border: rgba(217, 119, 6, 0.14);
   --xp-border-strong: rgba(236, 72, 153, 0.26);
   --xp-shadow-card: 0 10px 28px -8px rgba(244, 114, 182, 0.08), 0 2px 6px -1px rgba(120, 53, 15, 0.04);
+}
+
+/* 深色风格沿用暗色背景和正文色，只覆盖强调色和圆角。 */
+[data-theme="dark"]:is([data-ui-style="fresh-breeze"], [data-ui-style="cream-pastel"]) {
+  --brand: var(--xp-primary);
+  --brand-soft: var(--xp-primary-soft);
+  --brand-border: var(--xp-primary-border);
+  --brand-ink: #0b1120;
+  --sidebar-accent: var(--xp-primary-soft);
+  --sidebar-accent-foreground: var(--xp-primary);
+}
+
+[data-theme="dark"][data-ui-style="fresh-breeze"] {
+  --xp-radius-card: 22px;
+  --xp-radius-well: 16px;
+  --xp-primary: #6ee7b7;
+  --brand-hover: #a7f3d0;
+  --xp-primary-soft: rgba(110, 231, 183, 0.12);
+  --xp-primary-border: rgba(110, 231, 183, 0.28);
+}
+
+[data-theme="dark"][data-ui-style="cream-pastel"] {
+  --xp-radius-card: 24px;
+  --xp-radius-well: 16px;
+  --xp-primary: #f9a8d4;
+  --brand-hover: #fbcfe8;
+  --xp-primary-soft: rgba(249, 168, 212, 0.14);
+  --xp-primary-border: rgba(249, 168, 212, 0.28);
 }
 
 /* Liquid Glass (液态毛玻璃) Mode Overrides */
@@ -428,7 +458,7 @@ body.auth-body {
 .area-pill.active {
   background: var(--xp-primary) !important;
   border-color: var(--xp-primary) !important;
-  color: #ffffff !important;
+  color: var(--brand-ink, #ffffff) !important;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
 }
 

@@ -4,11 +4,13 @@
 
 ---
 
+> 第 1 至 4 节记录配套 Android 客户端的来源与传递许可。第 5 节说明双仓快递模块的改编范围。
+
 ## 1. HAUTPocket 归属与改编声明
 
 - **上游仓库**：[rainthink-vanilla/HAUTPocket](https://github.com/rainthink-vanilla/HAUTPocket)
 - **锁定提交**：`aa83d6f7200ebde4a816e91191f19d9990563362`（对应版本 `v1.0.1`）
-- **开源许可**：MIT License（Copyright (c) 2026 HAUTPocket contributors，完整原文保存在 [`licenses/HAUTPocket-MIT.txt`](licenses/HAUTPocket-MIT.txt)）
+- **开源许可**：MIT License（Copyright (c) 2026 HAUTPocket contributors，完整原文保存在 [`licenses/HAUTPocket-MIT.txt`](https://github.com/yellowpeachxgp/day-in-school/blob/v0.22.0/licenses/HAUTPocket-MIT.txt)）
 
 本项目在 Apache-2.0 许可下，对 HAUTPocket（MIT 许可）的部分代码、前端脚本与协议适配逻辑进行了移植、重构或参考，以融入本项目的 Room + DataStore + Jetpack Compose 多模块架构。具体涉及范围如下：
 
@@ -32,7 +34,7 @@
 - 任何馆藏图书封面图片文件（运行期仅在用户检索时按官方页面返回结果实时加载公开 HTTPS 封面链接，不在源码树或安装包内打包任何图书封面）；
 - 上游仓库中的发行证书与签名轮换材料（`signing/lineage.bin`、`signing/release-certificate.pem` 及相关签名脚本）。
 
-详细的源文件级映射与复用方式见 [`docs/HAUTPOCKET_MIGRATION_PROVENANCE.md`](docs/HAUTPOCKET_MIGRATION_PROVENANCE.md)。
+详细的源文件级映射与复用方式见 [`docs/HAUTPOCKET_MIGRATION_PROVENANCE.md`](https://github.com/yellowpeachxgp/day-in-school/blob/v0.22.0/docs/HAUTPOCKET_MIGRATION_PROVENANCE.md)。
 
 ---
 

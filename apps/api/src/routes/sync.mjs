@@ -443,14 +443,10 @@ export function createSyncRoutes(ctx) {
       }
 
       if (Array.isArray(body.parcel_status_updates)) {
-        const userParcels = parcelHub.listUserParcels(auth.cloudUserId);
         for (const uItem of body.parcel_status_updates) {
-          const target = userParcels.find(
-            (p) =>
-              (uItem.parcel_id && p.id === uItem.parcel_id) ||
-              (uItem.tracking_number && p.tracking_number === uItem.tracking_number)
-          );
-          if (target && uItem.status) {
+          const target = parcelHub.findUserParcel(auth.cloudUserId, uItem.parcel_id, uItem.tracking_number);
+          // 与快递导入保持一致，迟到的状态快照不能把已取件包裹重新变为待取。
+          if (target && target.status !== "PICKED_UP" && uItem.status) {
             target.status = uItem.status;
           }
         }

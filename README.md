@@ -4,7 +4,7 @@ Domestic Campus Cloud Backend, XPEACH SSO Confidential Web BFF, ADR-005 Dynamic 
 
 ## Architecture & Core Subsystems
 
-1. **Contract-First API (`contracts/openapi/cloud-v1.yaml`)**: 66 OpenAPI 3.1.2 operations with 100% bidirectional route parity (`contracts/endpoints/endpoint-inventory.yaml`).
+1. **Contract-First API (`contracts/openapi/cloud-v1.yaml`)**: 200 项 OpenAPI 3.1.2 操作，其中 188 项注册、12 项预留 (`contracts/endpoints/endpoint-inventory.yaml`).
 2. **Confidential Web OIDC BFF (`packages/identity`)**: Zero modification to XPEACH SSO (`https://sso.xpeach.codes/t/acme/.well-known/openid-configuration`). Implements S256 PKCE, single-use `app_ticket` (`<= 60s` TTL), and Refresh Token Family rotation with replay detection (`SESSION_REPLAY_DETECTED`).
 3. **KMS Envelope Credential Vault (`packages/crypto`)**: AES-256-GCM with unique 256-bit DEKs wrapped by KEK (`kms_key_id`), strict AAD binding, key rotation, and short-lived HMAC `CredentialAccessPermit`.
 4. **School SPI & HAUT Library Provider (`packages/school-spi`)**: SSRF outbound guard, scoped cookie vault, daily window `07:00:00`–`21:30:00` (`Asia/Shanghai`), `SIGN_IN` automation prohibition, and authoritative readback verification.
@@ -19,3 +19,12 @@ Domestic Campus Cloud Backend, XPEACH SSO Confidential Web BFF, ADR-005 Dynamic 
 npm run contract:check
 npm test
 ```
+
+
+## 上游项目与鸣谢
+
+感谢 [Halo0sama/ExpressAssistant](https://github.com/Halo0sama/ExpressAssistant) 的作者和贡献者。云端快递聚合使用了该项目的领域建模、多来源去重与取件状态处理思路。具体复用范围见[快递模块来源映射](docs/provenance/PARCEL_HUB_UPSTREAM.md)和 [MIT 许可原文](licenses/ExpressAssistant-MIT.txt)。
+
+服务运行和测试使用 [Node.js](https://github.com/nodejs/node)，数据库迁移以 [PostgreSQL](https://github.com/postgres/postgres) 为目标。感谢 [Redis](https://github.com/redis/redis) 社区提供的缓冲服务基础设施。
+
+[配套 Android 客户端](https://github.com/yellowpeachxgp/day-in-school) 的宿舍水电、馆藏、专注计时等功能参考了 [HAUTPocket](https://github.com/rainthink-vanilla/HAUTPocket)，并沿用其对 [ZZUPocket](https://github.com/3beuml/ZZUPocket) 和 [univ-timetable](https://github.com/rainthink-vanilla/univ-timetable) 的传递鸣谢。客户端的界面、端侧识别、教务和水电资料来源见[客户端上游清单](https://github.com/yellowpeachxgp/day-in-school#上游项目与鸣谢)。云端与客户端的具体使用范围见[第三方声明](THIRD_PARTY_NOTICES.md)。

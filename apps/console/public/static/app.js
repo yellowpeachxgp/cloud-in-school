@@ -1,7 +1,7 @@
 (() => {
   const root = document.documentElement;
   const darkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  const UI_ASSET_VERSION = "20261117a";
+  const UI_ASSET_VERSION = "20261216a";
 
   function escapeCssAttr(val) {
     if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
@@ -290,6 +290,7 @@
       document.body.innerHTML = nextDoc.body.innerHTML;
       applySidebarState();
     }
+    document.dispatchEvent(new Event("console:stage-updated"));
 
     if (finalUrl) {
       const normalizedFinal = new URL(finalUrl, window.location.origin).href;

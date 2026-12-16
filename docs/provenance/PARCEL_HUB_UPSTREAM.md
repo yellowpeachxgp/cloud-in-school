@@ -1,5 +1,9 @@
 # Parcel Hub 上游源码审计与逐文件迁移溯源（Provenance Ledger）
 
+## 云端实现对应关系
+
+云端在 [快递服务](../../packages/parcel-hub/src/index.mjs) 中实现快递聚合领域规则。核对上游时，运单号归一化对应 `normalizeTrackingNumber`，取件码识别对应 `resolvePickupCode`，站点解析对应 `extractStationName`，账号范围内的记录合并和状态更新由 `ParcelHubService` 负责。下文中 Kotlin 文件、界面和系统权限相关条目属于[配套 Android 客户端](https://github.com/yellowpeachxgp/day-in-school/blob/v0.22.0/docs/provenance/PARCEL_HUB_UPSTREAM.md)。
+
 ## 1. 上游固定版本与许可证信息
 
 - **上游项目**：[Halo0sama/ExpressAssistant](https://github.com/Halo0sama/ExpressAssistant)
