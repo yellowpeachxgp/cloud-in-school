@@ -28,3 +28,17 @@ npm test
 服务运行和测试使用 [Node.js](https://github.com/nodejs/node)，数据库迁移以 [PostgreSQL](https://github.com/postgres/postgres) 为目标。感谢 [Redis](https://github.com/redis/redis) 社区提供的缓冲服务基础设施。
 
 [配套 Android 客户端](https://github.com/yellowpeachxgp/day-in-school) 的宿舍水电、馆藏、专注计时等功能参考了 [HAUTPocket](https://github.com/rainthink-vanilla/HAUTPocket)，并沿用其对 [ZZUPocket](https://github.com/3beuml/ZZUPocket) 和 [univ-timetable](https://github.com/rainthink-vanilla/univ-timetable) 的传递鸣谢。客户端的界面、端侧识别、教务和水电资料来源见[客户端上游清单](https://github.com/yellowpeachxgp/day-in-school#上游项目与鸣谢)。云端与客户端的具体使用范围见[第三方声明](THIRD_PARTY_NOTICES.md)。
+
+### 构建与交付工具
+
+感谢 [Docker](https://github.com/docker/cli)、[Docker Compose](https://github.com/docker/compose) 和 [Alpine Linux](https://github.com/alpinelinux/aports) 社区。容器构建使用 [Node.js 官方镜像](https://github.com/nodejs/docker-node)。持续集成通过 [actions/checkout](https://github.com/actions/checkout) 获取源码，通过 [actions/setup-node](https://github.com/actions/setup-node) 配置运行时。数据库约束测试还通过 Node.js 内置模块使用 [SQLite](https://github.com/sqlite/sqlite) 内存数据库。上述工具用于构建、测试或部署，不作为业务代码改编来源。
+
+项目采用的 Apache License 2.0 见[授权声明](LICENSE)与[完整许可文本](licenses/Apache-2.0.txt)。
+
+### 控制台与校园服务
+
+控制台使用仓内 [XPeach Web 组件](apps/console/src/ui-sdk.mjs)。正文和等宽字体优先选择系统已安装的 [Inter](https://github.com/rsms/inter) 与 [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)，缺少时回退到系统字体，未打包这两套字库。校园适配参考[河南工业大学图书馆](https://lib.haut.edu.cn/)及其空间预约系统的公开服务入口。
+
+### 公开协议与数据规范
+
+双仓接口说明采用 [OpenAPI](https://github.com/OAI/OpenAPI-Specification)、[AsyncAPI](https://github.com/asyncapi/spec) 和 [JSON Schema](https://github.com/json-schema-org/json-schema-spec)。数据包规范化参考 [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)。感谢相关规范的作者与维护者。
